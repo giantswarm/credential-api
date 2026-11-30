@@ -8,9 +8,9 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/giantswarm/mcp-oauth v1.24.0
-	github.com/giantswarm/mcp-toolkit v0.12.0
+	github.com/giantswarm/mcp-toolkit v0.13.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
-	github.com/giantswarm/mcp-toolkit/openapi v0.0.0-20261130105615-70f61830ec68
+	github.com/giantswarm/mcp-toolkit/openapi v0.1.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
