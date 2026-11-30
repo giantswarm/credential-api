@@ -18,7 +18,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
+	"k8s.io/client-go/metadata/metadatainformer"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 )
 
 type Config struct {
@@ -43,6 +46,10 @@ type Service struct {
 }
 
 func (s *Service) Expire(ctx context.Context, interval time.Duration) { s.store.Expire(ctx, interval) }
+
+// Watch keeps the names of stored operations in memory until ctx ends, so sign-in can refuse an
+// unknown operation without an API call.
+func (s *Service) Watch(ctx context.Context) { s.store.operations.RunWithContext(ctx) }
 
 // validOrigin accepts only the form a browser sends in its Origin header: lowercase host, no
 // default port, nothing after the authority.
@@ -105,7 +112,22 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if err != nil {
 		return nil, errUnavailable
 	}
-	return &Service{configuration: configuration, admin: admin, users: users, store: &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), capacity: configuration.Capacity, auditCapacity: configuration.AuditCapacity, auditRetention: configuration.AuditRetention}}, nil
+	names, err := metadata.NewForConfig(base)
+	if err != nil {
+		return nil, errUnavailable
+	}
+	operations := metadatainformer.NewFilteredMetadataInformer(names, corev1.SchemeGroupVersion.WithResource("configmaps"), configuration.Namespace, 0, cache.Indexers{}, func(options *metav1.ListOptions) {
+		options.LabelSelector = operationLabel + "=" + labelEnabled
+	}).Informer()
+	if err := operations.SetTransform(func(object any) (any, error) {
+		if item, ok := object.(*metav1.PartialObjectMetadata); ok {
+			item.ManagedFields, item.Annotations = nil, nil
+		}
+		return object, nil
+	}); err != nil {
+		return nil, errUnavailable
+	}
+	return &Service{configuration: configuration, admin: admin, users: users, store: &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), namespace: configuration.Namespace, operations: operations, capacity: configuration.Capacity, auditCapacity: configuration.AuditCapacity, auditRetention: configuration.AuditRetention}}, nil
 }
 
 func (s *Service) AuthenticateManager(ctx context.Context, token string) (string, error) {
