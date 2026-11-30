@@ -24,8 +24,8 @@ github.com/fxamacker/cbor/v2 v2.10.0 h1:HVF3T5vYwLqO81ebPirWEPNv2SMrUMD3HLnKgEr6
 github.com/fxamacker/cbor/v2 v2.10.0/go.mod h1:uSwlToFuT9BZAKRxxVm3qQC8DR4tlWl7D6pf20iRYH4=
 github.com/giantswarm/mcp-oauth v1.24.0 h1:xLP86BZkVkmMj4a2wu+HeBCeHMvntOd+fS4tZSXnMrI=
 github.com/giantswarm/mcp-oauth v1.24.0/go.mod h1:CejmfrIg1cGdqzTb/F0N0zwpa1fXgpvH3cpDcswf5yY=
-github.com/giantswarm/mcp-toolkit v0.13.0 h1:nMRVtk9pGXN6tD2CVjmy24bdnaa8nnvubrF4vKvBjRI=
-github.com/giantswarm/mcp-toolkit v0.13.0/go.mod h1:o6nUYtYy4g8MVVuGyUl0sJH/MZQdnDuVyhM7WICdpwc=
+github.com/giantswarm/mcp-toolkit v0.15.0 h1:ls2oTnLpefo9r0CYi2cvLcpDUiLUQQg37VXKRzU+7JE=
+github.com/giantswarm/mcp-toolkit v0.15.0/go.mod h1:5UaRc33/2JVBwtZKEnKxb9wIb5WixKHMEXDH8FLHrzo=
 github.com/giantswarm/mcp-toolkit/k8s v0.1.1 h1:KC381ujW0KnrVGwAiTWVjumTDiKPTzU8KSeHu1LAL24=
 github.com/giantswarm/mcp-toolkit/k8s v0.1.1/go.mod h1:d+zx97K4YZMfRhfUiwxR3490YMPD3LnHGey2xcmodqg=
 github.com/giantswarm/mcp-toolkit/openapi v0.1.1 h1:LRo6HicKvywY7KBpwRfBR9hovKXpbP1z270dijHw4UU=
