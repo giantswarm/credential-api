@@ -180,7 +180,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	}))
 	t.Cleanup(f.standalone.Close)
 	t.Cleanup(f.portal.Close)
-	f.service, err = New(Config{Installation: "protocol-test", Origin: f.standalone.URL, PortalOrigin: f.portal.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256}, f.base)
+	f.service, err = New(Config{Installation: "protocol-test", Origin: f.standalone.URL, PortalOrigin: f.portal.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 3000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
 	require.NoError(t, err)
 	f.service.users, err = sharedk8s.NewUserClients(f.base, f.base.WrapTransport)
 	require.NoError(t, err)
@@ -189,7 +189,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	require.NoError(t, err)
 	f.rootCAs = x509.NewCertPool()
 	f.rootCAs.AddCert(f.idp.server.Certificate())
-	f.browser, err = NewBrowser(f.service, BrowserConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", KubernetesAudience: "kubernetes", ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs})
+	f.browser, err = NewBrowser(f.service, BrowserConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", KubernetesAudience: "kubernetes", ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs, SignInRate: 1000, SignInBurst: 1000})
 	require.NoError(t, err)
 	t.Cleanup(f.browser.Close)
 	require.Eventually(t, func() bool { _, err := f.service.AuthenticateManager(t.Context(), f.managerToken); return err == nil }, 10*time.Second, 50*time.Millisecond)
@@ -279,7 +279,7 @@ func (f *protocolFixture) login(t *testing.T, client *http.Client, origin, id, s
 
 func (f *protocolFixture) confirmation(t *testing.T, client *http.Client, origin, id string) (Confirmation, string) {
 	t.Helper()
-	status, body, _ := protocolRequest(t, client, http.MethodGet, origin+browserPrefix+"/api/operations/"+id, nil, nil)
+	status, body, _ := protocolRequest(t, client, http.MethodGet, origin+browserPrefix+"/api/operations/"+id, nil, readHeaders)
 	require.Equal(t, http.StatusOK, status, string(body))
 	var confirmation struct {
 		Operation Confirmation `json:"operation"`
@@ -288,6 +288,8 @@ func (f *protocolFixture) confirmation(t *testing.T, client *http.Client, origin
 	require.NoError(t, json.Unmarshal(body, &confirmation))
 	return confirmation.Operation, confirmation.CSRF
 }
+
+var readHeaders = map[string]string{requestHeader: "1"}
 
 func TestRealAuthenticatedProtocol(t *testing.T) {
 	f := protocolSetup(t)
@@ -351,8 +353,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			status, body, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 			require.Equal(t, http.StatusOK, status)
 			require.NotContains(t, string(body), sentinel)
-			status, body, _ = protocolRequest(t, client, http.MethodPost, origin+browserPrefix+"/api/operations/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
-			require.Equal(t, http.StatusOK, status, string(body))
+			status, _, _ = protocolRequest(t, client, http.MethodPost, origin+browserPrefix+"/api/operations/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
+			require.Equal(t, http.StatusForbidden, status, "the session ends with the saved operation")
+			again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID, input)
+			require.NoError(t, err)
+			require.Equal(t, complete, again.State)
 		})
 	}
 	t.Run("browser DOM submissions", func(t *testing.T) {
@@ -364,6 +369,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			creation := f.request(fmt.Sprintf("dom-%d", index), "alice")
 			if index == 1 {
 				creation.Fields.Required = nil
+				creation.Fields.Properties["region"] = Field{Type: "string", WriteOnly: true, Enum: []string{"eu", "us"}}
 			}
 			operation := f.open(t, creation)
 			f.idp.mu.Lock()
@@ -383,7 +389,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation := f.open(t, f.request("editor", "editor"))
 		client := f.client(t)
 		f.login(t, client, f.standalone.URL, operation.ID, "editor")
-		status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, nil)
+		status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 		require.Contains(t, string(body), "Ask an admin")
 		stored, err := f.service.store.read(t.Context(), operation.ID)
@@ -435,7 +441,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		var ownerCookie string
 		for _, cookie := range owner.Jar.Cookies(origin) {
-			if cookie.Name == sessionCookie {
+			if cookie.Name == "__Host-"+sessionCookie {
 				ownerCookie = cookie.Value
 			}
 		}
@@ -445,8 +451,8 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		attackerCookie := randomToken()
 		require.NoError(t, f.redis.Set(cacheKey("session", f.standalone.URL, attackerCookie), ciphertext))
 		attacker := f.client(t)
-		attacker.Jar.SetCookies(origin, []*http.Cookie{{Name: sessionCookie, Value: attackerCookie, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}})
-		status, body, _ := protocolRequest(t, attacker, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, nil)
+		attacker.Jar.SetCookies(origin, []*http.Cookie{{Name: "__Host-" + sessionCookie, Value: attackerCookie, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}})
+		status, body, _ := protocolRequest(t, attacker, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 		require.NotContains(t, string(body), "csrf")
 	})
@@ -610,6 +616,160 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			}
 		}
 		require.Equal(t, 2, success)
+	})
+	t.Run("manager withdraws and outcomes outlive expiry", func(t *testing.T) {
+		creation := f.request("withdrawn", "alice")
+		operation := f.open(t, creation)
+		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
+		require.Equal(t, http.StatusNotFound, status, string(body))
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Contains(t, string(body), `"state":"cancelled"`)
+		stored, err := f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
+		require.ErrorIs(t, err, errConflict)
+		stored.ExpiresAt = time.Now().Add(-time.Minute)
+		require.NoError(t, f.service.store.put(t.Context(), stored))
+		retained, err := f.service.ManagerStatus(t.Context(), managerIdentity, stored.ID)
+		require.NoError(t, err)
+		require.Equal(t, cancelled, retained.State)
+		reopened := f.open(t, creation)
+		require.Equal(t, cancelled, reopened.State, "a retry of the same request keeps its outcome")
+
+		creation = f.request("retained-complete", "alice")
+		operation = f.open(t, creation)
+		stored, err = f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
+		require.NoError(t, err)
+		stored, err = f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		stored.ExpiresAt = time.Now().Add(-time.Minute)
+		require.NoError(t, f.service.store.put(t.Context(), stored))
+		require.Equal(t, complete, f.open(t, creation).State)
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Contains(t, string(body), `"state":"complete"`)
+		stored.ExpiresAt = time.Now().Add(-retention - time.Minute)
+		require.NoError(t, f.service.store.put(t.Context(), stored))
+		_, err = f.service.ManagerStatus(t.Context(), managerIdentity, stored.ID)
+		require.ErrorIs(t, err, errNotFound)
+	})
+	t.Run("audit records are bounded and only for the owner", func(t *testing.T) {
+		operation := f.open(t, f.request("audit-bound", "alice"))
+		stored, err := f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		stranger := Person{Issuer: f.idp.server.URL, Subject: "mallory"}
+		for range 20 {
+			_, err := f.service.Save(t.Context(), stranger, f.idp.token(t, "mallory", ""), stored.ID, Save{Version: stored.Version})
+			require.ErrorIs(t, err, errOwner)
+		}
+		count, err := f.service.store.auditRecords(t.Context(), stored.ID)
+		require.NoError(t, err)
+		require.Zero(t, count)
+		limited := 0
+		for range 20 {
+			_, err := f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: "stale", Confirmation: stored.Confirmation})
+			if err == errLimited {
+				limited++
+				continue
+			}
+			require.ErrorIs(t, err, errConflict)
+		}
+		require.Equal(t, 20-maxAuditRecords, limited)
+		count, err = f.service.store.auditRecords(t.Context(), stored.ID)
+		require.NoError(t, err)
+		require.Equal(t, maxAuditRecords, count)
+	})
+	t.Run("portal cookies stay under the credential-api path", func(t *testing.T) {
+		operation := f.open(t, f.request("portal-cookie", "alice"))
+		client := f.client(t)
+		f.login(t, client, f.portal.URL, operation.ID, "alice")
+		outside, err := url.Parse(f.portal.URL + "/catalog")
+		require.NoError(t, err)
+		require.Empty(t, client.Jar.Cookies(outside), "portal paths outside credential-api never see the session")
+		inside, err := url.Parse(f.portal.URL + browserPrefix + "/api")
+		require.NoError(t, err)
+		var names []string
+		for _, cookie := range client.Jar.Cookies(inside) {
+			names = append(names, cookie.Name)
+		}
+		require.Equal(t, []string{"__Secure-" + sessionCookie}, names)
+		f.confirmation(t, client, f.portal.URL, operation.ID)
+	})
+	t.Run("portal sign-in returns to the portal form", func(t *testing.T) {
+		operation := f.open(t, f.request("portal-return", "alice"))
+		client := f.client(t)
+		for _, target := range []string{"//evil.example.test/x", "https://evil.example.test/", "/\\evil.example.test"} {
+			status, _, _ := protocolRequest(t, client, http.MethodGet, f.portal.URL+browserPrefix+"/signin?"+url.Values{"operation": {operation.ID}, "return": {target}}.Encode(), nil, nil)
+			require.Equal(t, http.StatusBadRequest, status, target)
+		}
+		status, _, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?"+url.Values{"operation": {operation.ID}, "return": {"/agents/new"}}.Encode(), nil, nil)
+		require.Equal(t, http.StatusBadRequest, status, "only the portal origin resumes a form")
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.portal.URL+browserPrefix+"/signin?"+url.Values{"operation": {operation.ID}, "return": {"/agents/new?step=2"}}.Encode(), nil)
+		require.NoError(t, err)
+		response, err := client.Do(request)
+		require.NoError(t, err)
+		_ = response.Body.Close()
+		require.Equal(t, f.portal.URL+"/agents/new?step=2", response.Request.URL.String())
+		f.confirmation(t, client, f.portal.URL, operation.ID)
+	})
+	t.Run("browser reads and sign-ins refuse what the page would not send", func(t *testing.T) {
+		operation := f.open(t, f.request("read-header", "alice"))
+		client := f.client(t)
+		f.login(t, client, f.standalone.URL, operation.ID, "alice")
+		for _, headers := range []map[string]string{nil, {requestHeader: "1", "Sec-Fetch-Site": "cross-site"}} {
+			status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, headers)
+			require.Equal(t, http.StatusForbidden, status)
+			require.NotContains(t, string(body), "csrf")
+		}
+		before := len(f.redis.Keys())
+		unknown := strings.Repeat("0", 48)
+		status, _, _ := protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+unknown, nil, nil)
+		require.Equal(t, http.StatusNotFound, status)
+		require.Len(t, f.redis.Keys(), before, "an unknown operation allocates no sign-in state")
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil)
+		require.NoError(t, err)
+		request.Host = "credential-api.agent-platform-credential-api.svc"
+		request.Header.Set("Authorization", "Bearer "+f.managerToken)
+		response, err := f.client(t).Do(request)
+		require.NoError(t, err)
+		_ = response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode, "managers reach the API through the in-cluster Service")
+	})
+	t.Run("chart routes drop the origin port", func(t *testing.T) {
+		// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
+		command := exec.CommandContext(t.Context(), "helm", "template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--set", "credentialOrigin=https://credentials.example.test:8443", "--set", "portalOrigin=https://portal.example.test:8443", "--set", "gatewayAPI.enabled=true", "--set", "gatewayAPI.parentRefs[0].name=gateway", "--set", "ingress.enabled=true", "--set", "ingress.tlsSecretName=credential-tls", "--set", "ingress.portalTlsSecretName=portal-tls")
+		rendered, err := command.CombinedOutput()
+		require.NoError(t, err, string(rendered))
+		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
+		routes := 0
+		for {
+			var object unstructured.Unstructured
+			err := decoder.Decode(&object)
+			if err == io.EOF {
+				break
+			}
+			require.NoError(t, err)
+			switch object.GetKind() {
+			case "HTTPRoute":
+				hostnames, _, err := unstructured.NestedStringSlice(object.Object, "spec", "hostnames")
+				require.NoError(t, err)
+				for _, hostname := range hostnames {
+					require.NotContains(t, hostname, ":", object.GetName())
+				}
+				routes++
+			case "Ingress":
+				rules, _, err := unstructured.NestedSlice(object.Object, "spec", "rules")
+				require.NoError(t, err)
+				for _, rule := range rules {
+					require.NotContains(t, rule.(map[string]any)["host"], ":", object.GetName())
+				}
+				routes++
+			}
+		}
+		require.Equal(t, 4, routes)
 	})
 	t.Run("rendered chart server dry run", func(t *testing.T) {
 		// #nosec G204 -- The fixed executable receives loopback fixture addresses as separate arguments.

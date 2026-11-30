@@ -3,6 +3,7 @@ package credential
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -30,6 +31,9 @@ type Config struct {
 	Tenancy           bool                `json:"tenancy"`
 	PlatformNamespace string              `json:"platformNamespace"`
 	Capacity          int64               `json:"capacity"`
+	AuditCapacity     int64               `json:"auditCapacity"`
+	AuditRetention    time.Duration       `json:"-"`
+	IdentifierKey     []byte              `json:"-"`
 }
 
 type Service struct {
@@ -41,9 +45,17 @@ type Service struct {
 
 func (s *Service) Expire(ctx context.Context, interval time.Duration) { s.store.Expire(ctx, interval) }
 
+// validOrigin accepts only the form a browser sends in its Origin header: lowercase host, no
+// default port, nothing after the authority.
 func validOrigin(raw string) bool {
 	parsed, err := url.Parse(raw)
-	return err == nil && parsed.Scheme == httpsScheme && parsed.Host != "" && parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == "" && !strings.ContainsAny(parsed.Host, "{}*\\")
+	if err != nil || parsed.Scheme != httpsScheme || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Opaque != "" {
+		return false
+	}
+	if strings.ContainsAny(parsed.Host, "{}*\\") || parsed.Host != strings.ToLower(parsed.Host) || parsed.Port() == "443" || strings.HasSuffix(parsed.Host, ":") || parsed.Hostname() == "" {
+		return false
+	}
+	return parsed.String() == raw
 }
 
 func validIssuer(raw string) bool {
@@ -55,7 +67,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if base == nil || base.Host == "" {
 		return nil, errInvalid
 	}
-	if !validOrigin(configuration.Origin) || (configuration.PortalOrigin != "" && !validOrigin(configuration.PortalOrigin)) || configuration.Origin == configuration.PortalOrigin || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") {
+	if !validOrigin(configuration.Origin) || (configuration.PortalOrigin != "" && !validOrigin(configuration.PortalOrigin)) || configuration.Origin == configuration.PortalOrigin || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*2+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
 		return nil, errInvalid
 	}
 	owners := map[string]string{}
@@ -78,6 +90,9 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	}
 	base = rest.CopyConfig(base)
 	base.WarningHandlerWithContext = rest.NoWarnings{}
+	if base.Timeout == 0 {
+		base.Timeout = 20 * time.Second
+	}
 	admin, err := kubernetes.NewForConfig(base)
 	if err != nil {
 		return nil, errUnavailable
@@ -86,7 +101,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if err != nil {
 		return nil, errUnavailable
 	}
-	return &Service{configuration: configuration, admin: admin, users: users, store: &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), capacity: configuration.Capacity}}, nil
+	return &Service{configuration: configuration, admin: admin, users: users, store: &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), capacity: configuration.Capacity, auditCapacity: configuration.AuditCapacity, auditRetention: configuration.AuditRetention}}, nil
 }
 
 func (s *Service) AuthenticateManager(ctx context.Context, token string) (string, error) {
@@ -178,11 +193,12 @@ func (s *Service) Open(ctx context.Context, manager string, request Create) (*St
 	if err != nil {
 		return nil, err
 	}
-	operation := &Operation{Create: request, ID: identifier(manager, request), Manager: manager, NamespaceUID: namespaceUID, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
+	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager, request), Manager: manager, NamespaceUID: namespaceUID, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
 	operation, err = s.store.prepare(ctx, operation)
 	if err != nil {
 		return nil, err
 	}
+	operationsOpened.Inc()
 	return s.status(operation), nil
 }
 
@@ -199,12 +215,44 @@ func (s *Service) ManagerStatus(ctx context.Context, manager, id string) (*Statu
 	if err != nil {
 		return nil, err
 	}
-	if operation.Manager != manager {
+	if operation.Manager != manager || !visible(operation, time.Now()) {
 		return nil, errNotFound
 	}
-	if !time.Now().Before(operation.ExpiresAt) {
+	return s.status(operation), nil
+}
+
+// visible reports whether the manager may still read the operation: a pending one until it
+// expires, any other state for the retention period after expiry, so a late poll or a retry
+// still learns the outcome.
+func visible(operation *Operation, now time.Time) bool {
+	if operation.State == pending {
+		return now.Before(operation.ExpiresAt)
+	}
+	return now.Before(operation.ExpiresAt.Add(retention))
+}
+
+// Withdraw ends a pending operation for its manager, for example after the person declined the
+// elicitation or the agent's task was cancelled. A finished operation keeps its outcome.
+func (s *Service) Withdraw(ctx context.Context, manager, id string) (*Status, error) {
+	operation, err := s.store.read(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if operation.Manager != manager || !visible(operation, time.Now()) {
 		return nil, errNotFound
 	}
+	switch operation.State {
+	case complete, cancelled:
+		return s.status(operation), nil
+	case pending:
+	default:
+		return nil, errUncertain
+	}
+	operation.State = cancelled
+	if err := s.store.put(ctx, operation); err != nil {
+		return nil, err
+	}
+	s.audit(operation, Person{}, "withdrawn")
 	return s.status(operation), nil
 }
 
@@ -287,7 +335,11 @@ func (s *Service) Cancel(ctx context.Context, person Person, id, version string)
 		return errConflict
 	}
 	operation.State = cancelled
-	return s.store.put(ctx, operation)
+	if err := s.store.put(ctx, operation); err != nil {
+		return err
+	}
+	s.audit(operation, person, cancelled)
+	return nil
 }
 
 type Save struct {
@@ -307,9 +359,25 @@ type audit struct {
 	Outcome   string    `json:"outcome"`
 }
 
+func (s *Service) entry(operation *Operation, person Person, outcome string) audit {
+	return audit{Operation: operation.ID, At: time.Now(), Person: person, Manager: operation.Manager, Namespace: operation.Namespace, Name: operation.Secret, Mode: operation.Mode, Outcome: outcome}
+}
+
+// audit writes an event to the log only, for actions that need no per-operation record.
+func (s *Service) audit(operation *Operation, person Person, outcome string) {
+	logAudit(s.entry(operation, person, outcome))
+}
+
+func logAudit(entry audit) {
+	slog.Info("credential audit", "operation", entry.Operation, "outcome", entry.Outcome, "person_issuer", entry.Person.Issuer, "person_subject", entry.Person.Subject, "manager", entry.Manager, "namespace", entry.Namespace, "secret", entry.Name, "mode", entry.Mode)
+	auditEvents.WithLabelValues(entry.Outcome).Inc()
+}
+
 func (s *Service) record(ctx context.Context, operation *Operation, person Person, outcome string) error {
-	body, _ := json.Marshal(audit{Operation: operation.ID, At: time.Now(), Person: person, Manager: operation.Manager, Namespace: operation.Namespace, Name: operation.Secret, Mode: operation.Mode, Outcome: outcome})
-	_, err := s.store.maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "audit-", Labels: map[string]string{"credential.giantswarm.io/audit": labelEnabled}}, Immutable: new(true), Data: map[string]string{"audit": string(body)}}, metav1.CreateOptions{})
+	entry := s.entry(operation, person, outcome)
+	logAudit(entry)
+	body, _ := json.Marshal(entry)
+	_, err := s.store.maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "audit-", Labels: map[string]string{auditLabel: labelEnabled, auditOperationLabel: operation.ID}}, Immutable: new(true), Data: map[string]string{"audit": string(body)}}, metav1.CreateOptions{})
 	if err != nil {
 		return errUnavailable
 	}
@@ -334,16 +402,27 @@ func writeError(err error) error {
 }
 
 func (s *Service) Save(ctx context.Context, person Person, token, id string, request Save) (result *Status, failure error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, saveBudget)
 	defer cancel()
-	operation, err := s.store.read(ctx, id)
+	operation, err := s.owned(ctx, person, id)
 	if err != nil {
+		if err == errOwner {
+			logAudit(audit{Operation: id, At: time.Now(), Person: person, Outcome: "refused-owner"})
+		}
 		return nil, err
 	}
 	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancelRecord()
-	if err := s.record(recordCtx, operation, person, "attempt"); err != nil {
-		return nil, errUncertain
+	if operation.State == complete {
+		return s.status(operation), nil
+	}
+	recorded, err := s.store.auditRecords(recordCtx, id)
+	if err != nil {
+		return nil, errUnavailable
+	}
+	if recorded >= maxAuditRecords {
+		s.audit(operation, person, "refused-limit")
+		return nil, errLimited
 	}
 	auditOperation := operation
 	defer func() {
@@ -361,16 +440,6 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 			failure = errUncertain
 		}
 	}()
-	operation, err = s.owned(ctx, person, id)
-	if err != nil {
-		return nil, err
-	}
-	if operation.State == complete {
-		if err := s.record(recordCtx, operation, person, complete); err != nil {
-			return nil, errUncertain
-		}
-		return s.status(operation), nil
-	}
 	if operation.State == saving || operation.State == uncertain {
 		if operation.AppliedVersion != "" {
 			if err := s.record(recordCtx, operation, person, "complete"); err != nil {
@@ -417,6 +486,14 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 	if time.Until(operation.ExpiresAt) < 45*time.Second {
 		return nil, errConflict
 	}
+	// A namespace deleted and recreated under the same name since the confirmation is a
+	// different target. The person's RBAC still applies to the write itself.
+	if uid, err := s.target(ctx, operation.Create); err != nil || uid != operation.NamespaceUID {
+		return nil, errConflict
+	}
+	if err := s.record(recordCtx, operation, person, "attempt"); err != nil {
+		return nil, errUnavailable
+	}
 	operation.State = saving
 	if err := s.store.put(recordCtx, operation); err != nil {
 		if err == errConflict {
@@ -425,9 +502,9 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 		return nil, errUncertain
 	}
 	cancelRecord()
-	recordCtx, cancelRecord = context.WithDeadline(context.WithoutCancel(ctx), operation.ExpiresAt)
+	recordCtx, cancelRecord = context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
 	defer cancelRecord()
-	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
 	defer cancelWrite()
 	var written *corev1.Secret
 	if operation.Replace {

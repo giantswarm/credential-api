@@ -5,8 +5,9 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"math"
+	"math/big"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,11 +82,11 @@ func fieldValues(fields Fields, values map[string]json.RawMessage) (map[string][
 			}
 			value = strconv.FormatBool(boolean)
 		case fieldTypeNumber, fieldTypeInteger:
-			var number float64
-			if string(raw) == jsonNull || json.Unmarshal(raw, &number) != nil || (field.Type == fieldTypeInteger && math.Trunc(number) != number) || (field.Minimum != nil && number < *field.Minimum) || (field.Maximum != nil && number > *field.Maximum) {
+			number, ok := numberValue(field, raw)
+			if !ok {
 				return nil, errInvalid
 			}
-			value = string(raw)
+			value = number
 		default:
 			return nil, errInvalid
 		}
@@ -124,4 +125,37 @@ func validGoogleCredential(raw string) bool {
 	}
 	privateKey, ok := parsed.(*rsa.PrivateKey)
 	return ok && privateKey.Validate() == nil
+}
+
+var (
+	integerPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+	numberPattern  = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+)
+
+// numberValue keeps the decimal text the person typed, exactly. A JSON number is accepted, and so
+// is a JSON string holding one, because a browser's Number would round large or precise values.
+// Limits are compared without converting through float64.
+func numberValue(field Field, raw json.RawMessage) (string, bool) {
+	text := string(raw)
+	if strings.HasPrefix(text, `"`) && json.Unmarshal(raw, &text) != nil {
+		return "", false
+	}
+	pattern := numberPattern
+	if field.Type == fieldTypeInteger {
+		pattern = integerPattern
+	}
+	if len(text) > 64 || !pattern.MatchString(text) {
+		return "", false
+	}
+	number, _, err := big.ParseFloat(text, 10, 256, big.ToNearestEven)
+	if err != nil {
+		return "", false
+	}
+	if field.Minimum != nil && number.Cmp(new(big.Float).SetFloat64(*field.Minimum)) < 0 {
+		return "", false
+	}
+	if field.Maximum != nil && number.Cmp(new(big.Float).SetFloat64(*field.Maximum)) > 0 {
+		return "", false
+	}
+	return text, true
 }

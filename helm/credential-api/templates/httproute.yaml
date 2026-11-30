@@ -9,12 +9,15 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   parentRefs: {{ .Values.gatewayAPI.parentRefs | toYaml | nindent 4 }}
-  hostnames: [{{ (urlParse .Values.credentialOrigin).host | quote }}]
+  hostnames: [{{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.credentialOrigin).host "") | quote }}]
   rules:
   - matches:
     - path:
         type: PathPrefix
-        value: /
+        value: /credential-api
+    - path:
+        type: PathPrefix
+        value: /credentials
     backendRefs:
     - name: credential-api
       port: 8080
@@ -27,15 +30,12 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   parentRefs: {{ .Values.gatewayAPI.parentRefs | toYaml | nindent 4 }}
-  hostnames: [{{ (urlParse .Values.portalOrigin).host | quote }}]
+  hostnames: [{{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.portalOrigin).host "") | quote }}]
   rules:
   - matches:
     - path:
         type: PathPrefix
         value: /credential-api
-    - path:
-        type: PathPrefix
-        value: /credentials
     backendRefs:
     - name: credential-api
       port: 8080

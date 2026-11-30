@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -16,6 +19,10 @@ import (
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/security"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"golang.org/x/time/rate"
 	"k8s.io/client-go/rest"
 
 	"github.com/giantswarm/credential-api/internal/credential"
@@ -28,20 +35,56 @@ type configuration struct {
 	KubernetesAudience string            `json:"kubernetesAudience"`
 	CleanupInterval    string            `json:"cleanupInterval"`
 	IssuerCAFile       string            `json:"issuerCaFile"`
+	ValkeyCAFile       string            `json:"valkeyCaFile"`
+	AuditRetention     string            `json:"auditRetention"`
+	SignInRate         float64           `json:"signInRate"`
+	SignInBurst        int               `json:"signInBurst"`
 }
+
+const (
+	drainDelay      = 5 * time.Second
+	shutdownTimeout = 45 * time.Second
+)
 
 func main() {
 	configurationFile := flag.String("config", "/etc/credential-api/config.json", "Service configuration file")
 	secretDirectory := flag.String("secret-directory", "/etc/credential-api/secrets", "OAuth and session secret directory")
 	address := flag.String("listen", ":8080", "HTTP listen address")
+	metricsAddress := flag.String("metrics-listen", ":9090", "Metrics listen address")
 	flag.Parse()
-	if err := run(*configurationFile, *secretDirectory, *address); err != nil {
-		slog.Error("credential service stopped")
+	if err := run(*configurationFile, *secretDirectory, *address, *metricsAddress); err != nil {
+		slog.Error("credential service stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(configurationFile, secretDirectory, address string) error {
+func certificatePool(file, description string) (*x509.CertPool, error) {
+	if file == "" {
+		return nil, nil
+	}
+	certificate, err := readRuntimeFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("read %s CA: %w", description, err)
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		roots = x509.NewCertPool()
+	}
+	if !roots.AppendCertsFromPEM(certificate) {
+		return nil, fmt.Errorf("%s CA is invalid", description)
+	}
+	return roots, nil
+}
+
+// derive gives operation identifiers a key of their own instead of reusing the session
+// encryption key.
+func derive(key []byte, purpose string) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(purpose))
+	return mac.Sum(nil)
+}
+
+func run(configurationFile, secretDirectory, address, metricsAddress string) error {
 	body, err := readRuntimeFile(configurationFile)
 	if err != nil {
 		return err
@@ -70,6 +113,11 @@ func run(configurationFile, secretDirectory, address string) error {
 	if err != nil || interval < time.Second || interval > time.Minute {
 		return errors.New("cleanup interval must be between one second and one minute")
 	}
+	configuration.Service.AuditRetention, err = time.ParseDuration(configuration.AuditRetention)
+	if err != nil {
+		return fmt.Errorf("audit retention: %w", err)
+	}
+	configuration.Service.IdentifierKey = derive(key, "credential-api operation identifier v1")
 	base, err := rest.InClusterConfig()
 	if err != nil {
 		return err
@@ -78,40 +126,50 @@ func run(configurationFile, secretDirectory, address string) error {
 	if err != nil {
 		return err
 	}
-	var roots *x509.CertPool
-	if configuration.IssuerCAFile != "" {
-		certificate, err := readRuntimeFile(configuration.IssuerCAFile)
-		if err != nil {
-			return err
-		}
-		roots, err = x509.SystemCertPool()
-		if err != nil {
-			roots = x509.NewCertPool()
-		}
-		if !roots.AppendCertsFromPEM(certificate) {
-			return errors.New("identity provider CA is invalid")
-		}
+	roots, err := certificatePool(configuration.IssuerCAFile, "identity provider")
+	if err != nil {
+		return err
 	}
-	browser, err := credential.NewBrowser(service, credential.BrowserConfig{Issuer: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: strings.TrimSpace(string(clientSecret)), KubernetesAudience: configuration.KubernetesAudience, ValkeyURL: strings.TrimSpace(string(valkeyURL)), EncryptionKey: key, RootCAs: roots})
+	valkeyRoots, err := certificatePool(configuration.ValkeyCAFile, "Valkey")
+	if err != nil {
+		return err
+	}
+	browser, err := credential.NewBrowser(service, credential.BrowserConfig{Issuer: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: strings.TrimSpace(string(clientSecret)), KubernetesAudience: configuration.KubernetesAudience, ValkeyURL: strings.TrimSpace(string(valkeyURL)), EncryptionKey: key, RootCAs: roots, ValkeyRootCAs: valkeyRoots, SignInRate: rate.Limit(configuration.SignInRate), SignInBurst: configuration.SignInBurst})
 	if err != nil {
 		return err
 	}
 	defer browser.Close()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	registry.MustRegister(credential.Collectors()...)
+	metrics := http.NewServeMux()
+	metrics.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	metricsServer := &http.Server{Addr: metricsAddress, Handler: metrics, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go service.Expire(ctx, interval)
 	server := &http.Server{Addr: address, Handler: browser.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
+	stopped := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		browser.Drain()
+		time.Sleep(drainDelay)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		_ = server.Shutdown(shutdown)
+		err := server.Shutdown(shutdown)
+		_ = metricsServer.Shutdown(shutdown)
+		stopped <- err
 	}()
-	err = server.ListenAndServe()
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+	go func() {
+		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("metrics server stopped", "error", err)
+		}
+	}()
+	slog.Info("credential service listening", "address", address, "metrics", metricsAddress)
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
-	return err
+	return <-stopped
 }
 
 func readRuntimeFile(name string) ([]byte, error) {

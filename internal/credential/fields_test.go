@@ -46,10 +46,11 @@ func TestFieldLimitsAndGoogleFiles(t *testing.T) {
 }
 
 func TestOriginAndSchemaBoundaries(t *testing.T) {
-	for _, origin := range []string{"http://credentials.example.test", "https://{host}.example.test", "https://credentials.example.test/path", "https://user:password@credentials.example.test", "https://credentials.example.test?other=host", "https://credentials.example.test#fragment"} {
+	for _, origin := range []string{"http://credentials.example.test", "https://{host}.example.test", "https://credentials.example.test/path", "https://user:password@credentials.example.test", "https://credentials.example.test?other=host", "https://credentials.example.test#fragment", "https://Credentials.example.test", "https://credentials.example.test:443", "https://credentials.example.test:", "https://credentials.example.test/", "https://credentials.example.test?"} {
 		require.False(t, validOrigin(origin), origin)
 	}
 	require.True(t, validOrigin("https://credentials.example.test"))
+	require.True(t, validOrigin("https://credentials.example.test:8443"))
 	require.True(t, validIssuer("https://issuer.example.test/dex"))
 	for _, field := range []Field{{Type: "object", WriteOnly: true}, {Type: "string"}, {Type: "file", WriteOnly: true, Format: "unknown"}, {Type: "number", WriteOnly: true, MinLength: 1}} {
 		require.ErrorIs(t, validateFields(Fields{Type: "object", Properties: map[string]Field{"value": field}}), errInvalid)

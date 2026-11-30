@@ -1,5 +1,5 @@
 {{- if .Values.ingress.enabled }}
-{{- $credentialHost := (urlParse .Values.credentialOrigin).host }}
+{{- $credentialHost := (regexReplaceAll ":[0-9]+$" (urlParse .Values.credentialOrigin).host "") }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -14,7 +14,14 @@ spec:
   - host: {{ $credentialHost | quote }}
     http:
       paths:
-      - path: /
+      - path: /credential-api
+        pathType: Prefix
+        backend:
+          service:
+            name: credential-api
+            port:
+              name: http
+      - path: /credentials
         pathType: Prefix
         backend:
           service:
@@ -31,20 +38,13 @@ metadata:
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   tls:
-  - hosts: [{{ (urlParse .Values.portalOrigin).host | quote }}]
+  - hosts: [{{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.portalOrigin).host "") | quote }}]
     secretName: {{ .Values.ingress.portalTlsSecretName }}
   rules:
-  - host: {{ (urlParse .Values.portalOrigin).host | quote }}
+  - host: {{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.portalOrigin).host "") | quote }}
     http:
       paths:
       - path: /credential-api
-        pathType: Prefix
-        backend:
-          service:
-            name: credential-api
-            port:
-              name: http
-      - path: /credentials
         pathType: Prefix
         backend:
           service:

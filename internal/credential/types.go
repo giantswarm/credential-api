@@ -1,6 +1,7 @@
 package credential
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,13 @@ const (
 	httpsScheme         = "https"
 	labelEnabled        = "true"
 	lifetime            = 15 * time.Minute
+	retention           = time.Hour
+	quotaConfigMaps     = 4096
+	saveBudget          = 30 * time.Second
+	writeBudget         = 10 * time.Second
+	maxAuditRecords     = 8
+	auditLabel          = "credential.giantswarm.io/audit"
+	auditOperationLabel = "credential.giantswarm.io/audit-operation"
 	operationLabel      = "credential.giantswarm.io/operation"
 	operationAnnotation = "credential.giantswarm.io/operation"
 	pending             = "pending"
@@ -37,6 +45,7 @@ var (
 	errForbidden   = errors.New("credential authorization refused")
 	errUncertain   = errors.New("save outcome is uncertain; no unconditional retry is permitted")
 	errMode        = errors.New("unsupported mode: only apply is available")
+	errLimited     = errors.New("too many requests; try again shortly")
 )
 
 type Person struct {
@@ -126,6 +135,10 @@ func digest(value any) string {
 	return hex.EncodeToString(sum[:24])
 }
 
-func identifier(manager string, request Create) string {
-	return digest([]any{manager, request.Person, request.RequestID})
+// identifier is stable for a manager's retries of one request, and unpredictable without the key.
+func identifier(key []byte, manager string, request Create) string {
+	body, _ := json.Marshal([]any{manager, request.Person, request.RequestID})
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil)[:24])
 }

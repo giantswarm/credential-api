@@ -6,6 +6,12 @@
         "audience": {
             "type": "string"
         },
+        "auditCapacity": {
+            "type": "integer"
+        },
+        "auditRetention": {
+            "type": "string"
+        },
         "baseDomain": {
             "type": "string"
         },
@@ -131,10 +137,22 @@
                 "minItems": 1
             }
         },
+        "networkPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                }
+            }
+        },
         "oauth": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "caSecretKey": {
+                    "type": "string"
+                },
                 "caSecretName": {
                     "type": "string"
                 },
@@ -155,11 +173,35 @@
         "platformNamespace": {
             "type": "string"
         },
+        "podDisruptionBudget": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "minAvailable": {
+                    "type": "integer"
+                }
+            }
+        },
         "portalOrigin": {
             "type": "string"
         },
         "provider": {
             "type": "string"
+        },
+        "proxy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "http": {
+                    "type": "string"
+                },
+                "https": {
+                    "type": "string"
+                },
+                "noProxy": {
+                    "type": "string"
+                }
+            }
         },
         "replicas": {
             "type": "integer"
@@ -200,11 +242,35 @@
                 }
             }
         },
+        "signIn": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "burst": {
+                    "type": "integer"
+                },
+                "rate": {
+                    "type": "integer"
+                }
+            }
+        },
         "subscriptionID": {
             "type": "string"
         },
         "tenancy": {
             "type": "boolean"
+        },
+        "valkey": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "caSecretKey": {
+                    "type": "string"
+                },
+                "caSecretName": {
+                    "type": "string"
+                }
+            }
         }
     }
 }
