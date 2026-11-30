@@ -1,0 +1,149 @@
+package credential
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+const (
+	fieldTypeString  = "string"
+	fieldTypeBoolean = "boolean"
+	fieldTypeNumber  = "number"
+	fieldTypeInteger = "integer"
+	operationKey     = "operation"
+	fieldTypeFile    = "file"
+	jsonNull         = "null"
+	httpsScheme      = "https"
+	labelEnabled     = "true"
+	lifetime         = 15 * time.Minute
+	retention        = time.Hour
+	quotaConfigMaps  = 4096
+	// retainedPerCapacity is how many lifetimes fit in lifetime plus retention, rounded up.
+	retainedPerCapacity       = int64((lifetime + retention + lifetime - 1) / lifetime)
+	saveBudget                = 30 * time.Second
+	writeBudget               = 10 * time.Second
+	auditLabel                = "credential.giantswarm.io/audit"
+	auditOperationLabel       = "credential.giantswarm.io/audit-operation"
+	operationLabel            = "credential.giantswarm.io/operation"
+	operationAnnotation       = "credential.giantswarm.io/operation"
+	namespaceUIDAnnotation    = "credential.giantswarm.io/namespace-uid"
+	organizationUIDAnnotation = "credential.giantswarm.io/organization-uid"
+	pending                   = "pending"
+	saving                    = "saving"
+	uncertain                 = "uncertain"
+	complete                  = "complete"
+	cancelled                 = "cancelled"
+)
+
+var (
+	errInvalid     = errors.New("invalid credential request")
+	errUnavailable = errors.New("credential service unavailable")
+	errNotFound    = errors.New("operation unavailable; restart from the original request")
+	errOwner       = errors.New("use the original sign-in; sharing a link does not transfer an operation")
+	errConflict    = errors.New("operation changed; refresh the confirmation")
+	errForbidden   = errors.New("credential authorization refused")
+	errUncertain   = errors.New("save outcome is uncertain; no unconditional retry is permitted")
+	errMode        = errors.New("unsupported mode: only apply is available")
+	errLimited     = errors.New("too many requests; try again shortly")
+)
+
+type Person struct {
+	Issuer  string `json:"issuer" doc:"HTTPS issuer URL of the person's sign-in."`
+	Subject string `json:"subject" doc:"Subject of the person at that issuer, at most 512 characters."`
+}
+
+type Actor struct {
+	Issuer  string `json:"issuer" doc:"HTTPS issuer URL of the agent acting for the person."`
+	Subject string `json:"subject" doc:"Subject of the agent at that issuer, at most 512 characters."`
+}
+
+type Consumer struct {
+	Kind         string   `json:"kind" doc:"Kind of the object that uses the Secret, at most 128 characters."`
+	Name         string   `json:"name" doc:"Name of that object, at most 253 characters."`
+	Destinations []string `json:"destinations" doc:"Every exact HTTPS address the object sends the credential to, 1 to 64."`
+}
+
+type Field struct {
+	Type        string   `json:"type" doc:"One of string, file, number, integer or boolean."`
+	Title       string   `json:"title,omitempty" doc:"Label shown on the form, at most 256 characters."`
+	Description string   `json:"description,omitempty" doc:"Help text shown on the form, at most 2048 characters."`
+	WriteOnly   bool     `json:"writeOnly" doc:"Must be true."`
+	MinLength   int      `json:"minLength,omitempty" doc:"String and file fields only."`
+	MaxLength   int      `json:"maxLength,omitempty" doc:"String and file fields only, at most 65536."`
+	Minimum     *float64 `json:"minimum,omitempty" doc:"Number and integer fields only."`
+	Maximum     *float64 `json:"maximum,omitempty" doc:"Number and integer fields only."`
+	Enum        []string `json:"enum,omitempty" doc:"String fields only: the allowed values, at most 64."`
+	Format      string   `json:"format,omitempty" doc:"File fields only: google-service-account checks a Google service account key."`
+}
+
+// Fields is the restricted JSON Schema subset of MCP form elicitation, plus writeOnly and files.
+type Fields struct {
+	Type                 string           `json:"type" doc:"Must be object."`
+	Properties           map[string]Field `json:"properties" doc:"One property per Secret key, 1 to 16."`
+	Required             []string         `json:"required,omitempty" doc:"Properties the person must fill in."`
+	AdditionalProperties bool             `json:"additionalProperties" doc:"Must be false."`
+}
+
+type Create struct {
+	RequestID    string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
+	Person       Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
+	Actor        *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
+	Organization string     `json:"organization,omitempty" doc:"The organization that owns the namespace; empty when tenancy is off."`
+	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
+	Secret       string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes."`
+	Mode         string     `json:"mode" doc:"Must be apply."`
+	Replace      bool       `json:"replace,omitempty" doc:"Replace an existing Secret instead of creating one."`
+	Fields       Fields     `json:"fields" doc:"The values to ask for."`
+	Consumers    []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
+	Description  string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
+}
+
+type Operation struct {
+	Create
+	ID              string    `json:"id"`
+	Version         string    `json:"-"`
+	Manager         string    `json:"manager"`
+	NamespaceUID    string    `json:"namespaceUid"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	State           string    `json:"state"`
+	Confirmation    string    `json:"confirmation"`
+	ExpectedVersion string    `json:"expectedVersion,omitempty"`
+	AppliedVersion  string    `json:"appliedVersion,omitempty"`
+	SavingSince     time.Time `json:"savingSince,omitzero"`
+}
+
+type Status struct {
+	ID        string    `json:"id" doc:"Operation ID."`
+	State     string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally."`
+	ExpiresAt time.Time `json:"expiresAt" doc:"When a pending operation expires."`
+	URL       string    `json:"url" doc:"The standalone page to give the person."`
+}
+
+type Confirmation struct {
+	Create
+	ID           string    `json:"id" doc:"Operation ID."`
+	Version      string    `json:"version" doc:"Send back on save or cancel."`
+	Manager      string    `json:"manager" doc:"The manager that opened the operation."`
+	Installation string    `json:"installation" doc:"The installation the Secret is written in."`
+	State        string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	Confirmation string    `json:"confirmation" doc:"Digest of what the person confirms; send back on save."`
+}
+
+func digest(value any) string {
+	body, _ := json.Marshal(value)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:24])
+}
+
+// identifier is stable for a manager's retries of one request, and unpredictable without the key.
+func identifier(key []byte, manager string, request Create) string {
+	body, _ := json.Marshal([]any{manager, request.Person, request.RequestID})
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil)[:24])
+}

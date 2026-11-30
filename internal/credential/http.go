@@ -1,0 +1,347 @@
+package credential
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/giantswarm/mcp-toolkit/httpx"
+	"github.com/giantswarm/mcp-toolkit/openapi"
+)
+
+// APIVersion is the version of the HTTP contract in the OpenAPI document.
+const APIVersion = "v1"
+
+type contextKey int
+
+const (
+	managerKey contextKey = iota
+	browserKey
+)
+
+// browserCall is what the browser middlewares resolve before a handler runs.
+type browserCall struct {
+	origin  string
+	request *http.Request
+	session *browserSession
+	huma    huma.Context
+}
+
+func problem(err error) (int, string) {
+	status := http.StatusServiceUnavailable
+	switch err {
+	case errInvalid, errMode:
+		status = http.StatusBadRequest
+	case errOwner, errForbidden:
+		status = http.StatusForbidden
+	case errNotFound:
+		status = http.StatusNotFound
+	case errConflict, errUncertain:
+		status = http.StatusConflict
+	case errLimited:
+		status = http.StatusTooManyRequests
+	default:
+		err = errUnavailable
+	}
+	requestErrors.WithLabelValues(strconv.Itoa(status)).Inc()
+	if err == errForbidden {
+		return status, "Ask an admin: an admin must start setup with their own sign-in"
+	}
+	return status, err.Error()
+}
+
+// respondError writes err as RFC 9457 problem details, the format the API's own errors use.
+func respondError(writer http.ResponseWriter, err error) {
+	status, detail := problem(err)
+	httpx.WriteProblem(writer, httpx.Problem{Title: http.StatusText(status), Status: status, Detail: detail})
+}
+
+func apiError(err error) error {
+	status, detail := problem(err)
+	return huma.NewError(status, detail)
+}
+
+type operationPath struct {
+	ID string `path:"id" doc:"Operation ID."`
+}
+
+type statusOutput struct {
+	Body *Status
+}
+
+type confirmationOutput struct {
+	Body struct {
+		Operation *Confirmation `json:"operation"`
+		CSRF      string        `json:"csrf" doc:"Send back as X-CSRF-Token on save and cancel."`
+	}
+}
+
+type openInput struct {
+	Body Create
+}
+
+type saveInput struct {
+	ID   string `path:"id" doc:"Operation ID."`
+	Body Save
+}
+
+type cancelInput struct {
+	ID   string `path:"id" doc:"Operation ID."`
+	Body struct {
+		Version string `json:"version" doc:"The version from the confirmation."`
+	}
+}
+
+type cancelOutput struct {
+	Body struct {
+		State string `json:"state" enum:"cancelled"`
+	}
+}
+
+type scriptOutput struct {
+	ContentType string `header:"Content-Type"`
+	Body        []byte
+}
+
+var (
+	inHeader        = "header"
+	managerTags     = []string{"manager"}
+	browserTags     = []string{"browser"}
+	managerSecurity = []map[string][]string{{"managerToken": {}}}
+	browserSecurity = []map[string][]string{{"browserSession": {}}}
+	csrfParameters  = []*huma.Param{
+		{Name: "Origin", In: inHeader, Required: true, Description: "The exact origin of the host serving the page.", Schema: &huma.Schema{Type: huma.TypeString}},
+		{Name: "X-CSRF-Token", In: inHeader, Required: true, Description: "The csrf value from the confirmation.", Schema: &huma.Schema{Type: huma.TypeString}},
+	}
+	readParameters = []*huma.Param{
+		{Name: requestHeader, In: inHeader, Required: true, Description: "Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.", Schema: &huma.Schema{Type: huma.TypeString, Enum: []any{"1"}}},
+	}
+)
+
+func redirect(description string) *huma.Response {
+	return &huma.Response{Description: description, Headers: map[string]*huma.Param{"Location": {Schema: &huma.Schema{Type: huma.TypeString}}}}
+}
+
+// raw hands an operation's response to a handler written against net/http, for redirects and
+// pages that are not JSON.
+func raw(handle func(http.ResponseWriter, *http.Request)) *huma.StreamResponse {
+	return &huma.StreamResponse{Body: func(ctx huma.Context) {
+		request, writer := humago.Unwrap(ctx)
+		handle(writer, request)
+	}}
+}
+
+// API registers every operation on mux and returns the API that describes them.
+func (b *Browser) API(mux *http.ServeMux) huma.API {
+	api := openapi.New(mux, "credential-api", APIVersion)
+	document := api.OpenAPI()
+	document.Info.Description = description
+	document.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
+		"managerToken":   {Type: "http", Scheme: "bearer", Description: "ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. The account must be listed in the chart's managers and may only name Secrets under its own prefixes."},
+		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session. On the portal host the cookie is __Secure-" + sessionCookie + " with Path=" + browserPrefix + "."},
+	}
+	refuse := func(ctx huma.Context, err error) {
+		status, detail := problem(err)
+		_ = huma.WriteErr(api, ctx, status, detail)
+	}
+	manager := func(ctx huma.Context, next func(huma.Context)) {
+		identity, err := b.service.AuthenticateManager(ctx.Context(), strings.TrimPrefix(ctx.Header("Authorization"), "Bearer "))
+		if err != nil {
+			refuse(ctx, err)
+			return
+		}
+		next(huma.WithValue(ctx, managerKey, identity))
+	}
+	browser := func(write bool) func(huma.Context, func(huma.Context)) {
+		return func(ctx huma.Context, next func(huma.Context)) {
+			request, _ := humago.Unwrap(ctx)
+			origin, _ := b.origin(request)
+			if !write && !validRead(request) {
+				refuse(ctx, errOwner)
+				return
+			}
+			session, err := b.session(request, origin)
+			if err == nil && write && !validWrite(request, session, origin) {
+				err = errOwner
+			}
+			if err != nil {
+				refuse(ctx, err)
+				return
+			}
+			next(huma.WithValue(ctx, browserKey, &browserCall{origin: origin, request: request, session: session, huma: ctx}))
+		}
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "openOperation", Method: http.MethodPost, Path: managerAPI, Tags: managerTags,
+		Summary:     "Open an operation, or return the existing one for the same request.",
+		Description: "Opening the same requestId again with identical metadata returns the existing operation: a pending one until it expires, and a complete, cancelled or uncertain one for an hour after expiry. Different metadata under the same requestId is refused with 409.",
+		Security:    managerSecurity, Middlewares: huma.Middlewares{manager}, DefaultStatus: http.StatusCreated, MaxBodyBytes: 128 * 1024,
+		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *openInput) (*statusOutput, error) {
+		status, err := b.service.Open(ctx, ctx.Value(managerKey).(string), input.Body)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		return &statusOutput{Body: status}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "getOperation", Method: http.MethodGet, Path: managerAPI + "/{id}", Tags: managerTags,
+		Summary:  "The operation's status, for the manager that opened it.",
+		Security: managerSecurity, Middlewares: huma.Middlewares{manager},
+		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
+		status, err := b.service.ManagerStatus(ctx, ctx.Value(managerKey).(string), input.ID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		return &statusOutput{Body: status}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "cancelOperation", Method: http.MethodPost, Path: managerAPI + "/{id}/cancel", Tags: managerTags,
+		Summary:     "End a pending operation, for example after the person declined.",
+		Description: "A pending operation becomes cancelled and its link can no longer save. A complete or cancelled operation is returned unchanged; an uncertain one is refused with 409.",
+		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
+		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
+		status, err := b.service.Withdraw(ctx, ctx.Value(managerKey).(string), input.ID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		return &statusOutput{Body: status}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "signIn", Method: http.MethodGet, Path: browserPrefix + "/signin", Tags: browserTags,
+		Summary: "Start sign-in for an operation (authorization code with S256 PKCE).",
+		Parameters: []*huma.Param{
+			{Name: "operation", In: "query", Required: true, Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[0-9a-f]{48}$"}},
+		},
+		Responses: map[string]*huma.Response{"302": redirect("Redirect to the identity provider."), "400": {Description: "Invalid operation or return path."}, "404": {Description: "Unknown operation."}, "429": {Description: "Too many sign-ins."}},
+	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
+		return raw(func(writer http.ResponseWriter, request *http.Request) {
+			origin, _ := b.origin(request)
+			b.signIn(writer, request, origin)
+		}), nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "signInCallback", Method: http.MethodGet, Path: browserPrefix + "/callback", Tags: browserTags,
+		Summary:   "OAuth redirect URI. Creates the session for the operation's own person.",
+		Responses: map[string]*huma.Response{"303": redirect("Redirect to the page."), "403": {Description: "Sign-in refused."}, "404": {Description: "Unknown operation."}},
+	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
+		return raw(func(writer http.ResponseWriter, request *http.Request) {
+			origin, _ := b.origin(request)
+			b.callback(writer, request, origin)
+		}), nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "pageScript", Method: http.MethodGet, Path: browserPrefix + "/app.js", Tags: browserTags,
+		Summary:   "The page's script.",
+		Responses: map[string]*huma.Response{"200": {Description: "Script.", Content: map[string]*huma.MediaType{"text/javascript": {}}}},
+	}, func(context.Context, *struct{}) (*scriptOutput, error) {
+		return &scriptOutput{ContentType: "text/javascript", Body: []byte(script)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "page", Method: http.MethodGet, Path: browserPrefix + "/{id}", Tags: browserTags,
+		Summary:    "The page that shows the confirmation and takes the values.",
+		Parameters: []*huma.Param{{Name: "id", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}},
+		Responses:  map[string]*huma.Response{"200": {Description: "Page.", Content: map[string]*huma.MediaType{"text/html": {}}}, "303": redirect("No session; redirect to sign-in.")},
+	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
+		return raw(func(writer http.ResponseWriter, request *http.Request) {
+			origin, _ := b.origin(request)
+			if _, err := b.session(request, origin); err != nil {
+				http.Redirect(writer, request, browserPrefix+"/signin?"+url.Values{operationKey: {request.PathValue("id")}}.Encode(), http.StatusSeeOther)
+				return
+			}
+			writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = writer.Write([]byte(page))
+		}), nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "confirmOperation", Method: http.MethodGet, Path: browserAPI + "/{id}", Tags: browserTags,
+		Summary:  "The confirmation the person reads before entering values.",
+		Security: browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
+		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *operationPath) (*confirmationOutput, error) {
+		call := ctx.Value(browserKey).(*browserCall)
+		confirmation, err := b.service.Confirm(ctx, call.session.Person, call.session.Token, input.ID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		output := &confirmationOutput{}
+		output.Body.Operation, output.Body.CSRF = confirmation, call.session.CSRF
+		return output, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "saveOperation", Method: http.MethodPost, Path: browserAPI + "/{id}/save", Tags: browserTags,
+		Summary:  "Write the values to the Secret as the person. Ends the session on success.",
+		Security: browserSecurity, Parameters: csrfParameters, Middlewares: huma.Middlewares{browser(true)}, MaxBodyBytes: 2 << 20,
+		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *saveInput) (*statusOutput, error) {
+		call := ctx.Value(browserKey).(*browserCall)
+		status, err := b.service.Save(ctx, call.session.Person, call.session.Token, input.ID, input.Body)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		if status.State == complete {
+			call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
+		}
+		return &statusOutput{Body: status}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "cancelOperationAsPerson", Method: http.MethodPost, Path: browserAPI + "/{id}/cancel", Tags: browserTags,
+		Summary:  "Cancel a pending operation as the person. Ends the session.",
+		Security: browserSecurity, Parameters: csrfParameters, Middlewares: huma.Middlewares{browser(true)}, MaxBodyBytes: 4096,
+		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+	}, func(ctx context.Context, input *cancelInput) (*cancelOutput, error) {
+		call := ctx.Value(browserKey).(*browserCall)
+		if err := b.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version); err != nil {
+			return nil, apiError(err)
+		}
+		call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
+		output := &cancelOutput{}
+		output.Body.State = cancelled
+		return output, nil
+	})
+	return api
+}
+
+func (b *Browser) Handler() http.Handler {
+	mux := http.NewServeMux()
+	b.health.Mount(mux)
+	b.API(mux)
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Cache-Control", "no-store, max-age=0")
+		writer.Header().Set("Pragma", "no-cache")
+		writer.Header().Set("X-Frame-Options", "DENY")
+		writer.Header().Set("Referrer-Policy", "no-referrer")
+		writer.Header().Set("X-Content-Type-Options", "nosniff")
+		writer.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		if !internalPath(request.URL.Path) {
+			if _, ok := b.origin(request); !ok {
+				respondError(writer, errInvalid)
+				return
+			}
+		}
+		mux.ServeHTTP(writer, request)
+	})
+}
+
+// internalPath reports the paths served to the cluster rather than to browsers: probes and the
+// manager API, which managers reach through the Service and authenticate with their token.
+func internalPath(path string) bool {
+	return path == "/healthz" || path == "/readyz" || path == managerAPI || strings.HasPrefix(path, managerAPI+"/")
+}
+
+const description = `Write-only credential entry for the Giant Swarm Agent Platform.
+
+A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values, which credential-api writes to a Kubernetes Secret as that person. Managers, MCP clients and the portal backend only ever see the operation's status. No endpoint returns a credential value.
+
+Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. People use /credentials on credential-api's own host, with the service's own sign-in session: the portal opens the page in a popup, MCP clients through URL elicitation, and the CLI in the browser. A portal login or bearer token is not accepted.
+
+Errors are RFC 9457 problem details.`

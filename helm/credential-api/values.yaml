@@ -1,12 +1,57 @@
-# This file is a Helm values file for the credential-api chart.
-#
-# To learn more about how to configure your app on your cluster
-# and override the default values in here, visit:
-#
-#   https://docs.giantswarm.io/tutorials/fleet-management/app-platform/app-configuration/#basic-values-merging-example
-#
 image:
-  name: "giantswarm/credential-api"
+  registry: gsoci.azurecr.io
+  repository: giantswarm/credential-api
   tag: ""
-registry:
-  domain: gsoci.azurecr.io
+replicas: 2
+installation: ""
+credentialOrigin: ""
+audience: credential-api
+tenancy: true
+platformNamespace: kagent
+managers: {}  # @schema additionalProperties: {type: array, items: {type: string}, minItems: 1}
+operationCapacity: 256
+# Audit records kept as ConfigMaps; with operationCapacity they must stay within the namespace's
+# ConfigMap quota of 4096. Every record is also written to the service log.
+auditCapacity: 2000
+auditRetention: 720h
+cleanupInterval: 1m
+# Browser sign-ins started per second per replica, and the burst allowed above that rate.
+signIn:
+  rate: 5
+  burst: 30
+oauth:
+  issuer: ""
+  clientId: credential-api
+  kubernetesAudience: dex-k8s-authenticator
+  caSecretName: ""
+  caSecretKey: ca.crt
+valkey:
+  # Secret holding the CA that signs Valkey's certificate, for a rediss:// URL.
+  caSecretName: ""
+  caSecretKey: ca.crt
+# Outbound proxy for the identity provider and the Kubernetes API. Empty values fall back to
+# cluster.proxy when it is set.
+proxy:
+  http: ""
+  https: ""
+  noProxy: ""
+existingSecret: credential-api
+serviceAccount:
+  name: credential-api
+ingress:
+  enabled: false
+  className: nginx
+  tlsSecretName: ""
+gatewayAPI:
+  enabled: false
+  parentRefs: []
+networkPolicy:
+  enabled: true
+podDisruptionBudget:
+  minAvailable: 1
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi

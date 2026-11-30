@@ -1,0 +1,47 @@
+import { pathToFileURL } from 'node:url';
+
+const [modulePath, origin, operationId, mode] = process.argv.slice(2);
+const { chromium } = await import(pathToFileURL(modulePath));
+const sentinel = 'synthetic-SENTINEL-39473-secret-value';
+const browser = await chromium.launch({headless:true});
+try {
+  const context = await browser.newContext({ignoreHTTPSErrors:true});
+  let page = await context.newPage();
+  if (mode === 'popup') {
+    // As the portal does: a window opened by script, without a handle back to its opener.
+    const [popup] = await Promise.all([context.waitForEvent('page'), page.evaluate(url => { window.open(url, 'credential', 'popup,noopener,noreferrer'); }, origin + '/credentials/' + operationId)]);
+    page = popup;
+  }
+  let valueRequests = 0;
+  let unsafeRequest = false;
+  let unsafeLog = false;
+  page.on('request', request => {
+    if (request.url().includes(sentinel)) unsafeRequest = true;
+    if ((request.postData() || '').includes(sentinel)) {
+      valueRequests++;
+      if (request.url() !== origin + '/credentials/api/v1/operations/' + operationId + '/save') unsafeRequest = true;
+    }
+  });
+  page.on('console', event => { if (event.text().includes(sentinel)) unsafeLog = true; });
+  page.on('pageerror', error => { if (error.message.includes(sentinel)) unsafeLog = true; });
+  if (mode !== 'popup') await page.goto(origin + '/credentials/' + operationId);
+  await page.locator('#form').waitFor({state:'visible'});
+  const session = (await context.cookies()).find(cookie => cookie.name.endsWith('credential-session'));
+  const scoped = session?.name === '__Host-credential-session' && session?.path === '/';
+  await page.locator('input[name="client_id"]').fill('synthetic-client');
+  await page.locator('input[name="client_secret"]').fill(sentinel);
+  await page.locator('input[name="file"]').setInputFiles({name:'credential.json',mimeType:'application/json',buffer:Buffer.from('synthetic-file-contents')});
+  const region = page.locator('select[name="region"]');
+  if (await region.count()) await region.selectOption('eu');
+  await page.locator('#approve').check();
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await page.getByRole('status').filter({hasText:'Operation: complete'}).waitFor();
+  const stored = await page.evaluate(() => JSON.stringify({local:localStorage,session:sessionStorage}));
+  const residual = await page.locator('#fields input, #fields select').evaluateAll(inputs => inputs.some(input => input.value !== ''));
+  const ended = !(await context.cookies()).some(cookie => cookie.name.endsWith('credential-session'));
+  if (stored.includes(sentinel) || residual || unsafeLog || unsafeRequest || valueRequests !== 1 || !session?.httpOnly || !session?.secure || !scoped || !ended) throw new Error('Browser credential isolation failed');
+  if (mode === 'popup') await page.waitForEvent('close', {timeout: 10000});
+  console.log('Browser text, file, multiple fields, OAuth, cookies and value isolation passed');
+} finally {
+  await browser.close();
+}
