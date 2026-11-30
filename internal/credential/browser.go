@@ -12,13 +12,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/providers/dex"
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 	"github.com/giantswarm/mcp-oauth/security"
+	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/valkey-io/valkey-go"
 	"golang.org/x/oauth2"
 	"golang.org/x/time/rate"
@@ -52,7 +52,7 @@ type Browser struct {
 	sealer        *security.Encryptor
 	configuration BrowserConfig
 	signIns       *rate.Limiter
-	draining      atomic.Bool
+	health        *health.Health
 }
 
 type browserFlow struct {
@@ -104,7 +104,7 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 	if err != nil {
 		return nil, fmt.Errorf("initialize browser session cache: %w", err)
 	}
-	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
+	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
 	for _, origin := range []string{service.configuration.Origin, service.configuration.PortalOrigin} {
 		if origin == "" {
 			continue
@@ -116,6 +116,7 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 		}
 		browser.providers[origin] = provider
 	}
+	browser.health.SetReady(true)
 	return browser, nil
 }
 
@@ -192,16 +193,9 @@ func (b *Browser) endSession(ctx context.Context, request *http.Request, origin 
 }
 
 // Drain makes readiness fail so the endpoints stop routing new requests before shutdown.
-func (b *Browser) Drain() { b.draining.Store(true) }
-
-func (b *Browser) ready(ctx context.Context) bool {
-	if b.draining.Load() {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	return b.cache.Do(ctx, b.cache.B().Ping().Build()).Error() == nil
-}
+// Readiness is only this pod's own state: a Valkey outage answers 503 on the browser routes
+// that need it instead of removing every replica, and the manager API keeps working.
+func (b *Browser) Drain() { b.health.SetReady(false) }
 
 func cacheKey(kind, origin, value string) string {
 	return "credential-api:" + kind + ":" + digest([]string{origin, value})
@@ -234,8 +228,11 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 	} else {
 		encrypted, err = b.cache.Do(ctx, b.cache.B().Get().Key(key).Build()).ToString()
 	}
-	if err != nil {
+	if valkey.IsValkeyNil(err) {
 		return errOwner
+	}
+	if err != nil {
+		return errUnavailable
 	}
 	body, err := b.sealer.Decrypt(encrypted)
 	var record sealedRecord
@@ -251,7 +248,10 @@ func (b *Browser) session(request *http.Request, origin string) (*browserSession
 		return nil, errOwner
 	}
 	var session browserSession
-	if b.load(request.Context(), cacheKey("session", origin, value), &session, false) != nil || session.Origin != origin || session.Person.Issuer != b.configuration.Issuer || !time.Now().Before(session.Expires) || session.Token == "" {
+	if err := b.load(request.Context(), cacheKey("session", origin, value), &session, false); err != nil {
+		return nil, err
+	}
+	if session.Origin != origin || session.Person.Issuer != b.configuration.Issuer || !time.Now().Before(session.Expires) || session.Token == "" {
 		return nil, errOwner
 	}
 	return &session, nil
@@ -259,7 +259,7 @@ func (b *Browser) session(request *http.Request, origin string) (*browserSession
 
 func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, origin string) {
 	operation := request.URL.Query().Get("operation")
-	if len(operation) != 48 {
+	if !validOperationID(operation) {
 		respondError(writer, errInvalid)
 		return
 	}
@@ -295,7 +295,12 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		return
 	}
 	var flow browserFlow
-	if b.load(request.Context(), cacheKey("flow", origin, flowBinding), &flow, true) != nil || flow.Origin != origin || !time.Now().Before(flow.Expires) || subtle.ConstantTimeCompare([]byte(flow.State), []byte(request.URL.Query().Get("state"))) != 1 || request.URL.Query().Get("code") == "" || request.URL.Query().Has("error") {
+	if err := b.load(request.Context(), cacheKey("flow", origin, flowBinding), &flow, true); err != nil {
+		signIns.WithLabelValues("refused").Inc()
+		respondError(writer, err)
+		return
+	}
+	if flow.Origin != origin || !time.Now().Before(flow.Expires) || subtle.ConstantTimeCompare([]byte(flow.State), []byte(request.URL.Query().Get("state"))) != 1 || request.URL.Query().Get("code") == "" || request.URL.Query().Has("error") {
 		signIns.WithLabelValues("refused").Inc()
 		respondError(writer, errOwner)
 		return

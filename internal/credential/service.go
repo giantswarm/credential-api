@@ -67,7 +67,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if base == nil || base.Host == "" {
 		return nil, errInvalid
 	}
-	if !validOrigin(configuration.Origin) || (configuration.PortalOrigin != "" && !validOrigin(configuration.PortalOrigin)) || configuration.Origin == configuration.PortalOrigin || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*2+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
+	if !validOrigin(configuration.Origin) || (configuration.PortalOrigin != "" && !validOrigin(configuration.PortalOrigin)) || configuration.Origin == configuration.PortalOrigin || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
 		return nil, errInvalid
 	}
 	owners := map[string]string{}
@@ -92,6 +92,11 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	base.WarningHandlerWithContext = rest.NoWarnings{}
 	if base.Timeout == 0 {
 		base.Timeout = 20 * time.Second
+	}
+	// A save makes about ten API calls; client-go's default of 5 per second would serialize
+	// concurrent people behind each other.
+	if base.QPS == 0 {
+		base.QPS, base.Burst = 50, 100
 	}
 	admin, err := kubernetes.NewForConfig(base)
 	if err != nil {
@@ -204,7 +209,7 @@ func (s *Service) Open(ctx context.Context, manager string, request Create) (*St
 
 func (s *Service) status(operation *Operation) *Status {
 	state := operation.State
-	if state == saving {
+	if state == saving && time.Since(operation.SavingSince) > writeBudget {
 		state = uncertain
 	}
 	return &Status{ID: operation.ID, State: state, ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID}
@@ -409,7 +414,7 @@ func writeError(err error) error {
 	return errUncertain
 }
 
-func (s *Service) Save(ctx context.Context, person Person, token, id string, request Save) (result *Status, failure error) {
+func (s *Service) Save(ctx context.Context, person Person, token, id string, request Save) (*Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, saveBudget)
 	defer cancel()
 	operation, err := s.owned(ctx, person, id)
@@ -419,49 +424,39 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 		}
 		return nil, err
 	}
-	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	status, err := s.save(ctx, person, token, operation, request)
+	if err != nil && err != errUncertain {
+		s.audit(operation, person, "refused")
+	}
+	return status, err
+}
+
+// save keeps at most one attempt, one complete and one uncertain record per operation: the
+// attempt follows the version-checked claim, so concurrent or repeated saves cannot add more.
+// Refusals before the claim are only logged.
+func (s *Service) save(ctx context.Context, person Person, token string, operation *Operation, request Save) (*Status, error) {
+	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
 	defer cancelRecord()
-	if operation.State == complete {
+	switch operation.State {
+	case complete:
 		return s.status(operation), nil
-	}
-	recorded, err := s.store.auditRecords(recordCtx, id)
-	if err != nil {
-		return nil, errUnavailable
-	}
-	if recorded >= maxAuditRecords {
-		s.audit(operation, person, "refused-limit")
-		return nil, errLimited
-	}
-	auditOperation := operation
-	defer func() {
-		if failure == nil {
-			return
+	case saving, uncertain:
+		if operation.AppliedVersion == "" {
+			return nil, errUncertain
 		}
-		outcome := "refused"
-		if failure == errUncertain {
-			outcome = uncertain
+		if err := s.record(recordCtx, operation, person, complete); err != nil {
+			return nil, errUncertain
 		}
-		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if s.record(auditCtx, auditOperation, person, outcome) != nil {
-			result = nil
-			failure = errUncertain
+		operation.State = complete
+		if err := s.store.put(recordCtx, operation); err != nil {
+			return nil, errUncertain
 		}
-	}()
-	if operation.State == saving || operation.State == uncertain {
-		if operation.AppliedVersion != "" {
-			if err := s.record(recordCtx, operation, person, "complete"); err != nil {
-				return nil, errUncertain
-			}
-			operation.State = complete
-			if err := s.store.put(recordCtx, operation); err != nil {
-				return nil, errUncertain
-			}
-			return s.status(operation), nil
-		}
-		return nil, errUncertain
+		return s.status(operation), nil
+	case pending:
+	default:
+		return nil, errConflict
 	}
-	if operation.State != pending || request.Version == "" || request.Version != operation.Version || request.Confirmation != operation.Confirmation {
+	if request.Version == "" || request.Version != operation.Version || request.Confirmation != operation.Confirmation {
 		return nil, errConflict
 	}
 	if time.Until(operation.ExpiresAt) < 45*time.Second {
@@ -482,35 +477,36 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 			return nil, errConflict
 		}
 		secret.ResourceVersion = operation.ExpectedVersion
-		_, err := secrets.Update(ctx, secret, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
-		if err != nil {
+		if _, err := secrets.Update(ctx, secret, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}}); err != nil {
 			return nil, writeError(err)
 		}
-	} else {
-		if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); err != nil {
-			return nil, writeError(err)
-		}
+	} else if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); err != nil {
+		return nil, writeError(err)
 	}
 	if time.Until(operation.ExpiresAt) < 45*time.Second {
 		return nil, errConflict
 	}
-	// Fails early on a recreated namespace; the admission policy enforces it on the write.
-	if uid, err := s.target(ctx, operation.Create); err != nil || uid != operation.NamespaceUID {
+	uid, err := s.target(ctx, operation.Create)
+	if err != nil {
+		return nil, err
+	}
+	if uid != operation.NamespaceUID {
 		return nil, errConflict
 	}
-	if err := s.record(recordCtx, operation, person, "attempt"); err != nil {
-		return nil, errUnavailable
+	operation.State, operation.SavingSince = saving, time.Now()
+	if err := s.store.put(ctx, operation); err != nil {
+		return nil, err
 	}
-	operation.State = saving
-	if err := s.store.put(recordCtx, operation); err != nil {
-		if err == errConflict {
-			return nil, err
+	release := func(answer error) (*Status, error) {
+		operation.State, operation.SavingSince = pending, time.Time{}
+		if s.store.put(recordCtx, operation) != nil {
+			return nil, errUncertain
 		}
-		return nil, errUncertain
+		return nil, answer
 	}
-	cancelRecord()
-	recordCtx, cancelRecord = context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
-	defer cancelRecord()
+	if err := s.record(recordCtx, operation, person, "attempt"); err != nil {
+		return release(errUnavailable)
+	}
 	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
 	defer cancelWrite()
 	var written *corev1.Secret
@@ -520,10 +516,13 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 		written, err = secrets.Create(writeCtx, secret, metav1.CreateOptions{})
 	}
 	if err != nil {
+		if answer := writeError(err); answer != errUncertain {
+			return release(answer)
+		}
 		operation.State = uncertain
 		_ = s.store.put(recordCtx, operation)
-		answer := writeError(err)
-		return nil, answer
+		_ = s.record(recordCtx, operation, person, uncertain)
+		return nil, errUncertain
 	}
 	operation.AppliedVersion = written.ResourceVersion
 	if err := s.store.put(recordCtx, operation); err != nil {

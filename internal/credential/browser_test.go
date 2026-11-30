@@ -132,19 +132,26 @@ func TestRetainedOutcomesStayWithinCapacity(t *testing.T) {
 	maps := client.CoreV1().ConfigMaps("credentials")
 	now := time.Now()
 	var retained []corev1.ConfigMap
-	for index, age := range []time.Duration{3 * time.Minute, time.Minute, 2 * time.Minute} {
-		body, err := json.Marshal(Operation{ID: "x", State: complete, ExpiresAt: now.Add(-age)})
+	for index, age := range []time.Duration{3 * time.Minute, time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		state := complete
+		if index == 3 {
+			state = uncertain
+		}
+		body, err := json.Marshal(Operation{ID: "x", State: state, ExpiresAt: now.Add(-age)})
 		require.NoError(t, err)
 		item, err := maps.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-" + string(rune('a'+index)), Labels: map[string]string{operationLabel: labelEnabled}}, Data: map[string]string{operationKey: string(body)}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		retained = append(retained, *item)
 	}
 	store := &Store{maps: maps}
-	store.trimRetained(t.Context(), retained, 1)
+	store.trimRetained(t.Context(), retained, 2)
 	items, err := maps.List(t.Context(), metav1.ListOptions{})
 	require.NoError(t, err)
-	require.Len(t, items.Items, 1)
-	require.Equal(t, "credential-b", items.Items[0].Name, "the most recently expired outcome is kept")
+	var kept []string
+	for _, item := range items.Items {
+		kept = append(kept, item.Name)
+	}
+	require.ElementsMatch(t, []string{"credential-b", "credential-d"}, kept, "the most recently expired outcome is kept, and an uncertain one is never removed")
 }
 
 func TestOpenAPIDocumentIsCurrent(t *testing.T) {

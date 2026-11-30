@@ -90,6 +90,7 @@ components:
         state:
           enum:
             - pending
+            - saving
             - complete
             - cancelled
             - uncertain
@@ -107,11 +108,9 @@ components:
         - confirmation
         - requestId
         - person
-        - organization
         - namespace
         - secret
         - mode
-        - replace
         - fields
         - consumers
       type: object
@@ -191,11 +190,9 @@ components:
       required:
         - requestId
         - person
-        - organization
         - namespace
         - secret
         - mode
-        - replace
         - fields
         - consumers
       type: object
@@ -364,9 +361,10 @@ components:
           description: Operation ID.
           type: string
         state:
-          description: uncertain means the write may or may not have happened; it is never retried unconditionally.
+          description: saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally.
           enum:
             - pending
+            - saving
             - complete
             - cancelled
             - uncertain
@@ -732,42 +730,6 @@ paths:
       summary: The page that shows the confirmation and takes the values.
       tags:
         - browser
-  /healthz:
-    get:
-      operationId: liveness
-      responses:
-        "204":
-          description: No Content
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: Liveness; succeeds while the process serves HTTP.
-      tags:
-        - probe
-  /readyz:
-    get:
-      operationId: readiness
-      responses:
-        "204":
-          description: No Content
-        "500":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Internal Server Error
-        "503":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Service Unavailable
-      summary: Readiness; fails while draining or when Valkey is unreachable.
-      tags:
-        - probe
   /v1/operations:
     post:
       description: "Opening the same requestId again with identical metadata returns the existing operation: a pending one until it expires, and a complete, cancelled or uncertain one for an hour after expiry. Different metadata under the same requestId is refused with 409."

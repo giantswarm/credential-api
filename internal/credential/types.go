@@ -10,21 +10,22 @@ import (
 )
 
 const (
-	fieldTypeString           = "string"
-	fieldTypeBoolean          = "boolean"
-	fieldTypeNumber           = "number"
-	fieldTypeInteger          = "integer"
-	operationKey              = "operation"
-	fieldTypeFile             = "file"
-	jsonNull                  = "null"
-	httpsScheme               = "https"
-	labelEnabled              = "true"
-	lifetime                  = 15 * time.Minute
-	retention                 = time.Hour
-	quotaConfigMaps           = 4096
+	fieldTypeString  = "string"
+	fieldTypeBoolean = "boolean"
+	fieldTypeNumber  = "number"
+	fieldTypeInteger = "integer"
+	operationKey     = "operation"
+	fieldTypeFile    = "file"
+	jsonNull         = "null"
+	httpsScheme      = "https"
+	labelEnabled     = "true"
+	lifetime         = 15 * time.Minute
+	retention        = time.Hour
+	quotaConfigMaps  = 4096
+	// retainedPerCapacity is how many lifetimes fit in lifetime plus retention, rounded up.
+	retainedPerCapacity       = int64((lifetime + retention + lifetime - 1) / lifetime)
 	saveBudget                = 30 * time.Second
 	writeBudget               = 10 * time.Second
-	maxAuditRecords           = 8
 	auditLabel                = "credential.giantswarm.io/audit"
 	auditOperationLabel       = "credential.giantswarm.io/audit-operation"
 	operationLabel            = "credential.giantswarm.io/operation"
@@ -91,11 +92,11 @@ type Create struct {
 	RequestID    string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
 	Person       Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
 	Actor        *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
-	Organization string     `json:"organization" doc:"The organization that owns the namespace; empty when tenancy is off."`
+	Organization string     `json:"organization,omitempty" doc:"The organization that owns the namespace; empty when tenancy is off."`
 	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
 	Secret       string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes."`
 	Mode         string     `json:"mode" doc:"Must be apply."`
-	Replace      bool       `json:"replace" doc:"Replace an existing Secret instead of creating one."`
+	Replace      bool       `json:"replace,omitempty" doc:"Replace an existing Secret instead of creating one."`
 	Fields       Fields     `json:"fields" doc:"The values to ask for."`
 	Consumers    []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
 	Description  string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
@@ -112,11 +113,12 @@ type Operation struct {
 	Confirmation    string    `json:"confirmation"`
 	ExpectedVersion string    `json:"expectedVersion,omitempty"`
 	AppliedVersion  string    `json:"appliedVersion,omitempty"`
+	SavingSince     time.Time `json:"savingSince,omitzero"`
 }
 
 type Status struct {
 	ID        string    `json:"id" doc:"Operation ID."`
-	State     string    `json:"state" enum:"pending,complete,cancelled,uncertain" doc:"uncertain means the write may or may not have happened; it is never retried unconditionally."`
+	State     string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally."`
 	ExpiresAt time.Time `json:"expiresAt" doc:"When a pending operation expires."`
 	URL       string    `json:"url" doc:"The standalone page to give the person."`
 }
@@ -127,7 +129,7 @@ type Confirmation struct {
 	Version      string    `json:"version" doc:"Send back on save or cancel."`
 	Manager      string    `json:"manager" doc:"The manager that opened the operation."`
 	Installation string    `json:"installation" doc:"The installation the Secret is written in."`
-	State        string    `json:"state" enum:"pending,complete,cancelled,uncertain"`
+	State        string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain"`
 	ExpiresAt    time.Time `json:"expiresAt"`
 	Confirmation string    `json:"confirmation" doc:"Digest of what the person confirms; send back on save."`
 }

@@ -181,7 +181,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	}))
 	t.Cleanup(f.standalone.Close)
 	t.Cleanup(f.portal.Close)
-	f.service, err = New(Config{Installation: "protocol-test", Origin: f.standalone.URL, PortalOrigin: f.portal.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 3000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
+	f.service, err = New(Config{Installation: "protocol-test", Origin: f.standalone.URL, PortalOrigin: f.portal.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
 	require.NoError(t, err)
 	f.service.users, err = sharedk8s.NewUserClients(f.base, f.base.WrapTransport)
 	require.NoError(t, err)
@@ -613,7 +613,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			if err == nil {
 				success++
 			} else {
-				require.ErrorIs(t, err, errConflict)
+				require.ErrorIs(t, err, errLimited)
 			}
 		}
 		require.Equal(t, 2, success)
@@ -657,31 +657,53 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = f.service.ManagerStatus(t.Context(), managerIdentity, stored.ID)
 		require.ErrorIs(t, err, errNotFound)
 	})
-	t.Run("audit records are bounded and only for the owner", func(t *testing.T) {
+	t.Run("audit records only follow a claimed write", func(t *testing.T) {
 		operation := f.open(t, f.request("audit-bound", "alice"))
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
+		records := func() []string {
+			items, err := f.admin.CoreV1().ConfigMaps("agent-platform-credential-api").List(t.Context(), metav1.ListOptions{LabelSelector: auditOperationLabel + "=" + stored.ID})
+			require.NoError(t, err)
+			var outcomes []string
+			for _, item := range items.Items {
+				var entry audit
+				require.NoError(t, json.Unmarshal([]byte(item.Data["audit"]), &entry))
+				outcomes = append(outcomes, entry.Outcome)
+			}
+			return outcomes
+		}
 		stranger := Person{Issuer: f.idp.server.URL, Subject: "mallory"}
-		for range 20 {
+		for range 10 {
 			_, err := f.service.Save(t.Context(), stranger, f.idp.token(t, "mallory", ""), stored.ID, Save{Version: stored.Version})
 			require.ErrorIs(t, err, errOwner)
 		}
-		count, err := f.service.store.auditRecords(t.Context(), stored.ID)
-		require.NoError(t, err)
-		require.Zero(t, count)
-		limited := 0
-		for range 20 {
-			_, err := f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: "stale", Confirmation: stored.Confirmation})
-			if err == errLimited {
-				limited++
-				continue
-			}
+		valid := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}
+		token := f.idp.token(t, "alice", "")
+		for range 10 {
+			_, err := f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: "stale", Confirmation: stored.Confirmation, Values: valid})
 			require.ErrorIs(t, err, errConflict)
+			_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`1`)}})
+			require.ErrorIs(t, err, errInvalid)
 		}
-		require.Equal(t, 20-maxAuditRecords, limited)
-		count, err = f.service.store.auditRecords(t.Context(), stored.ID)
-		require.NoError(t, err)
-		require.Equal(t, maxAuditRecords, count)
+		require.Empty(t, records(), "refusals are logged, not kept as ConfigMaps")
+		results := make(chan error, 16)
+		start := make(chan struct{})
+		for range 16 {
+			go func() {
+				<-start
+				_, err := f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: valid})
+				results <- err
+			}()
+		}
+		close(start)
+		succeeded := 0
+		for range 16 {
+			if <-results == nil {
+				succeeded++
+			}
+		}
+		require.Equal(t, 1, succeeded)
+		require.ElementsMatch(t, []string{"attempt", complete}, records(), "concurrent saves leave one attempt and one outcome")
 	})
 	t.Run("portal cookies stay under the credentials path", func(t *testing.T) {
 		operation := f.open(t, f.request("portal-cookie", "alice"))
@@ -803,6 +825,17 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Eventually(t, func() bool { return refused(probe(previous, "organization-uid")) }, 10*time.Second, 50*time.Millisecond)
 		require.True(t, refused(probe(current, "previous-organization")))
 		require.NoError(t, probe(current, "organization-uid"))
+		_, err = f.admin.RbacV1().RoleBindings("tenant").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "restore"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "credential-writer"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "restore", Namespace: "managers"}}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		restorer := rest.CopyConfig(f.base)
+		restorer.WrapTransport = nil
+		restorer.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:managers:restore", Groups: []string{"system:serviceaccounts", "system:authenticated"}}
+		restore, err := kubernetes.NewForConfig(restorer)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			_, err := restore.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-credential-model-restored", Annotations: map[string]string{namespaceUIDAnnotation: previous, organizationUIDAnnotation: "organization-uid"}}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+			return err == nil
+		}, 10*time.Second, 50*time.Millisecond, "a ServiceAccount restoring a Secret into a recreated namespace is not refused")
 
 		operation := f.open(t, f.request("recreated", "alice"))
 		stored, err := f.service.store.read(t.Context(), operation.ID)
@@ -827,6 +860,30 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "organization-uid", written.Annotations[organizationUIDAnnotation])
 		require.Equal(t, current, written.Annotations[namespaceUIDAnnotation])
+	})
+	t.Run("errors never repeat values and Valkey outages stay local", func(t *testing.T) {
+		operation := f.open(t, f.request("echo", "alice"))
+		client := f.client(t)
+		f.login(t, client, f.standalone.URL, operation.ID, "alice")
+		confirmation, csrf := f.confirmation(t, client, f.standalone.URL, operation.ID)
+		headers := map[string]string{"Origin": f.standalone.URL, "X-CSRF-Token": csrf}
+		for _, body := range []any{
+			map[string]any{"confirmation": confirmation.Confirmation, "values": map[string]string{"client_secret": sentinel}},
+			map[string]any{"version": confirmation.Version, "confirmation": confirmation.Confirmation, "values": sentinel},
+			map[string]any{"version": confirmation.Version, "confirmation": confirmation.Confirmation, "values": map[string]string{"client_secret": sentinel}, "extra": sentinel},
+		} {
+			status, response, _ := protocolRequest(t, client, http.MethodPost, f.standalone.URL+browserAPI+"/"+operation.ID+"/save", body, headers)
+			require.Equal(t, http.StatusUnprocessableEntity, status, string(response))
+			require.NotContains(t, string(response), sentinel)
+		}
+		f.redis.SetError("synthetic outage")
+		defer f.redis.SetError("")
+		status, _, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
+		require.Equal(t, http.StatusServiceUnavailable, status, "the person is told the service is unavailable, not that their sign-in is wrong")
+		status, _, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/readyz", nil, nil)
+		require.Equal(t, http.StatusOK, status, "a shared Valkey outage does not withdraw the replica")
+		status, body, _ := protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+managerAPI+"/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusOK, status, string(body))
 	})
 	t.Run("rendered chart server dry run", func(t *testing.T) {
 		// #nosec G204 -- The fixed executable receives loopback fixture addresses as separate arguments.
@@ -863,7 +920,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			require.NotContains(t, string(body), value)
 		}
 		require.Contains(t, string(body), `\"outcome\":\"complete\"`)
-		require.Contains(t, string(body), `\"outcome\":\"refused\"`)
+		require.Contains(t, string(body), `\"outcome\":\"attempt\"`)
 		for _, key := range f.redis.Keys() {
 			value, err := f.redis.Get(key)
 			require.NoError(t, err)

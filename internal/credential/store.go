@@ -28,14 +28,21 @@ func removable(operation *Operation, now time.Time) bool {
 	return !visible(operation, now)
 }
 
-func (s *Store) read(ctx context.Context, id string) (*Operation, error) {
+func validOperationID(id string) bool {
 	if len(id) != 48 {
-		return nil, errNotFound
+		return false
 	}
 	for _, letter := range id {
 		if (letter < 'a' || letter > 'f') && (letter < '0' || letter > '9') {
-			return nil, errNotFound
+			return false
 		}
+	}
+	return true
+}
+
+func (s *Store) read(ctx context.Context, id string) (*Operation, error) {
+	if !validOperationID(id) {
+		return nil, errNotFound
 	}
 	item, err := s.maps.Get(ctx, "credential-"+id, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -89,7 +96,7 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	if err := s.reserve(ctx, operation); err != nil {
 		return nil, err
 	}
-	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true", Limit: 2*s.capacity + 2})
+	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true", Limit: (1+retainedPerCapacity)*s.capacity + 2})
 	if err != nil {
 		return nil, errUnavailable
 	}
@@ -111,9 +118,9 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 		version := item.ResourceVersion
 		_ = s.maps.Delete(ctx, item.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
 	}
-	s.trimRetained(ctx, retained, s.capacity-1)
+	s.trimRetained(ctx, retained, retainedPerCapacity*s.capacity)
 	if active >= s.capacity || items.Continue != "" {
-		return nil, errConflict
+		return nil, errLimited
 	}
 	if err := s.put(ctx, operation); err != nil {
 		if err == errConflict {
@@ -150,7 +157,7 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 			}
 		}
 		if _, held := reservations[operation.ID]; !held && int64(len(reservations)) >= s.capacity {
-			return errConflict
+			return errLimited
 		}
 		reservations[operation.ID] = operation.ExpiresAt
 		body, _ := json.Marshal(reservations)
@@ -162,8 +169,8 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 		}
 		return err
 	})
-	if err == errConflict {
-		return errConflict
+	if err == errLimited {
+		return errLimited
 	}
 	if err != nil {
 		return errUnavailable
@@ -171,31 +178,30 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 	return nil
 }
 
-// trimRetained keeps finished operations, held for their outcome, to at most limit records by
-// removing the longest expired first, so retention cannot grow past the ConfigMap quota.
+// trimRetained is a safety net for the ConfigMap quota. The capacity ledger admits capacity
+// operations per lifetime and outcomes stay for the retention after it, so retainedPerCapacity
+// times capacity outcomes fit without trimming; anything beyond is removed longest expired
+// first. Saving and uncertain records are never removed: they guard against a second write.
 func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, limit int64) {
+	var finished []corev1.ConfigMap
+	expiry := map[string]time.Time{}
+	for _, item := range retained {
+		var operation Operation
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.State == saving || operation.State == uncertain {
+			continue
+		}
+		expiry[item.Name] = operation.ExpiresAt
+		finished = append(finished, item)
+	}
 	excess := int64(len(retained)) - limit
 	if excess <= 0 {
 		return
 	}
-	expiry := func(item corev1.ConfigMap) time.Time {
-		var operation Operation
-		_ = json.Unmarshal([]byte(item.Data[operationKey]), &operation)
-		return operation.ExpiresAt
-	}
-	slices.SortFunc(retained, func(a, b corev1.ConfigMap) int { return expiry(a).Compare(expiry(b)) })
-	for _, item := range retained[:excess] {
+	slices.SortFunc(finished, func(a, b corev1.ConfigMap) int { return expiry[a.Name].Compare(expiry[b.Name]) })
+	for _, item := range finished[:min(excess, int64(len(finished)))] {
 		version := item.ResourceVersion
 		_ = s.maps.Delete(ctx, item.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
 	}
-}
-
-func (s *Store) auditRecords(ctx context.Context, id string) (int, error) {
-	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: auditOperationLabel + "=" + id, Limit: maxAuditRecords + 1})
-	if err != nil {
-		return 0, errUnavailable
-	}
-	return len(items.Items), nil
 }
 
 func (s *Store) Expire(ctx context.Context, interval time.Duration) {

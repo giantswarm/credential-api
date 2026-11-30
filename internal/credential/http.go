@@ -111,7 +111,6 @@ var (
 	inHeader        = "header"
 	managerTags     = []string{"manager"}
 	browserTags     = []string{"browser"}
-	probeTags       = []string{"probe"}
 	managerSecurity = []map[string][]string{{"managerToken": {}}}
 	browserSecurity = []map[string][]string{{"browserSession": {}}}
 	csrfParameters  = []*huma.Param{
@@ -176,16 +175,6 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			next(huma.WithValue(ctx, browserKey, &browserCall{origin: origin, request: request, session: session, huma: ctx}))
 		}
 	}
-
-	huma.Register(api, huma.Operation{OperationID: "liveness", Method: http.MethodGet, Path: "/healthz", Tags: probeTags, Summary: "Liveness; succeeds while the process serves HTTP.", DefaultStatus: http.StatusNoContent}, func(context.Context, *struct{}) (*struct{}, error) {
-		return nil, nil
-	})
-	huma.Register(api, huma.Operation{OperationID: "readiness", Method: http.MethodGet, Path: "/readyz", Tags: probeTags, Summary: "Readiness; fails while draining or when Valkey is unreachable.", DefaultStatus: http.StatusNoContent, Errors: []int{http.StatusServiceUnavailable}}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-		if !b.ready(ctx) {
-			return nil, huma.Error503ServiceUnavailable("not ready")
-		}
-		return nil, nil
-	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "openOperation", Method: http.MethodPost, Path: managerAPI, Tags: managerTags,
@@ -324,6 +313,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 
 func (b *Browser) Handler() http.Handler {
 	mux := http.NewServeMux()
+	b.health.Mount(mux)
 	b.API(mux)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store, max-age=0")

@@ -43,7 +43,7 @@ type configuration struct {
 }
 
 const (
-	drainDelay      = 5 * time.Second
+	drainDelay      = 15 * time.Second
 	shutdownTimeout = 45 * time.Second
 )
 
