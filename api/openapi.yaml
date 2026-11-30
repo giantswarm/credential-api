@@ -1,438 +1,947 @@
-openapi: 3.1.0
+components:
+  schemas:
+    Actor:
+      additionalProperties: false
+      properties:
+        issuer:
+          description: HTTPS issuer URL of the agent acting for the person.
+          type: string
+        subject:
+          description: Subject of the agent at that issuer, at most 512 characters.
+          type: string
+      required:
+        - issuer
+        - subject
+      type: object
+    CancelInputBody:
+      additionalProperties: false
+      properties:
+        version:
+          description: The version from the confirmation.
+          type: string
+      required:
+        - version
+      type: object
+    CancelOutputBody:
+      additionalProperties: false
+      properties:
+        state:
+          enum:
+            - cancelled
+          type: string
+      required:
+        - state
+      type: object
+    Confirmation:
+      additionalProperties: false
+      properties:
+        actor:
+          $ref: "#/components/schemas/Actor"
+          description: The agent acting for the person, as verified by the manager.
+        confirmation:
+          description: Digest of what the person confirms; send back on save.
+          type: string
+        consumers:
+          description: Every object that uses the Secret and where each sends it, 1 to 64.
+          items:
+            $ref: "#/components/schemas/Consumer"
+          type:
+            - array
+            - "null"
+        description:
+          description: Shown as plain text, labelled with the manager, at most 2048 characters.
+          type: string
+        expiresAt:
+          format: date-time
+          type: string
+        fields:
+          $ref: "#/components/schemas/Fields"
+          description: The values to ask for.
+        id:
+          description: Operation ID.
+          type: string
+        installation:
+          description: The installation the Secret is written in.
+          type: string
+        manager:
+          description: The manager that opened the operation.
+          type: string
+        mode:
+          description: Must be apply.
+          type: string
+        namespace:
+          description: Namespace of the Secret.
+          type: string
+        organization:
+          description: The organization that owns the namespace; empty when tenancy is off.
+          type: string
+        person:
+          $ref: "#/components/schemas/Person"
+          description: The person who must sign in and enter the values, from the manager's validated caller.
+        replace:
+          description: Replace an existing Secret instead of creating one.
+          type: boolean
+        requestId:
+          description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
+          type: string
+        secret:
+          description: Name of the Secret; must start with one of the manager's prefixes.
+          type: string
+        state:
+          enum:
+            - pending
+            - complete
+            - cancelled
+            - uncertain
+          type: string
+        version:
+          description: Send back on save or cancel.
+          type: string
+      required:
+        - id
+        - version
+        - manager
+        - installation
+        - state
+        - expiresAt
+        - confirmation
+        - requestId
+        - person
+        - organization
+        - namespace
+        - secret
+        - mode
+        - replace
+        - fields
+        - consumers
+      type: object
+    ConfirmationOutputBody:
+      additionalProperties: false
+      properties:
+        csrf:
+          description: Send back as X-CSRF-Token on save and cancel.
+          type: string
+        operation:
+          $ref: "#/components/schemas/Confirmation"
+      required:
+        - operation
+        - csrf
+      type: object
+    Consumer:
+      additionalProperties: false
+      properties:
+        destinations:
+          description: Every exact HTTPS address the object sends the credential to, 1 to 64.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        kind:
+          description: Kind of the object that uses the Secret, at most 128 characters.
+          type: string
+        name:
+          description: Name of that object, at most 253 characters.
+          type: string
+      required:
+        - kind
+        - name
+        - destinations
+      type: object
+    Create:
+      additionalProperties: false
+      properties:
+        actor:
+          $ref: "#/components/schemas/Actor"
+          description: The agent acting for the person, as verified by the manager.
+        consumers:
+          description: Every object that uses the Secret and where each sends it, 1 to 64.
+          items:
+            $ref: "#/components/schemas/Consumer"
+          type:
+            - array
+            - "null"
+        description:
+          description: Shown as plain text, labelled with the manager, at most 2048 characters.
+          type: string
+        fields:
+          $ref: "#/components/schemas/Fields"
+          description: The values to ask for.
+        mode:
+          description: Must be apply.
+          type: string
+        namespace:
+          description: Namespace of the Secret.
+          type: string
+        organization:
+          description: The organization that owns the namespace; empty when tenancy is off.
+          type: string
+        person:
+          $ref: "#/components/schemas/Person"
+          description: The person who must sign in and enter the values, from the manager's validated caller.
+        replace:
+          description: Replace an existing Secret instead of creating one.
+          type: boolean
+        requestId:
+          description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
+          type: string
+        secret:
+          description: Name of the Secret; must start with one of the manager's prefixes.
+          type: string
+      required:
+        - requestId
+        - person
+        - organization
+        - namespace
+        - secret
+        - mode
+        - replace
+        - fields
+        - consumers
+      type: object
+    ErrorDetail:
+      additionalProperties: false
+      properties:
+        location:
+          description: Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id'
+          type: string
+        message:
+          description: Error message text
+          type: string
+        value:
+          description: The value at the given location
+      type: object
+    ErrorModel:
+      additionalProperties: false
+      properties:
+        detail:
+          description: A human-readable explanation specific to this occurrence of the problem.
+          examples:
+            - Property foo is required but is missing.
+          type: string
+        errors:
+          description: Optional list of individual error details
+          items:
+            $ref: "#/components/schemas/ErrorDetail"
+          type:
+            - array
+            - "null"
+        instance:
+          description: A URI reference that identifies the specific occurrence of the problem.
+          examples:
+            - https://example.com/error-log/abc123
+          format: uri
+          type: string
+        status:
+          description: HTTP status code
+          examples:
+            - 400
+          format: int64
+          type: integer
+        title:
+          description: A short, human-readable summary of the problem type. This value should not change between occurrences of the error.
+          examples:
+            - Bad Request
+          type: string
+        type:
+          default: about:blank
+          description: A URI reference to human-readable documentation for the error.
+          examples:
+            - https://example.com/errors/example
+          format: uri
+          type: string
+      type: object
+    Field:
+      additionalProperties: false
+      properties:
+        description:
+          description: Help text shown on the form, at most 2048 characters.
+          type: string
+        enum:
+          description: "String fields only: the allowed values, at most 64."
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        format:
+          description: "File fields only: google-service-account checks a Google service account key."
+          type: string
+        maxLength:
+          description: String and file fields only, at most 65536.
+          format: int64
+          type: integer
+        maximum:
+          description: Number and integer fields only.
+          format: double
+          type: number
+        minLength:
+          description: String and file fields only.
+          format: int64
+          type: integer
+        minimum:
+          description: Number and integer fields only.
+          format: double
+          type: number
+        title:
+          description: Label shown on the form, at most 256 characters.
+          type: string
+        type:
+          description: One of string, file, number, integer or boolean.
+          type: string
+        writeOnly:
+          description: Must be true.
+          type: boolean
+      required:
+        - type
+        - writeOnly
+      type: object
+    Fields:
+      additionalProperties: false
+      properties:
+        additionalProperties:
+          description: Must be false.
+          type: boolean
+        properties:
+          additionalProperties:
+            $ref: "#/components/schemas/Field"
+          description: One property per Secret key, 1 to 16.
+          type: object
+        required:
+          description: Properties the person must fill in.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        type:
+          description: Must be object.
+          type: string
+      required:
+        - type
+        - properties
+        - additionalProperties
+      type: object
+    Person:
+      additionalProperties: false
+      properties:
+        issuer:
+          description: HTTPS issuer URL of the person's sign-in.
+          type: string
+        subject:
+          description: Subject of the person at that issuer, at most 512 characters.
+          type: string
+      required:
+        - issuer
+        - subject
+      type: object
+    Save:
+      additionalProperties: false
+      properties:
+        confirmation:
+          description: The confirmation digest the person saw.
+          type: string
+        values:
+          additionalProperties: {}
+          description: "One entry per field: strings and files as strings, booleans as booleans, numbers as a number or a string holding one. The Secret keeps the exact text."
+          type: object
+        version:
+          description: The version from the confirmation.
+          type: string
+      required:
+        - version
+        - confirmation
+        - values
+      type: object
+    Status:
+      additionalProperties: false
+      properties:
+        expiresAt:
+          description: When a pending operation expires.
+          format: date-time
+          type: string
+        id:
+          description: Operation ID.
+          type: string
+        state:
+          description: uncertain means the write may or may not have happened; it is never retried unconditionally.
+          enum:
+            - pending
+            - complete
+            - cancelled
+            - uncertain
+          type: string
+        url:
+          description: The standalone page to give the person.
+          type: string
+      required:
+        - id
+        - state
+        - expiresAt
+        - url
+      type: object
+  securitySchemes:
+    browserSession:
+      description: The service's own sign-in session. On the portal host the cookie is __Secure-credential-session with Path=/credentials.
+      in: cookie
+      name: __Host-credential-session
+      type: apiKey
+    managerToken:
+      description: ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. The account must be listed in the chart's managers and may only name Secrets under its own prefixes.
+      scheme: bearer
+      type: http
 info:
-  title: credential-api
-  version: v1
-  description: |
+  description: |-
     Write-only credential entry for the Giant Swarm Agent Platform.
 
-    A manager opens an operation for a person; the person signs in on the
-    page credential-api serves and enters the values, which credential-api
-    writes to a Kubernetes Secret as that person. Managers, MCP clients and
-    the portal backend only ever see the operation's status. No endpoint
-    returns a credential value.
+    A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values, which credential-api writes to a Kubernetes Secret as that person. Managers, MCP clients and the portal backend only ever see the operation's status. No endpoint returns a credential value.
 
-    Two audiences use this API:
+    Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. Browsers use /credentials on the standalone host and on the portal host, with the service's own sign-in session; a portal login or bearer token is not accepted.
 
-    - Managers call `/v1/operations` through the in-cluster Service, with a
-      ServiceAccount token issued for the service's audience (at most one
-      hour). These paths are not routed outside the cluster.
-    - Browsers use `/credentials` on the standalone host and on the portal
-      host. Browser API calls need the service's own sign-in session; a
-      portal login or bearer token is not accepted.
-
-    Errors are `{"error": "<message>"}`: 400 invalid request or mode, 403
-    refused authorization or ownership, 404 unknown or expired operation, 409
-    conflict or uncertain outcome, 429 too many requests, 503 unavailable.
-servers:
-- url: https://credentials.example.test
-  description: Standalone host (browser paths). Managers use the in-cluster Service.
-tags:
-- name: manager
-  description: In-cluster API for managers.
-- name: browser
-  description: Sign-in, page and API for the person entering the values.
-- name: probe
-  description: Kubelet probes, not routed outside the cluster.
+    Errors are RFC 9457 problem details.
+  title: credential-api
+  version: v1
+openapi: 3.1.0
 paths:
-  /healthz:
-    get:
-      tags: [probe]
-      operationId: liveness
-      summary: Liveness; succeeds while the process serves HTTP.
-      responses:
-        "204": {description: Alive.}
-  /readyz:
-    get:
-      tags: [probe]
-      operationId: readiness
-      summary: Readiness; fails while draining or when Valkey is unreachable.
-      responses:
-        "204": {description: Ready.}
-        "503": {description: Not ready.}
-  /v1/openapi.yaml:
-    get:
-      tags: [manager]
-      operationId: getOpenAPI
-      summary: This document.
-      responses:
-        "200":
-          description: The OpenAPI document.
-          content:
-            application/yaml: {}
-  /v1/operations:
-    post:
-      tags: [manager]
-      operationId: openOperation
-      summary: Open an operation, or return the existing one for the same request.
-      description: |
-        Opening the same `requestId` again with identical metadata returns the
-        existing operation: a pending one until it expires, and a complete,
-        cancelled or uncertain one for an hour after expiry. Different metadata
-        under the same `requestId` is refused with 409.
-      security: [{managerToken: []}]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/Create"}
-      responses:
-        "201":
-          description: The operation and the link to give the person.
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Status"}
-        "400": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-        "409": {$ref: "#/components/responses/Error"}
-        "503": {$ref: "#/components/responses/Error"}
-  /v1/operations/{id}:
-    parameters:
-    - $ref: "#/components/parameters/OperationID"
-    get:
-      tags: [manager]
-      operationId: getOperation
-      summary: The operation's status, for the manager that opened it.
-      security: [{managerToken: []}]
-      responses:
-        "200":
-          description: Current status.
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Status"}
-        "403": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-        "503": {$ref: "#/components/responses/Error"}
-  /v1/operations/{id}/cancel:
-    parameters:
-    - $ref: "#/components/parameters/OperationID"
-    post:
-      tags: [manager]
-      operationId: cancelOperation
-      summary: End a pending operation, for example after the person declined.
-      description: |
-        A pending operation becomes cancelled and its link can no longer save.
-        A complete or cancelled operation is returned unchanged; an uncertain
-        one is refused with 409.
-      security: [{managerToken: []}]
-      responses:
-        "200":
-          description: Status after cancelling.
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Status"}
-        "403": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-        "409": {$ref: "#/components/responses/Error"}
-        "503": {$ref: "#/components/responses/Error"}
-  /credentials/signin:
-    get:
-      tags: [browser]
-      operationId: signIn
-      summary: Start sign-in for an operation (authorization code with S256 PKCE).
-      parameters:
-      - name: operation
-        in: query
-        required: true
-        schema: {$ref: "#/components/schemas/OperationID"}
-      - name: return
-        in: query
-        required: false
-        description: Portal host only. A path on the portal to resume after sign-in.
-        schema: {type: string, maxLength: 2048, pattern: "^/[^/\\\\]"}
-      responses:
-        "302": {description: Redirect to the identity provider.}
-        "400": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-        "429": {$ref: "#/components/responses/Error"}
-        "503": {$ref: "#/components/responses/Error"}
-  /credentials/callback:
-    get:
-      tags: [browser]
-      operationId: signInCallback
-      summary: OAuth redirect URI. Creates the session for the operation's own person.
-      parameters:
-      - {name: code, in: query, required: true, schema: {type: string}}
-      - {name: state, in: query, required: true, schema: {type: string}}
-      responses:
-        "303": {description: Redirect to the page, or to the portal's return path.}
-        "403": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-  /credentials/app.js:
-    get:
-      tags: [browser]
-      operationId: pageScript
-      summary: The page's script.
-      responses:
-        "200":
-          description: Script.
-          content:
-            text/javascript: {}
-  /credentials/{id}:
-    parameters:
-    - $ref: "#/components/parameters/OperationID"
-    get:
-      tags: [browser]
-      operationId: page
-      summary: The page that shows the confirmation and takes the values.
-      responses:
-        "200":
-          description: Page.
-          content:
-            text/html: {}
-        "303": {description: No session; redirect to sign-in.}
   /credentials/api/v1/operations/{id}:
-    parameters:
-    - $ref: "#/components/parameters/OperationID"
     get:
-      tags: [browser]
       operationId: confirmOperation
-      summary: The confirmation the person reads before entering values.
-      security: [{browserSession: []}]
       parameters:
-      - $ref: "#/components/parameters/CredentialRequest"
+        - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
+          in: header
+          name: X-Credential-Request
+          required: true
+          schema:
+            enum:
+              - "1"
+            type: string
+        - description: Operation ID.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Operation ID.
+            type: string
       responses:
         "200":
-          description: Confirmation and the session's CSRF token.
           content:
             application/json:
               schema:
-                type: object
-                required: [operation, csrf]
-                additionalProperties: false
-                properties:
-                  operation: {$ref: "#/components/schemas/Confirmation"}
-                  csrf: {type: string}
-        "403": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-        "409": {$ref: "#/components/responses/Error"}
-        "503": {$ref: "#/components/responses/Error"}
-  /credentials/api/v1/operations/{id}/save:
-    parameters:
-    - $ref: "#/components/parameters/OperationID"
-    post:
-      tags: [browser]
-      operationId: saveOperation
-      summary: Write the values to the Secret as the person. Ends the session on success.
-      security: [{browserSession: []}]
-      parameters:
-      - $ref: "#/components/parameters/Origin"
-      - $ref: "#/components/parameters/CSRF"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/Save"}
-      responses:
-        "200":
-          description: Status after saving.
+                $ref: "#/components/schemas/ConfirmationOutputBody"
+          description: OK
+        "403":
           content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Status"}
-        "400": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-        "409": {$ref: "#/components/responses/Error"}
-        "429": {$ref: "#/components/responses/Error"}
-        "503": {$ref: "#/components/responses/Error"}
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - browserSession: []
+      summary: The confirmation the person reads before entering values.
+      tags:
+        - browser
   /credentials/api/v1/operations/{id}/cancel:
-    parameters:
-    - $ref: "#/components/parameters/OperationID"
     post:
-      tags: [browser]
       operationId: cancelOperationAsPerson
-      summary: Cancel a pending operation as the person. Ends the session.
-      security: [{browserSession: []}]
       parameters:
-      - $ref: "#/components/parameters/Origin"
-      - $ref: "#/components/parameters/CSRF"
+        - description: The exact origin of the host serving the page.
+          in: header
+          name: Origin
+          required: true
+          schema:
+            type: string
+        - description: The csrf value from the confirmation.
+          in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+        - description: Operation ID.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Operation ID.
+            type: string
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [version]
-              additionalProperties: false
-              properties:
-                version: {type: string}
+              $ref: "#/components/schemas/CancelInputBody"
+        required: true
       responses:
         "200":
-          description: Cancelled.
           content:
             application/json:
               schema:
-                type: object
-                required: [state]
-                properties:
-                  state: {type: string, const: cancelled}
-        "400": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/Error"}
-        "404": {$ref: "#/components/responses/Error"}
-        "409": {$ref: "#/components/responses/Error"}
-components:
-  securitySchemes:
-    managerToken:
-      type: http
-      scheme: bearer
-      description: |
-        ServiceAccount token from a TokenRequest for the service's audience,
-        lasting at most one hour. The account must be listed in the chart's
-        `managers` and may only name Secrets under its own prefixes.
-    browserSession:
-      type: apiKey
-      in: cookie
-      name: __Host-credential-session
-      description: |
-        The service's own sign-in session. On the portal host the cookie is
-        `__Secure-credential-session` with `Path=/credentials`.
-  parameters:
-    OperationID:
-      name: id
-      in: path
-      required: true
-      schema: {$ref: "#/components/schemas/OperationID"}
-    CredentialRequest:
-      name: X-Credential-Request
-      in: header
-      required: true
-      description: Must be `1`. Cross-site requests (`Sec-Fetch-Site`) are refused.
-      schema: {type: string, const: "1"}
-    Origin:
-      name: Origin
-      in: header
-      required: true
-      description: The exact origin of the host serving the page.
-      schema: {type: string}
-    CSRF:
-      name: X-CSRF-Token
-      in: header
-      required: true
-      description: The `csrf` value from the confirmation.
-      schema: {type: string}
-  responses:
-    Error:
-      description: Error.
-      content:
-        application/json:
+                $ref: "#/components/schemas/CancelOutputBody"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+      security:
+        - browserSession: []
+      summary: Cancel a pending operation as the person. Ends the session.
+      tags:
+        - browser
+  /credentials/api/v1/operations/{id}/save:
+    post:
+      operationId: saveOperation
+      parameters:
+        - description: The exact origin of the host serving the page.
+          in: header
+          name: Origin
+          required: true
           schema:
-            type: object
-            required: [error]
-            properties:
-              error: {type: string}
-  schemas:
-    OperationID:
-      type: string
-      pattern: "^[0-9a-f]{48}$"
-    State:
-      type: string
-      enum: [pending, complete, cancelled, uncertain]
-      description: |
-        `uncertain` means the write may or may not have happened; it is never
-        retried unconditionally.
-    Identity:
-      type: object
-      required: [issuer, subject]
-      additionalProperties: false
-      properties:
-        issuer: {type: string, format: uri, description: HTTPS issuer URL.}
-        subject: {type: string, maxLength: 512}
-    Consumer:
-      type: object
-      required: [kind, name, destinations]
-      additionalProperties: false
-      properties:
-        kind: {type: string, maxLength: 128}
-        name: {type: string, maxLength: 253}
-        destinations:
-          type: array
-          minItems: 1
-          maxItems: 64
-          items: {type: string, format: uri, description: Exact HTTPS destination.}
-    Field:
-      type: object
-      required: [type, writeOnly]
-      additionalProperties: false
-      properties:
-        type: {type: string, enum: [string, file, number, integer, boolean]}
-        title: {type: string, maxLength: 256}
-        description: {type: string, maxLength: 2048}
-        writeOnly: {type: boolean, const: true}
-        minLength: {type: integer, minimum: 0}
-        maxLength: {type: integer, minimum: 0, maximum: 65536}
-        minimum: {type: number}
-        maximum: {type: number}
-        enum: {type: array, maxItems: 64, items: {type: string}}
-        format: {type: string, enum: [google-service-account], description: File fields only.}
-    Fields:
-      type: object
-      description: The restricted JSON Schema subset of MCP form elicitation, plus writeOnly and files. Each property is one Secret key.
-      required: [type, properties, required, additionalProperties]
-      additionalProperties: false
-      properties:
-        type: {type: string, const: object}
-        properties:
-          type: object
-          minProperties: 1
-          maxProperties: 16
-          additionalProperties: {$ref: "#/components/schemas/Field"}
-        required: {type: [array, "null"], items: {type: string}}
-        additionalProperties: {type: boolean, const: false}
-    Create:
-      type: object
-      required: [requestId, person, namespace, secret, mode, replace, fields, consumers]
-      additionalProperties: false
-      properties:
-        requestId: {type: string, minLength: 1, maxLength: 256}
-        person: {$ref: "#/components/schemas/Identity"}
-        actor:
-          $ref: "#/components/schemas/Identity"
-          description: The agent acting for the person, as verified by the manager.
-        organization: {type: string, description: Required when tenancy is enabled.}
-        namespace: {type: string}
-        secret: {type: string, description: Must start with one of the manager's prefixes.}
-        mode: {type: string, const: apply}
-        replace: {type: boolean}
-        fields: {$ref: "#/components/schemas/Fields"}
-        consumers:
-          type: array
-          minItems: 1
-          maxItems: 64
-          items: {$ref: "#/components/schemas/Consumer"}
-        description: {type: string, maxLength: 2048, description: Shown as plain text, labelled with the manager.}
-    Status:
-      type: object
-      required: [id, state, expiresAt, url]
-      additionalProperties: false
-      properties:
-        id: {$ref: "#/components/schemas/OperationID"}
-        state: {$ref: "#/components/schemas/State"}
-        expiresAt: {type: string, format: date-time}
-        url: {type: string, format: uri, description: The standalone page for this operation.}
-    Confirmation:
-      allOf:
-      - $ref: "#/components/schemas/Create"
-      - type: object
-        required: [id, version, manager, installation, state, expiresAt, confirmation]
-        properties:
-          id: {$ref: "#/components/schemas/OperationID"}
-          version: {type: string, description: Send back on save or cancel.}
-          manager: {type: string}
-          installation: {type: string}
-          state: {$ref: "#/components/schemas/State"}
-          expiresAt: {type: string, format: date-time}
-          confirmation: {type: string, description: Digest of what the person confirms; send back on save.}
-    Save:
-      type: object
-      required: [version, confirmation, values]
-      additionalProperties: false
-      properties:
-        version: {type: string}
-        confirmation: {type: string}
-        values:
-          type: object
-          description: |
-            One entry per field. Strings and files as JSON strings, booleans as
-            JSON booleans, numbers as a JSON number or a string holding one; the
-            Secret keeps the exact text.
-          additionalProperties: true
+            type: string
+        - description: The csrf value from the confirmation.
+          in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+        - description: Operation ID.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Operation ID.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Save"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - browserSession: []
+      summary: Write the values to the Secret as the person. Ends the session on success.
+      tags:
+        - browser
+  /credentials/app.js:
+    get:
+      operationId: pageScript
+      responses:
+        "200":
+          content:
+            text/javascript: {}
+          description: Script.
+          headers:
+            Content-Type:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: The page's script.
+      tags:
+        - browser
+  /credentials/callback:
+    get:
+      operationId: signInCallback
+      responses:
+        "200":
+          description: OK
+        "303":
+          description: Redirect to the page, or to the portal's return path.
+          headers:
+            Location:
+              schema:
+                type: string
+        "403":
+          description: Sign-in refused.
+        "404":
+          description: Unknown operation.
+      summary: OAuth redirect URI. Creates the session for the operation's own person.
+      tags:
+        - browser
+  /credentials/signin:
+    get:
+      operationId: signIn
+      parameters:
+        - in: query
+          name: operation
+          required: true
+          schema:
+            pattern: ^[0-9a-f]{48}$
+            type: string
+        - description: Portal host only. A path on the portal to resume after sign-in.
+          in: query
+          name: return
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+        "302":
+          description: Redirect to the identity provider.
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          description: Invalid operation or return path.
+        "404":
+          description: Unknown operation.
+        "429":
+          description: Too many sign-ins.
+      summary: Start sign-in for an operation (authorization code with S256 PKCE).
+      tags:
+        - browser
+  /credentials/{id}:
+    get:
+      operationId: page
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            text/html: {}
+          description: Page.
+        "303":
+          description: No session; redirect to sign-in.
+          headers:
+            Location:
+              schema:
+                type: string
+      summary: The page that shows the confirmation and takes the values.
+      tags:
+        - browser
+  /healthz:
+    get:
+      operationId: liveness
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Liveness; succeeds while the process serves HTTP.
+      tags:
+        - probe
+  /readyz:
+    get:
+      operationId: readiness
+      responses:
+        "204":
+          description: No Content
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: Readiness; fails while draining or when Valkey is unreachable.
+      tags:
+        - probe
+  /v1/operations:
+    post:
+      description: "Opening the same requestId again with identical metadata returns the existing operation: a pending one until it expires, and a complete, cancelled or uncertain one for an hour after expiry. Different metadata under the same requestId is refused with 409."
+      operationId: openOperation
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Create"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+          description: Created
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - managerToken: []
+      summary: Open an operation, or return the existing one for the same request.
+      tags:
+        - manager
+  /v1/operations/{id}:
+    get:
+      operationId: getOperation
+      parameters:
+        - description: Operation ID.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Operation ID.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+          description: OK
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - managerToken: []
+      summary: The operation's status, for the manager that opened it.
+      tags:
+        - manager
+  /v1/operations/{id}/cancel:
+    post:
+      description: A pending operation becomes cancelled and its link can no longer save. A complete or cancelled operation is returned unchanged; an uncertain one is refused with 409.
+      operationId: cancelOperation
+      parameters:
+        - description: Operation ID.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Operation ID.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+          description: OK
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - managerToken: []
+      summary: End a pending operation, for example after the person declined.
+      tags:
+        - manager

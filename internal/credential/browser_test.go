@@ -2,6 +2,7 @@ package credential
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +13,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
-	"sigs.k8s.io/yaml"
 
-	"github.com/giantswarm/credential-api/api"
+	"github.com/giantswarm/mcp-toolkit/openapi/openapitest"
 )
 
 func TestIDTokenClaimsFollowOIDCCore(t *testing.T) {
@@ -147,22 +147,6 @@ func TestRetainedOutcomesStayWithinCapacity(t *testing.T) {
 	require.Equal(t, "credential-b", items.Items[0].Name, "the most recently expired outcome is kept")
 }
 
-func TestOpenAPIMatchesTheRoutes(t *testing.T) {
-	var document struct {
-		Paths map[string]map[string]any `json:"paths"`
-	}
-	require.NoError(t, yaml.Unmarshal(api.OpenAPI, &document))
-	documented := map[string]bool{}
-	for path, item := range document.Paths {
-		for method := range item {
-			if method != "parameters" {
-				documented[strings.ToUpper(method)+" "+path] = true
-			}
-		}
-	}
-	served := map[string]bool{}
-	for _, route := range (&Browser{}).routes() {
-		served[route.pattern] = true
-	}
-	require.Equal(t, served, documented, "api/openapi.yaml must list exactly the served routes")
+func TestOpenAPIDocumentIsCurrent(t *testing.T) {
+	openapitest.AssertDocument(t, (&Browser{}).API(http.NewServeMux()), "../../api/openapi.yaml")
 }

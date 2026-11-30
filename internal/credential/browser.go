@@ -137,9 +137,13 @@ func (b *Browser) cookieScope(origin, name string) (string, string) {
 	return "__Host-" + name, "/"
 }
 
-func (b *Browser) cookie(writer http.ResponseWriter, origin, name, value string, seconds int) {
+func (b *Browser) newCookie(origin, name, value string, seconds int) *http.Cookie {
 	name, path := b.cookieScope(origin, name)
-	http.SetCookie(writer, &http.Cookie{Name: name, Value: value, Path: path, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: seconds})
+	return &http.Cookie{Name: name, Value: value, Path: path, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: seconds}
+}
+
+func (b *Browser) cookie(writer http.ResponseWriter, origin, name, value string, seconds int) {
+	http.SetCookie(writer, b.newCookie(origin, name, value, seconds))
 }
 
 func (b *Browser) readCookie(request *http.Request, origin, name string) (string, bool) {
@@ -179,11 +183,12 @@ func validIDTokenClaims(claims *oidc.IDTokenClaims, clientID, kubernetesAudience
 	return claims.AuthorizedParty == clientID
 }
 
-func (b *Browser) endSession(writer http.ResponseWriter, request *http.Request, origin string) {
+// endSession deletes the session and returns the cookie that clears it in the browser.
+func (b *Browser) endSession(ctx context.Context, request *http.Request, origin string) *http.Cookie {
 	if value, ok := b.readCookie(request, origin, sessionCookie); ok {
-		_ = b.cache.Do(request.Context(), b.cache.B().Del().Key(cacheKey("session", origin, value)).Build()).Error()
+		_ = b.cache.Do(ctx, b.cache.B().Del().Key(cacheKey("session", origin, value)).Build()).Error()
 	}
-	b.cookie(writer, origin, sessionCookie, "", -1)
+	return b.newCookie(origin, sessionCookie, "", -1)
 }
 
 // Drain makes readiness fail so the endpoints stop routing new requests before shutdown.
@@ -363,8 +368,4 @@ func sameSite(request *http.Request) bool {
 // validRead admits only the page's own fetch: a cross-site link or form cannot set the header.
 func validRead(request *http.Request) bool {
 	return request.Header.Get(requestHeader) == "1" && sameSite(request)
-}
-
-func jsonContent(request *http.Request) bool {
-	return strings.Split(request.Header.Get("Content-Type"), ";")[0] == "application/json"
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/security"
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -149,27 +150,22 @@ func run(configurationFile, secretDirectory, address, metricsAddress string) err
 	defer cancel()
 	go service.Expire(ctx, interval)
 	server := &http.Server{Addr: address, Handler: browser.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
-	stopped := make(chan error, 1)
+	// Readiness fails first so endpoints stop routing here, then both listeners drain.
+	serving, stopServing := context.WithCancel(context.Background())
+	defer stopServing()
 	go func() {
 		<-ctx.Done()
 		browser.Drain()
 		time.Sleep(drainDelay)
-		shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		defer cancel()
-		err := server.Shutdown(shutdown)
-		_ = metricsServer.Shutdown(shutdown)
-		stopped <- err
+		stopServing()
 	}()
 	go func() {
-		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpx.Run(serving, metricsServer, shutdownTimeout); err != nil {
 			slog.Error("metrics server stopped", "error", err)
 		}
 	}()
 	slog.Info("credential service listening", "address", address, "metrics", metricsAddress)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return <-stopped
+	return httpx.Run(serving, server, shutdownTimeout)
 }
 
 func readRuntimeFile(name string) ([]byte, error) {

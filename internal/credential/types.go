@@ -51,53 +51,54 @@ var (
 )
 
 type Person struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
+	Issuer  string `json:"issuer" doc:"HTTPS issuer URL of the person's sign-in."`
+	Subject string `json:"subject" doc:"Subject of the person at that issuer, at most 512 characters."`
 }
 
 type Actor struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
+	Issuer  string `json:"issuer" doc:"HTTPS issuer URL of the agent acting for the person."`
+	Subject string `json:"subject" doc:"Subject of the agent at that issuer, at most 512 characters."`
 }
 
 type Consumer struct {
-	Kind         string   `json:"kind"`
-	Name         string   `json:"name"`
-	Destinations []string `json:"destinations"`
+	Kind         string   `json:"kind" doc:"Kind of the object that uses the Secret, at most 128 characters."`
+	Name         string   `json:"name" doc:"Name of that object, at most 253 characters."`
+	Destinations []string `json:"destinations" doc:"Every exact HTTPS address the object sends the credential to, 1 to 64."`
 }
 
 type Field struct {
-	Type        string   `json:"type"`
-	Title       string   `json:"title,omitempty"`
-	Description string   `json:"description,omitempty"`
-	WriteOnly   bool     `json:"writeOnly"`
-	MinLength   int      `json:"minLength,omitempty"`
-	MaxLength   int      `json:"maxLength,omitempty"`
-	Minimum     *float64 `json:"minimum,omitempty"`
-	Maximum     *float64 `json:"maximum,omitempty"`
-	Enum        []string `json:"enum,omitempty"`
-	Format      string   `json:"format,omitempty"`
+	Type        string   `json:"type" doc:"One of string, file, number, integer or boolean."`
+	Title       string   `json:"title,omitempty" doc:"Label shown on the form, at most 256 characters."`
+	Description string   `json:"description,omitempty" doc:"Help text shown on the form, at most 2048 characters."`
+	WriteOnly   bool     `json:"writeOnly" doc:"Must be true."`
+	MinLength   int      `json:"minLength,omitempty" doc:"String and file fields only."`
+	MaxLength   int      `json:"maxLength,omitempty" doc:"String and file fields only, at most 65536."`
+	Minimum     *float64 `json:"minimum,omitempty" doc:"Number and integer fields only."`
+	Maximum     *float64 `json:"maximum,omitempty" doc:"Number and integer fields only."`
+	Enum        []string `json:"enum,omitempty" doc:"String fields only: the allowed values, at most 64."`
+	Format      string   `json:"format,omitempty" doc:"File fields only: google-service-account checks a Google service account key."`
 }
 
+// Fields is the restricted JSON Schema subset of MCP form elicitation, plus writeOnly and files.
 type Fields struct {
-	Type                 string           `json:"type"`
-	Properties           map[string]Field `json:"properties"`
-	Required             []string         `json:"required"`
-	AdditionalProperties bool             `json:"additionalProperties"`
+	Type                 string           `json:"type" doc:"Must be object."`
+	Properties           map[string]Field `json:"properties" doc:"One property per Secret key, 1 to 16."`
+	Required             []string         `json:"required,omitempty" doc:"Properties the person must fill in."`
+	AdditionalProperties bool             `json:"additionalProperties" doc:"Must be false."`
 }
 
 type Create struct {
-	RequestID    string     `json:"requestId"`
-	Person       Person     `json:"person"`
-	Actor        *Actor     `json:"actor,omitempty"`
-	Organization string     `json:"organization"`
-	Namespace    string     `json:"namespace"`
-	Secret       string     `json:"secret"`
-	Mode         string     `json:"mode"`
-	Replace      bool       `json:"replace"`
-	Fields       Fields     `json:"fields"`
-	Consumers    []Consumer `json:"consumers"`
-	Description  string     `json:"description,omitempty"`
+	RequestID    string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
+	Person       Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
+	Actor        *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
+	Organization string     `json:"organization" doc:"The organization that owns the namespace; empty when tenancy is off."`
+	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
+	Secret       string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes."`
+	Mode         string     `json:"mode" doc:"Must be apply."`
+	Replace      bool       `json:"replace" doc:"Replace an existing Secret instead of creating one."`
+	Fields       Fields     `json:"fields" doc:"The values to ask for."`
+	Consumers    []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
+	Description  string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
 }
 
 type Operation struct {
@@ -114,21 +115,21 @@ type Operation struct {
 }
 
 type Status struct {
-	ID        string    `json:"id"`
-	State     string    `json:"state"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	URL       string    `json:"url"`
+	ID        string    `json:"id" doc:"Operation ID."`
+	State     string    `json:"state" enum:"pending,complete,cancelled,uncertain" doc:"uncertain means the write may or may not have happened; it is never retried unconditionally."`
+	ExpiresAt time.Time `json:"expiresAt" doc:"When a pending operation expires."`
+	URL       string    `json:"url" doc:"The standalone page to give the person."`
 }
 
 type Confirmation struct {
 	Create
-	ID           string    `json:"id"`
-	Version      string    `json:"version"`
-	Manager      string    `json:"manager"`
-	Installation string    `json:"installation"`
-	State        string    `json:"state"`
+	ID           string    `json:"id" doc:"Operation ID."`
+	Version      string    `json:"version" doc:"Send back on save or cancel."`
+	Manager      string    `json:"manager" doc:"The manager that opened the operation."`
+	Installation string    `json:"installation" doc:"The installation the Secret is written in."`
+	State        string    `json:"state" enum:"pending,complete,cancelled,uncertain"`
 	ExpiresAt    time.Time `json:"expiresAt"`
-	Confirmation string    `json:"confirmation"`
+	Confirmation string    `json:"confirmation" doc:"Digest of what the person confirms; send back on save."`
 }
 
 func digest(value any) string {

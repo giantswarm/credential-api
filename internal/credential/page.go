@@ -17,13 +17,13 @@ function clear() { form.reset(); for (const input of fields.querySelectorAll('in
 async function call(action, body) {
   const response = await fetch(endpoint + '/' + action, {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify(body)});
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Save failed');
+  if (!response.ok) throw new Error(result.detail || result.title || 'Save failed');
   return result;
 }
 async function start() {
   const response = await fetch(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Operation unavailable');
+  if (!response.ok) throw new Error(result.detail || result.title || 'Operation unavailable');
   operation = result.operation; csrf = result.csrf;
   line('Installation: ' + operation.installation);
   line('Manager: ' + operation.manager);

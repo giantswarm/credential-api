@@ -343,9 +343,9 @@ func (s *Service) Cancel(ctx context.Context, person Person, id, version string)
 }
 
 type Save struct {
-	Version      string                     `json:"version"`
-	Confirmation string                     `json:"confirmation"`
-	Values       map[string]json.RawMessage `json:"values"`
+	Version      string                     `json:"version" doc:"The version from the confirmation."`
+	Confirmation string                     `json:"confirmation" doc:"The confirmation digest the person saw."`
+	Values       map[string]json.RawMessage `json:"values" doc:"One entry per field: strings and files as strings, booleans as booleans, numbers as a number or a string holding one. The Secret keeps the exact text."`
 }
 
 type audit struct {
