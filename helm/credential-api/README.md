@@ -22,6 +22,7 @@ Person-bound credential submission and write-only Secret provisioning
 | image.repository | string | `"giantswarm/credential-api"` |  |
 | image.tag | string | `""` |  |
 | replicas | int | `2` |  |
+| podAnnotations | object | `{}` |  |
 | installation | string | `""` |  |
 | credentialOrigin | string | `""` |  |
 | audience | string | `"credential-api"` |  |
@@ -51,6 +52,11 @@ Person-bound credential submission and write-only Secret provisioning
 | ingress.tlsSecretName | string | `""` |  |
 | gatewayAPI.enabled | bool | `false` |  |
 | gatewayAPI.parentRefs | list | `[]` |  |
+| gatewayAPI.signInRateLimit.enabled | bool | `false` |  |
+| gatewayAPI.signInRateLimit.requests | int | `30` |  |
+| gatewayAPI.signInRateLimit.unit | string | `"Minutes"` |  |
+| gatewayAPI.signInRateLimit.burst | int | `10` |  |
+| gatewayAPI.signInRateLimit.key | string | `"source.address"` |  |
 | networkPolicy.enabled | bool | `true` |  |
 | podDisruptionBudget.minAvailable | int | `1` |  |
 | resources.requests.cpu | string | `"50m"` |  |

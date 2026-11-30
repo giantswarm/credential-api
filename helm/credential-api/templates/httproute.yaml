@@ -11,7 +11,17 @@ spec:
   parentRefs: {{ .Values.gatewayAPI.parentRefs | toYaml | nindent 4 }}
   hostnames: [{{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.credentialOrigin).host "") | quote }}]
   rules:
-  - matches:
+  # Named so a policy can attach to sign-in alone (sectionName: signin).
+  - name: signin
+    matches:
+    - path:
+        type: Exact
+        value: /credentials/signin
+    backendRefs:
+    - name: credential-api
+      port: 8080
+  - name: credentials
+    matches:
     - path:
         type: PathPrefix
         value: /credentials

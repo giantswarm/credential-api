@@ -1,0 +1,118 @@
+package credential
+
+import (
+	"bytes"
+	"io"
+	"os/exec"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/yaml"
+)
+
+// renderChart runs helm template on the chart with the CI values and extra arguments, and
+// returns the rendered objects by kind and name, or helm's output when it fails.
+func renderChart(t *testing.T, arguments ...string) (map[string]*unstructured.Unstructured, string, error) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("renders the chart with helm")
+	}
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("requires helm")
+	}
+	// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
+	command := exec.CommandContext(t.Context(), "helm", append([]string{"template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml"}, arguments...)...)
+	rendered, err := command.CombinedOutput()
+	if err != nil {
+		return nil, string(rendered), err
+	}
+	objects := map[string]*unstructured.Unstructured{}
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
+	for {
+		object := &unstructured.Unstructured{}
+		err := decoder.Decode(object)
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		if object.GetKind() != "" {
+			objects[object.GetKind()+"/"+object.GetName()] = object
+		}
+	}
+	return objects, string(rendered), nil
+}
+
+var gatewayRoute = []string{"--set", "gatewayAPI.enabled=true", "--set", "gatewayAPI.parentRefs[0].name=gateway"}
+
+func TestChartPodAnnotationsRollThePods(t *testing.T) {
+	objects, output, err := renderChart(t, "--set", "podAnnotations.checksum/secret=rotated", "--set", "podAnnotations.checksum/config=overridden")
+	require.NoError(t, err, output)
+	annotations, _, err := unstructured.NestedStringMap(objects["Deployment/credential-api"].Object, "spec", "template", "metadata", "annotations")
+	require.NoError(t, err)
+	require.Equal(t, "rotated", annotations["checksum/secret"])
+	require.NotEqual(t, "overridden", annotations["checksum/config"], "the chart's own checksum is kept")
+	require.Len(t, annotations["checksum/config"], 64)
+
+	_, output, err = renderChart(t, "--set-json", `podAnnotations={"checksum/secret":1}`)
+	require.Error(t, err, "annotation values are strings")
+	require.Contains(t, output, "podAnnotations")
+}
+
+func TestChartRouteNamesTheSignInRule(t *testing.T) {
+	objects, output, err := renderChart(t, gatewayRoute...)
+	require.NoError(t, err, output)
+	rules, _, err := unstructured.NestedSlice(objects["HTTPRoute/credential-api"].Object, "spec", "rules")
+	require.NoError(t, err)
+	paths := map[string]map[string]any{}
+	for _, rule := range rules {
+		rule := rule.(map[string]any)
+		matches := rule["matches"].([]any)
+		require.Len(t, matches, 1)
+		paths[rule["name"].(string)] = matches[0].(map[string]any)["path"].(map[string]any)
+	}
+	require.Equal(t, map[string]map[string]any{
+		"signin":      {"type": "Exact", "value": "/credentials/signin"},
+		"credentials": {"type": "PathPrefix", "value": "/credentials"},
+	}, paths)
+	_, found := objects["AgentgatewayPolicy/credential-api-signin"]
+	require.False(t, found, "the rate limit policy is off by default")
+}
+
+func TestChartSignInRateLimitTargetsTheSignInRule(t *testing.T) {
+	objects, output, err := renderChart(t, slices.Concat(gatewayRoute, []string{"--set", "gatewayAPI.signInRateLimit.enabled=true", "--set", "gatewayAPI.signInRateLimit.requests=12", "--set", "gatewayAPI.signInRateLimit.unit=Hours", "--set", "gatewayAPI.signInRateLimit.burst=0"})...)
+	require.NoError(t, err, output)
+	policy, found := objects["AgentgatewayPolicy/credential-api-signin"]
+	require.True(t, found, output)
+	require.Equal(t, "agentgateway.dev/v1alpha1", policy.GetAPIVersion())
+	require.Equal(t, "agent-platform-credential-api", policy.GetNamespace(), "targetRefs are same-namespace only")
+	targets, _, err := unstructured.NestedSlice(policy.Object, "spec", "targetRefs")
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "credential-api", "sectionName": "signin"}}, targets)
+	limits, _, err := unstructured.NestedSlice(policy.Object, "spec", "traffic", "rateLimit", "local")
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"requests": int64(12), "unit": "Hours", "burst": int64(0), "key": "source.address"}}, limits)
+
+	objects, output, err = renderChart(t, slices.Concat(gatewayRoute, []string{"--set", "gatewayAPI.signInRateLimit.enabled=true", "--set", `gatewayAPI.signInRateLimit.key=request.headers["x-real-ip"]`})...)
+	require.NoError(t, err, output)
+	limits, _, err = unstructured.NestedSlice(objects["AgentgatewayPolicy/credential-api-signin"].Object, "spec", "traffic", "rateLimit", "local")
+	require.NoError(t, err)
+	require.Equal(t, `request.headers["x-real-ip"]`, limits[0].(map[string]any)["key"])
+}
+
+func TestChartSignInRateLimitRefusesInvalidSettings(t *testing.T) {
+	for name, arguments := range map[string][]string{
+		"without a route":   {"--set", "gatewayAPI.signInRateLimit.enabled=true"},
+		"unknown unit":      slices.Concat(gatewayRoute, []string{"--set", "gatewayAPI.signInRateLimit.enabled=true", "--set", "gatewayAPI.signInRateLimit.unit=Days"}),
+		"no requests":       slices.Concat(gatewayRoute, []string{"--set", "gatewayAPI.signInRateLimit.enabled=true", "--set", "gatewayAPI.signInRateLimit.requests=0"}),
+		"empty client key":  slices.Concat(gatewayRoute, []string{"--set", "gatewayAPI.signInRateLimit.enabled=true", "--set", "gatewayAPI.signInRateLimit.key="}),
+		"negative burst":    slices.Concat(gatewayRoute, []string{"--set", "gatewayAPI.signInRateLimit.enabled=true", "--set", "gatewayAPI.signInRateLimit.burst=-1"}),
+		"unknown parameter": slices.Concat(gatewayRoute, []string{"--set", "gatewayAPI.signInRateLimit.tokens=5"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, output, err := renderChart(t, arguments...)
+			require.Error(t, err, output)
+		})
+	}
+}
