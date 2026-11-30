@@ -128,6 +128,9 @@ spec:
       labels:
         app.kubernetes.io/name: credential-api
       annotations:
+        {{- with omit .Values.podAnnotations "checksum/config" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         checksum/config: {{ dict "values" .Values | toJson | sha256sum }}
     spec:
       serviceAccountName: {{ .Values.serviceAccount.name }}

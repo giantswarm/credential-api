@@ -3,6 +3,10 @@ image:
   repository: giantswarm/credential-api
   tag: ""
 replicas: 2
+# Added to the pod template. A manager that rotates the contents of existingSecret sets a hash of
+# them here (for example checksum/secret) to roll the pods; client-secret and session-key are read
+# at start, while a rotated Valkey password is picked up on reconnect.
+podAnnotations: {}  # @schema additionalProperties: {type: string}
 installation: ""
 credentialOrigin: ""
 audience: credential-api
@@ -45,6 +49,17 @@ ingress:
 gatewayAPI:
   enabled: false
   parentRefs: []
+  # A per-client rate limit on /credentials/signin for agentgateway parents: an AgentgatewayPolicy
+  # on the HTTPRoute rule named signin. Counters are kept per proxy replica; signIn.rate and
+  # signIn.burst stay the ceiling behind it. key is the CEL expression naming the client; the
+  # default source.address is the client only when the edge keeps the source address
+  # (externalTrafficPolicy: Local or equivalent), otherwise all clients share a few buckets.
+  signInRateLimit:
+    enabled: false
+    requests: 30  # @schema minimum: 1
+    unit: Minutes  # @schema enum: [Seconds, Minutes, Hours]
+    burst: 10  # @schema minimum: 0
+    key: source.address  # @schema minLength: 1
 networkPolicy:
   enabled: true
 podDisruptionBudget:

@@ -64,6 +64,35 @@
                 },
                 "parentRefs": {
                     "type": "array"
+                },
+                "signInRateLimit": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "burst": {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "key": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "requests": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "unit": {
+                            "type": "string",
+                            "enum": [
+                                "Seconds",
+                                "Minutes",
+                                "Hours"
+                            ]
+                        }
+                    }
                 }
             }
         },
@@ -169,6 +198,12 @@
         },
         "platformNamespace": {
             "type": "string"
+        },
+        "podAnnotations": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            }
         },
         "podDisruptionBudget": {
             "type": "object",

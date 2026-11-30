@@ -7,10 +7,14 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/providers"
@@ -36,11 +40,15 @@ type BrowserConfig struct {
 	ClientSecret       string
 	KubernetesAudience string
 	ValkeyURL          string
-	EncryptionKey      []byte
-	RootCAs            *x509.CertPool
-	ValkeyRootCAs      *x509.CertPool
-	SignInRate         rate.Limit
-	SignInBurst        int
+	// ValkeyURLFile, when set, is read again for the user name and password of every new Valkey
+	// connection, so a rotated password takes effect on reconnect without a restart. A changed
+	// host or scheme in the file is ignored until the next start.
+	ValkeyURLFile string
+	EncryptionKey []byte
+	RootCAs       *x509.CertPool
+	ValkeyRootCAs *x509.CertPool
+	SignInRate    rate.Limit
+	SignInBurst   int
 }
 
 type Browser struct {
@@ -89,6 +97,9 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 		return nil, errInvalid
 	}
 	options.DisableCache = true
+	if configuration.ValkeyURLFile != "" {
+		options.AuthCredentialsFn = valkeyCredentials(configuration.ValkeyURLFile)
+	}
 	if configuration.ValkeyRootCAs != nil {
 		if options.TLSConfig == nil {
 			return nil, errInvalid
@@ -116,6 +127,27 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 }
 
 func (b *Browser) Close() { b.cache.Close() }
+
+// valkeyCredentials reads the user name and password from the Valkey URL in name. Errors never
+// carry the URL, which holds the password.
+func valkeyCredentials(name string) func(valkey.AuthCredentialsContext) (valkey.AuthCredentials, error) {
+	return func(valkey.AuthCredentialsContext) (valkey.AuthCredentials, error) {
+		root, err := os.OpenRoot(filepath.Dir(name))
+		if err != nil {
+			return valkey.AuthCredentials{}, fmt.Errorf("read Valkey credentials: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+		raw, err := root.ReadFile(filepath.Base(name))
+		if err != nil {
+			return valkey.AuthCredentials{}, fmt.Errorf("read Valkey credentials: %w", err)
+		}
+		options, err := valkey.ParseURL(strings.TrimSpace(string(raw)))
+		if err != nil {
+			return valkey.AuthCredentials{}, errors.New("read Valkey credentials: the Valkey URL is invalid")
+		}
+		return valkey.AuthCredentials{Username: options.Username, Password: options.Password}, nil
+	}
+}
 
 func randomToken() string {
 	var raw [32]byte
@@ -246,6 +278,8 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 		return
 	}
 	if !b.signIns.Allow() {
+		// The bucket refills at signIn.rate per second (RFC 6585, RFC 9110 section 10.2.3).
+		writer.Header().Set("Retry-After", "1")
 		respondError(writer, errLimited)
 		return
 	}

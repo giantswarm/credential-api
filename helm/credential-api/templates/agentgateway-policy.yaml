@@ -1,0 +1,25 @@
+{{- with .Values.gatewayAPI.signInRateLimit }}
+{{- if .enabled }}
+{{- if not $.Values.gatewayAPI.enabled }}
+{{- fail "gatewayAPI.signInRateLimit needs gatewayAPI.enabled" }}
+{{- end }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: credential-api-signin
+  namespace: {{ $.Release.Namespace }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: credential-api
+    sectionName: signin
+  traffic:
+    rateLimit:
+      local:
+      - requests: {{ .requests }}
+        unit: {{ .unit }}
+        burst: {{ .burst }}
+        key: {{ .key | quote }}
+{{- end }}
+{{- end }}

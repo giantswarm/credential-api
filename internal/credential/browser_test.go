@@ -1,15 +1,22 @@
 package credential
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 	josejwt "github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
+	"github.com/valkey-io/valkey-go"
+	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -137,4 +144,47 @@ func TestRetainedOutcomesStayWithinCapacity(t *testing.T) {
 
 func TestOpenAPIDocumentIsCurrent(t *testing.T) {
 	openapitest.AssertDocument(t, (&Browser{}).API(http.NewServeMux()), "../../api/openapi.yaml")
+}
+
+func TestValkeyPasswordRotationNeedsNoRestart(t *testing.T) {
+	server := miniredis.RunT(t)
+	server.RequireUserAuth("credential-api", "first")
+	file := filepath.Join(t.TempDir(), "valkey-url")
+	write := func(url string) { require.NoError(t, os.WriteFile(file, []byte(url+"\n"), 0o600)) }
+	write("redis://credential-api:first@" + server.Addr())
+	client, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{server.Addr()}, DisableCache: true, AuthCredentialsFn: valkeyCredentials(file)})
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	require.NoError(t, client.Do(t.Context(), client.B().Set().Key("session").Value("kept").Build()).Error())
+
+	rotate := func(url string) {
+		server.Close()
+		server.RequireUserAuth("credential-api", "second")
+		write(url)
+		require.NoError(t, server.Restart())
+	}
+	read := func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		return client.Do(ctx, client.B().Get().Key("session").Build()).Error()
+	}
+
+	rotate("redis://credential-api:second@" + server.Addr())
+	require.Eventually(t, func() bool { return read() == nil }, 5*time.Second, 50*time.Millisecond, "the reconnect authenticates with the rotated password")
+
+	rotate("redis://credential-api:%zz@" + server.Addr())
+	require.Never(t, func() bool { return read() == nil }, time.Second, 50*time.Millisecond, "an unreadable URL fails the connection instead of reusing a stale password")
+	err = read()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "second")
+}
+
+func TestSignInLimitAsksToRetry(t *testing.T) {
+	browser := &Browser{signIns: rate.NewLimiter(rate.Limit(1), 1)}
+	require.True(t, browser.signIns.Allow())
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?operation="+strings.Repeat("0", 48), nil)
+	browser.signIn(recorder, request, "https://credentials.example.test")
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.Equal(t, "1", recorder.Header().Get("Retry-After"))
 }
