@@ -14,13 +14,6 @@ spec:
   - host: {{ $credentialHost | quote }}
     http:
       paths:
-      - path: /credential-api
-        pathType: Prefix
-        backend:
-          service:
-            name: credential-api
-            port:
-              name: http
       - path: /credentials
         pathType: Prefix
         backend:
@@ -44,7 +37,7 @@ spec:
   - host: {{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.portalOrigin).host "") | quote }}
     http:
       paths:
-      - path: /credential-api
+      - path: /credentials
         pathType: Prefix
         backend:
           service:

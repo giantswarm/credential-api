@@ -1,0 +1,438 @@
+openapi: 3.1.0
+info:
+  title: credential-api
+  version: v1
+  description: |
+    Write-only credential entry for the Giant Swarm Agent Platform.
+
+    A manager opens an operation for a person; the person signs in on the
+    page credential-api serves and enters the values, which credential-api
+    writes to a Kubernetes Secret as that person. Managers, MCP clients and
+    the portal backend only ever see the operation's status. No endpoint
+    returns a credential value.
+
+    Two audiences use this API:
+
+    - Managers call `/v1/operations` through the in-cluster Service, with a
+      ServiceAccount token issued for the service's audience (at most one
+      hour). These paths are not routed outside the cluster.
+    - Browsers use `/credentials` on the standalone host and on the portal
+      host. Browser API calls need the service's own sign-in session; a
+      portal login or bearer token is not accepted.
+
+    Errors are `{"error": "<message>"}`: 400 invalid request or mode, 403
+    refused authorization or ownership, 404 unknown or expired operation, 409
+    conflict or uncertain outcome, 429 too many requests, 503 unavailable.
+servers:
+- url: https://credentials.example.test
+  description: Standalone host (browser paths). Managers use the in-cluster Service.
+tags:
+- name: manager
+  description: In-cluster API for managers.
+- name: browser
+  description: Sign-in, page and API for the person entering the values.
+- name: probe
+  description: Kubelet probes, not routed outside the cluster.
+paths:
+  /healthz:
+    get:
+      tags: [probe]
+      operationId: liveness
+      summary: Liveness; succeeds while the process serves HTTP.
+      responses:
+        "204": {description: Alive.}
+  /readyz:
+    get:
+      tags: [probe]
+      operationId: readiness
+      summary: Readiness; fails while draining or when Valkey is unreachable.
+      responses:
+        "204": {description: Ready.}
+        "503": {description: Not ready.}
+  /v1/openapi.yaml:
+    get:
+      tags: [manager]
+      operationId: getOpenAPI
+      summary: This document.
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/yaml: {}
+  /v1/operations:
+    post:
+      tags: [manager]
+      operationId: openOperation
+      summary: Open an operation, or return the existing one for the same request.
+      description: |
+        Opening the same `requestId` again with identical metadata returns the
+        existing operation: a pending one until it expires, and a complete,
+        cancelled or uncertain one for an hour after expiry. Different metadata
+        under the same `requestId` is refused with 409.
+      security: [{managerToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Create"}
+      responses:
+        "201":
+          description: The operation and the link to give the person.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v1/operations/{id}:
+    parameters:
+    - $ref: "#/components/parameters/OperationID"
+    get:
+      tags: [manager]
+      operationId: getOperation
+      summary: The operation's status, for the manager that opened it.
+      security: [{managerToken: []}]
+      responses:
+        "200":
+          description: Current status.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v1/operations/{id}/cancel:
+    parameters:
+    - $ref: "#/components/parameters/OperationID"
+    post:
+      tags: [manager]
+      operationId: cancelOperation
+      summary: End a pending operation, for example after the person declined.
+      description: |
+        A pending operation becomes cancelled and its link can no longer save.
+        A complete or cancelled operation is returned unchanged; an uncertain
+        one is refused with 409.
+      security: [{managerToken: []}]
+      responses:
+        "200":
+          description: Status after cancelling.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /credentials/signin:
+    get:
+      tags: [browser]
+      operationId: signIn
+      summary: Start sign-in for an operation (authorization code with S256 PKCE).
+      parameters:
+      - name: operation
+        in: query
+        required: true
+        schema: {$ref: "#/components/schemas/OperationID"}
+      - name: return
+        in: query
+        required: false
+        description: Portal host only. A path on the portal to resume after sign-in.
+        schema: {type: string, maxLength: 2048, pattern: "^/[^/\\\\]"}
+      responses:
+        "302": {description: Redirect to the identity provider.}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /credentials/callback:
+    get:
+      tags: [browser]
+      operationId: signInCallback
+      summary: OAuth redirect URI. Creates the session for the operation's own person.
+      parameters:
+      - {name: code, in: query, required: true, schema: {type: string}}
+      - {name: state, in: query, required: true, schema: {type: string}}
+      responses:
+        "303": {description: Redirect to the page, or to the portal's return path.}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /credentials/app.js:
+    get:
+      tags: [browser]
+      operationId: pageScript
+      summary: The page's script.
+      responses:
+        "200":
+          description: Script.
+          content:
+            text/javascript: {}
+  /credentials/{id}:
+    parameters:
+    - $ref: "#/components/parameters/OperationID"
+    get:
+      tags: [browser]
+      operationId: page
+      summary: The page that shows the confirmation and takes the values.
+      responses:
+        "200":
+          description: Page.
+          content:
+            text/html: {}
+        "303": {description: No session; redirect to sign-in.}
+  /credentials/api/v1/operations/{id}:
+    parameters:
+    - $ref: "#/components/parameters/OperationID"
+    get:
+      tags: [browser]
+      operationId: confirmOperation
+      summary: The confirmation the person reads before entering values.
+      security: [{browserSession: []}]
+      parameters:
+      - $ref: "#/components/parameters/CredentialRequest"
+      responses:
+        "200":
+          description: Confirmation and the session's CSRF token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operation, csrf]
+                additionalProperties: false
+                properties:
+                  operation: {$ref: "#/components/schemas/Confirmation"}
+                  csrf: {type: string}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /credentials/api/v1/operations/{id}/save:
+    parameters:
+    - $ref: "#/components/parameters/OperationID"
+    post:
+      tags: [browser]
+      operationId: saveOperation
+      summary: Write the values to the Secret as the person. Ends the session on success.
+      security: [{browserSession: []}]
+      parameters:
+      - $ref: "#/components/parameters/Origin"
+      - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Save"}
+      responses:
+        "200":
+          description: Status after saving.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /credentials/api/v1/operations/{id}/cancel:
+    parameters:
+    - $ref: "#/components/parameters/OperationID"
+    post:
+      tags: [browser]
+      operationId: cancelOperationAsPerson
+      summary: Cancel a pending operation as the person. Ends the session.
+      security: [{browserSession: []}]
+      parameters:
+      - $ref: "#/components/parameters/Origin"
+      - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              additionalProperties: false
+              properties:
+                version: {type: string}
+      responses:
+        "200":
+          description: Cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, const: cancelled}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    managerToken:
+      type: http
+      scheme: bearer
+      description: |
+        ServiceAccount token from a TokenRequest for the service's audience,
+        lasting at most one hour. The account must be listed in the chart's
+        `managers` and may only name Secrets under its own prefixes.
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: __Host-credential-session
+      description: |
+        The service's own sign-in session. On the portal host the cookie is
+        `__Secure-credential-session` with `Path=/credentials`.
+  parameters:
+    OperationID:
+      name: id
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/OperationID"}
+    CredentialRequest:
+      name: X-Credential-Request
+      in: header
+      required: true
+      description: Must be `1`. Cross-site requests (`Sec-Fetch-Site`) are refused.
+      schema: {type: string, const: "1"}
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: The exact origin of the host serving the page.
+      schema: {type: string}
+    CSRF:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: The `csrf` value from the confirmation.
+      schema: {type: string}
+  responses:
+    Error:
+      description: Error.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+  schemas:
+    OperationID:
+      type: string
+      pattern: "^[0-9a-f]{48}$"
+    State:
+      type: string
+      enum: [pending, complete, cancelled, uncertain]
+      description: |
+        `uncertain` means the write may or may not have happened; it is never
+        retried unconditionally.
+    Identity:
+      type: object
+      required: [issuer, subject]
+      additionalProperties: false
+      properties:
+        issuer: {type: string, format: uri, description: HTTPS issuer URL.}
+        subject: {type: string, maxLength: 512}
+    Consumer:
+      type: object
+      required: [kind, name, destinations]
+      additionalProperties: false
+      properties:
+        kind: {type: string, maxLength: 128}
+        name: {type: string, maxLength: 253}
+        destinations:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: {type: string, format: uri, description: Exact HTTPS destination.}
+    Field:
+      type: object
+      required: [type, writeOnly]
+      additionalProperties: false
+      properties:
+        type: {type: string, enum: [string, file, number, integer, boolean]}
+        title: {type: string, maxLength: 256}
+        description: {type: string, maxLength: 2048}
+        writeOnly: {type: boolean, const: true}
+        minLength: {type: integer, minimum: 0}
+        maxLength: {type: integer, minimum: 0, maximum: 65536}
+        minimum: {type: number}
+        maximum: {type: number}
+        enum: {type: array, maxItems: 64, items: {type: string}}
+        format: {type: string, enum: [google-service-account], description: File fields only.}
+    Fields:
+      type: object
+      description: The restricted JSON Schema subset of MCP form elicitation, plus writeOnly and files. Each property is one Secret key.
+      required: [type, properties, required, additionalProperties]
+      additionalProperties: false
+      properties:
+        type: {type: string, const: object}
+        properties:
+          type: object
+          minProperties: 1
+          maxProperties: 16
+          additionalProperties: {$ref: "#/components/schemas/Field"}
+        required: {type: [array, "null"], items: {type: string}}
+        additionalProperties: {type: boolean, const: false}
+    Create:
+      type: object
+      required: [requestId, person, namespace, secret, mode, replace, fields, consumers]
+      additionalProperties: false
+      properties:
+        requestId: {type: string, minLength: 1, maxLength: 256}
+        person: {$ref: "#/components/schemas/Identity"}
+        actor:
+          $ref: "#/components/schemas/Identity"
+          description: The agent acting for the person, as verified by the manager.
+        organization: {type: string, description: Required when tenancy is enabled.}
+        namespace: {type: string}
+        secret: {type: string, description: Must start with one of the manager's prefixes.}
+        mode: {type: string, const: apply}
+        replace: {type: boolean}
+        fields: {$ref: "#/components/schemas/Fields"}
+        consumers:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: {$ref: "#/components/schemas/Consumer"}
+        description: {type: string, maxLength: 2048, description: Shown as plain text, labelled with the manager.}
+    Status:
+      type: object
+      required: [id, state, expiresAt, url]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/OperationID"}
+        state: {$ref: "#/components/schemas/State"}
+        expiresAt: {type: string, format: date-time}
+        url: {type: string, format: uri, description: The standalone page for this operation.}
+    Confirmation:
+      allOf:
+      - $ref: "#/components/schemas/Create"
+      - type: object
+        required: [id, version, manager, installation, state, expiresAt, confirmation]
+        properties:
+          id: {$ref: "#/components/schemas/OperationID"}
+          version: {type: string, description: Send back on save or cancel.}
+          manager: {type: string}
+          installation: {type: string}
+          state: {$ref: "#/components/schemas/State"}
+          expiresAt: {type: string, format: date-time}
+          confirmation: {type: string, description: Digest of what the person confirms; send back on save.}
+    Save:
+      type: object
+      required: [version, confirmation, values]
+      additionalProperties: false
+      properties:
+        version: {type: string}
+        confirmation: {type: string}
+        values:
+          type: object
+          description: |
+            One entry per field. Strings and files as JSON strings, booleans as
+            JSON booleans, numbers as a JSON number or a string holding one; the
+            Secret keeps the exact text.
+          additionalProperties: true

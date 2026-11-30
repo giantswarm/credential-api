@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 
-const [modulePath, origin, operationId] = process.argv.slice(2);
+const [modulePath, origin, operationId, portal] = process.argv.slice(2);
 const { chromium } = await import(pathToFileURL(modulePath));
 const sentinel = 'synthetic-SENTINEL-39473-secret-value';
 const browser = await chromium.launch({headless:true});
@@ -14,16 +14,15 @@ try {
     if (request.url().includes(sentinel)) unsafeRequest = true;
     if ((request.postData() || '').includes(sentinel)) {
       valueRequests++;
-      if (request.url() !== origin + '/credential-api/api/operations/' + operationId + '/save') unsafeRequest = true;
+      if (request.url() !== origin + '/credentials/api/v1/operations/' + operationId + '/save') unsafeRequest = true;
     }
   });
   page.on('console', event => { if (event.text().includes(sentinel)) unsafeLog = true; });
   page.on('pageerror', error => { if (error.message.includes(sentinel)) unsafeLog = true; });
   await page.goto(origin + '/credentials/' + operationId);
   await page.locator('#form').waitFor({state:'visible'});
-  const portal = new URL(page.url()).pathname.startsWith('/credential-api/');
   const session = (await context.cookies()).find(cookie => cookie.name.endsWith('credential-session'));
-  const scoped = portal ? session?.name === '__Secure-credential-session' && session?.path === '/credential-api' : session?.name === '__Host-credential-session' && session?.path === '/';
+  const scoped = portal === 'true' ? session?.name === '__Secure-credential-session' && session?.path === '/credentials' : session?.name === '__Host-credential-session' && session?.path === '/';
   await page.locator('input[name="client_id"]').fill('synthetic-client');
   await page.locator('input[name="client_secret"]').fill(sentinel);
   await page.locator('input[name="file"]').setInputFiles({name:'credential.json',mimeType:'application/json',buffer:Buffer.from('synthetic-file-contents')});

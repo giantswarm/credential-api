@@ -10,30 +10,32 @@ import (
 )
 
 const (
-	fieldTypeString     = "string"
-	fieldTypeBoolean    = "boolean"
-	fieldTypeNumber     = "number"
-	fieldTypeInteger    = "integer"
-	operationKey        = "operation"
-	fieldTypeFile       = "file"
-	jsonNull            = "null"
-	httpsScheme         = "https"
-	labelEnabled        = "true"
-	lifetime            = 15 * time.Minute
-	retention           = time.Hour
-	quotaConfigMaps     = 4096
-	saveBudget          = 30 * time.Second
-	writeBudget         = 10 * time.Second
-	maxAuditRecords     = 8
-	auditLabel          = "credential.giantswarm.io/audit"
-	auditOperationLabel = "credential.giantswarm.io/audit-operation"
-	operationLabel      = "credential.giantswarm.io/operation"
-	operationAnnotation = "credential.giantswarm.io/operation"
-	pending             = "pending"
-	saving              = "saving"
-	uncertain           = "uncertain"
-	complete            = "complete"
-	cancelled           = "cancelled"
+	fieldTypeString           = "string"
+	fieldTypeBoolean          = "boolean"
+	fieldTypeNumber           = "number"
+	fieldTypeInteger          = "integer"
+	operationKey              = "operation"
+	fieldTypeFile             = "file"
+	jsonNull                  = "null"
+	httpsScheme               = "https"
+	labelEnabled              = "true"
+	lifetime                  = 15 * time.Minute
+	retention                 = time.Hour
+	quotaConfigMaps           = 4096
+	saveBudget                = 30 * time.Second
+	writeBudget               = 10 * time.Second
+	maxAuditRecords           = 8
+	auditLabel                = "credential.giantswarm.io/audit"
+	auditOperationLabel       = "credential.giantswarm.io/audit-operation"
+	operationLabel            = "credential.giantswarm.io/operation"
+	operationAnnotation       = "credential.giantswarm.io/operation"
+	namespaceUIDAnnotation    = "credential.giantswarm.io/namespace-uid"
+	organizationUIDAnnotation = "credential.giantswarm.io/organization-uid"
+	pending                   = "pending"
+	saving                    = "saving"
+	uncertain                 = "uncertain"
+	complete                  = "complete"
+	cancelled                 = "cancelled"
 )
 
 var (

@@ -207,7 +207,7 @@ func (s *Service) status(operation *Operation) *Status {
 	if state == saving {
 		state = uncertain
 	}
-	return &Status{ID: operation.ID, State: state, ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + "/credentials/" + operation.ID}
+	return &Status{ID: operation.ID, State: state, ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID}
 }
 
 func (s *Service) ManagerStatus(ctx context.Context, manager, id string) (*Status, error) {
@@ -384,8 +384,16 @@ func (s *Service) record(ctx context.Context, operation *Operation, person Perso
 	return nil
 }
 
+// secretFor carries the confirmed namespace's identity, which the chart's admission policy
+// compares with the namespace at write time, so a namespace recreated under the same name after
+// the confirmation refuses the write.
 func secretFor(operation *Operation, data map[string][]byte) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: operation.Secret, Namespace: operation.Namespace, Annotations: map[string]string{operationAnnotation: operation.ID}}, Type: corev1.SecretTypeOpaque, Data: data}
+	namespaceUID, organizationUID, _ := strings.Cut(operation.NamespaceUID, ":")
+	annotations := map[string]string{operationAnnotation: operation.ID, namespaceUIDAnnotation: namespaceUID}
+	if organizationUID != "" {
+		annotations[organizationUIDAnnotation] = organizationUID
+	}
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: operation.Secret, Namespace: operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
 }
 
 func writeError(err error) error {
@@ -486,8 +494,7 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 	if time.Until(operation.ExpiresAt) < 45*time.Second {
 		return nil, errConflict
 	}
-	// A namespace deleted and recreated under the same name since the confirmation is a
-	// different target. The person's RBAC still applies to the write itself.
+	// Fails early on a recreated namespace; the admission policy enforces it on the write.
 	if uid, err := s.target(ctx, operation.Create); err != nil || uid != operation.NamespaceUID {
 		return nil, errConflict
 	}

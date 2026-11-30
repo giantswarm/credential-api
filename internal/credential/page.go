@@ -1,7 +1,7 @@
 package credential
 
 const page = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Save a credential</title><script defer src="/credential-api/app.js"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Save a credential</title><script defer src="/credentials/app.js"></script></head>
 <body><main><h1>Save a credential</h1><p id="message" role="status">Loading confirmation</p><section id="confirmation"></section><form id="form" hidden><fieldset id="fields"><legend>Credential values</legend></fieldset><label><input id="approve" type="checkbox" required>I confirm every consumer and exact destination shown above.</label><button type="submit">Save</button><button id="cancel" type="button">Cancel</button></form></main></body></html>`
 
 const script = `'use strict';
@@ -10,7 +10,7 @@ const form = document.getElementById('form');
 const confirmation = document.getElementById('confirmation');
 const fields = document.getElementById('fields');
 const id = location.pathname.split('/').pop();
-const endpoint = '/credential-api/api/operations/' + encodeURIComponent(id);
+const endpoint = '/credentials/api/v1/operations/' + encodeURIComponent(id);
 let operation, csrf;
 function line(text) { const p = document.createElement('p'); p.textContent = text; confirmation.append(p); }
 function clear() { form.reset(); for (const input of fields.querySelectorAll('input,select')) input.value = ''; }
@@ -46,8 +46,6 @@ async function start() {
       if (field.type === 'number' || field.type === 'integer') input.inputMode = field.type === 'integer' ? 'numeric' : 'decimal';
     }
     input.name = name; input.autocomplete = 'off';
-    for (const hint of ['data-1p-ignore','data-lpignore','data-bwignore']) input.setAttribute(hint, 'true');
-    input.setAttribute('data-form-type', 'other');
     input.required = (operation.fields.required || []).includes(name) && field.type !== 'boolean';
     if (field.minLength) input.minLength = field.minLength;
     if (field.maxLength) input.maxLength = field.maxLength;

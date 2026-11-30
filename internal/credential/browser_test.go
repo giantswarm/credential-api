@@ -12,6 +12,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/yaml"
+
+	"github.com/giantswarm/credential-api/api"
 )
 
 func TestIDTokenClaimsFollowOIDCCore(t *testing.T) {
@@ -54,11 +57,9 @@ func TestCookiesOnThePortalStayUnderThePrefix(t *testing.T) {
 	name, path := browser.cookieScope("https://portal.example.test", sessionCookie)
 	require.Equal(t, "__Secure-credential-session", name)
 	require.Equal(t, browserPrefix, path)
-	require.Equal(t, browserPrefix+"/credentials/id", browser.pagePath("https://portal.example.test", "id"))
 	name, path = browser.cookieScope("https://credentials.example.test", sessionCookie)
 	require.Equal(t, "__Host-credential-session", name)
 	require.Equal(t, "/", path)
-	require.Equal(t, "/credentials/id", browser.pagePath("https://credentials.example.test", "id"))
 }
 
 func TestOutcomesStayVisibleForRetention(t *testing.T) {
@@ -144,4 +145,24 @@ func TestRetainedOutcomesStayWithinCapacity(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items.Items, 1)
 	require.Equal(t, "credential-b", items.Items[0].Name, "the most recently expired outcome is kept")
+}
+
+func TestOpenAPIMatchesTheRoutes(t *testing.T) {
+	var document struct {
+		Paths map[string]map[string]any `json:"paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(api.OpenAPI, &document))
+	documented := map[string]bool{}
+	for path, item := range document.Paths {
+		for method := range item {
+			if method != "parameters" {
+				documented[strings.ToUpper(method)+" "+path] = true
+			}
+		}
+	}
+	served := map[string]bool{}
+	for _, route := range (&Browser{}).routes() {
+		served[route.pattern] = true
+	}
+	require.Equal(t, served, documented, "api/openapi.yaml must list exactly the served routes")
 }

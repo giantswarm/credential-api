@@ -1,0 +1,31 @@
+# Refuses a credential-api write when the namespace is not the one the person confirmed. The
+# metadata goes through dyn() because the static CEL type of namespaceObject declares its UID
+# field as "UID" while the object carries "uid".
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Namespace }}-credential-target
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [CREATE, UPDATE]
+      resources: [secrets]
+  matchConditions:
+  - name: written-by-credential-api
+    expression: "has(object.metadata.annotations) && 'credential.giantswarm.io/namespace-uid' in object.metadata.annotations"
+  validations:
+  - expression: "dyn(namespaceObject.metadata).uid == object.metadata.annotations['credential.giantswarm.io/namespace-uid']"
+    message: the namespace changed since the credential was confirmed
+  - expression: "!('credential.giantswarm.io/organization-uid' in object.metadata.annotations) || (has(namespaceObject.metadata.labels) && 'agent-platform.giantswarm.io/organization-uid' in namespaceObject.metadata.labels && namespaceObject.metadata.labels['agent-platform.giantswarm.io/organization-uid'] == object.metadata.annotations['credential.giantswarm.io/organization-uid'])"
+    message: the organization changed since the credential was confirmed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Namespace }}-credential-target
+spec:
+  policyName: {{ .Release.Namespace }}-credential-target
+  validationActions: [Deny]

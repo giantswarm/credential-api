@@ -24,7 +24,9 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const browserPrefix = "/credential-api"
+const browserPrefix = "/credentials"
+const browserAPI = browserPrefix + "/api/v1/operations"
+const managerAPI = "/v1/operations"
 const sessionCookie = "credential-session"
 const flowCookie = "credential-flow"
 const requestHeader = "X-Credential-Request"
@@ -127,7 +129,7 @@ func randomToken() string {
 
 // cookieScope keeps credential-api's cookies to its own paths. The standalone host belongs to
 // credential-api alone, so its cookies are host-wide (__Host-). The portal host is shared with the
-// portal, so there they are limited to the credential-api prefix and never reach the portal.
+// portal, so there they are limited to the /credentials prefix and never reach the portal.
 func (b *Browser) cookieScope(origin, name string) (string, string) {
 	if origin == b.service.configuration.PortalOrigin {
 		return "__Secure-" + name, browserPrefix
@@ -147,15 +149,6 @@ func (b *Browser) readCookie(request *http.Request, origin, name string) (string
 		return "", false
 	}
 	return value.Value, true
-}
-
-// pagePath is where the standalone page lives on an origin; on the portal it stays under the
-// credential-api prefix so the path-scoped session cookie reaches it.
-func (b *Browser) pagePath(origin, id string) string {
-	if origin == b.service.configuration.PortalOrigin {
-		return browserPrefix + "/credentials/" + id
-	}
-	return "/credentials/" + id
 }
 
 // validReturn accepts a path on the portal origin to resume the portal's form after sign-in.
@@ -341,7 +334,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	b.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))
 	signIns.WithLabelValues("accepted").Inc()
-	location := origin + b.pagePath(origin, flow.Operation)
+	location := origin + browserPrefix + "/" + flow.Operation
 	if flow.Return != "" {
 		location = origin + flow.Return
 	}

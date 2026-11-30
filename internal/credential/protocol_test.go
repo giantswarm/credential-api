@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -279,7 +280,7 @@ func (f *protocolFixture) login(t *testing.T, client *http.Client, origin, id, s
 
 func (f *protocolFixture) confirmation(t *testing.T, client *http.Client, origin, id string) (Confirmation, string) {
 	t.Helper()
-	status, body, _ := protocolRequest(t, client, http.MethodGet, origin+browserPrefix+"/api/operations/"+id, nil, readHeaders)
+	status, body, _ := protocolRequest(t, client, http.MethodGet, origin+browserAPI+"/"+id, nil, readHeaders)
 	require.Equal(t, http.StatusOK, status, string(body))
 	var confirmation struct {
 		Operation Confirmation `json:"operation"`
@@ -333,18 +334,18 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			creation.Actor = &Actor{Issuer: f.idp.server.URL, Subject: "agent-builder"}
 			creation.Description = "<script>alert('manager')</script>"
 			operation := f.open(t, creation)
-			require.True(t, strings.HasPrefix(operation.URL, f.standalone.URL+"/credentials/"))
+			require.True(t, strings.HasPrefix(operation.URL, f.standalone.URL+browserPrefix+"/"))
 			client := f.client(t)
 			f.login(t, client, origin, operation.ID, "alice")
 			confirmation, csrf := f.confirmation(t, client, origin, operation.ID)
 			require.Equal(t, "agent-builder", confirmation.Actor.Subject)
 			input := Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-client"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file-contents"`)}}
 			for _, headers := range []map[string]string{{"Origin": origin}, {"Origin": "https://evil.example.test", "X-CSRF-Token": csrf}} {
-				status, body, _ := protocolRequest(t, client, http.MethodPost, origin+browserPrefix+"/api/operations/"+operation.ID+"/save", input, headers)
+				status, body, _ := protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, headers)
 				require.Equal(t, http.StatusForbidden, status)
 				require.NotContains(t, string(body), sentinel)
 			}
-			status, body, headers := protocolRequest(t, client, http.MethodPost, origin+browserPrefix+"/api/operations/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
+			status, body, headers := protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
 			require.Equal(t, http.StatusOK, status, string(body))
 			require.Contains(t, string(body), `"state":"complete"`)
 			require.NotContains(t, string(body), sentinel)
@@ -353,7 +354,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			status, body, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 			require.Equal(t, http.StatusOK, status)
 			require.NotContains(t, string(body), sentinel)
-			status, _, _ = protocolRequest(t, client, http.MethodPost, origin+browserPrefix+"/api/operations/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
+			status, _, _ = protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
 			require.Equal(t, http.StatusForbidden, status, "the session ends with the saved operation")
 			again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID, input)
 			require.NoError(t, err)
@@ -376,7 +377,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			f.idp.subject = "alice"
 			f.idp.mu.Unlock()
 			// #nosec G204 G702 -- The fixed executable receives test fixture addresses as separate arguments.
-			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, origin, operation.ID)
+			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, origin, operation.ID, strconv.FormatBool(index == 1))
 			output, err := command.CombinedOutput()
 			require.NoError(t, err, string(output))
 			require.Contains(t, string(output), "isolation passed")
@@ -389,7 +390,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation := f.open(t, f.request("editor", "editor"))
 		client := f.client(t)
 		f.login(t, client, f.standalone.URL, operation.ID, "editor")
-		status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, readHeaders)
+		status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 		require.Contains(t, string(body), "Ask an admin")
 		stored, err := f.service.store.read(t.Context(), operation.ID)
@@ -425,7 +426,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/callback?state=wrong&code=synthetic", nil, nil)
 		require.Equal(t, http.StatusForbidden, status)
 		require.NotContains(t, string(body), "tenant")
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.standalone.URL+"/credentials/"+operation.ID, nil)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.standalone.URL+browserPrefix+"/"+operation.ID, nil)
 		require.NoError(t, err)
 		request.Host = "unlisted.example.test"
 		response, err := client.Do(request)
@@ -452,7 +453,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, f.redis.Set(cacheKey("session", f.standalone.URL, attackerCookie), ciphertext))
 		attacker := f.client(t)
 		attacker.Jar.SetCookies(origin, []*http.Cookie{{Name: "__Host-" + sessionCookie, Value: attackerCookie, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}})
-		status, body, _ := protocolRequest(t, attacker, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, readHeaders)
+		status, body, _ := protocolRequest(t, attacker, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 		require.NotContains(t, string(body), "csrf")
 	})
@@ -682,14 +683,14 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, maxAuditRecords, count)
 	})
-	t.Run("portal cookies stay under the credential-api path", func(t *testing.T) {
+	t.Run("portal cookies stay under the credentials path", func(t *testing.T) {
 		operation := f.open(t, f.request("portal-cookie", "alice"))
 		client := f.client(t)
 		f.login(t, client, f.portal.URL, operation.ID, "alice")
 		outside, err := url.Parse(f.portal.URL + "/catalog")
 		require.NoError(t, err)
-		require.Empty(t, client.Jar.Cookies(outside), "portal paths outside credential-api never see the session")
-		inside, err := url.Parse(f.portal.URL + browserPrefix + "/api")
+		require.Empty(t, client.Jar.Cookies(outside), "portal paths outside /credentials never see the session")
+		inside, err := url.Parse(f.portal.URL + browserAPI)
 		require.NoError(t, err)
 		var names []string
 		for _, cookie := range client.Jar.Cookies(inside) {
@@ -720,7 +721,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		client := f.client(t)
 		f.login(t, client, f.standalone.URL, operation.ID, "alice")
 		for _, headers := range []map[string]string{nil, {requestHeader: "1", "Sec-Fetch-Site": "cross-site"}} {
-			status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/api/operations/"+operation.ID, nil, headers)
+			status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, headers)
 			require.Equal(t, http.StatusForbidden, status)
 			require.NotContains(t, string(body), "csrf")
 		}
@@ -770,6 +771,62 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			}
 		}
 		require.Equal(t, 4, routes)
+	})
+	t.Run("admission refuses a write to a recreated namespace", func(t *testing.T) {
+		// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
+		command := exec.CommandContext(t.Context(), "helm", "template", "credential-api", "../../helm/credential-api", "--namespace", "admission-test", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--show-only", "templates/admission.yaml")
+		rendered, err := command.CombinedOutput()
+		require.NoError(t, err, string(rendered))
+		client, err := dynamic.NewForConfig(f.base)
+		require.NoError(t, err)
+		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
+		for {
+			var object unstructured.Unstructured
+			err := decoder.Decode(&object)
+			if err == io.EOF {
+				break
+			}
+			require.NoError(t, err)
+			resource, _ := meta.UnsafeGuessKindToResource(object.GroupVersionKind())
+			_, err = client.Resource(resource).Create(t.Context(), &object, metav1.CreateOptions{})
+			require.NoError(t, err)
+		}
+		namespace, err := f.admin.CoreV1().Namespaces().Get(t.Context(), "tenant", metav1.GetOptions{})
+		require.NoError(t, err)
+		current := string(namespace.UID)
+		previous := "00000000-0000-0000-0000-000000000000"
+		probe := func(namespaceUID, organizationUID string) error {
+			_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-credential-model-probe", Annotations: map[string]string{namespaceUIDAnnotation: namespaceUID, organizationUIDAnnotation: organizationUID}}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+			return err
+		}
+		refused := func(err error) bool { return apierrors.IsInvalid(err) || apierrors.IsForbidden(err) }
+		require.Eventually(t, func() bool { return refused(probe(previous, "organization-uid")) }, 10*time.Second, 50*time.Millisecond)
+		require.True(t, refused(probe(current, "previous-organization")))
+		require.NoError(t, probe(current, "organization-uid"))
+
+		operation := f.open(t, f.request("recreated", "alice"))
+		stored, err := f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}}
+		stored.NamespaceUID = previous + ":organization-uid"
+		require.NoError(t, f.service.store.put(t.Context(), stored))
+		input.Version = stored.Version
+		secret := secretFor(stored, map[string][]byte{"client_id": []byte("id")})
+		_, err = f.admin.CoreV1().Secrets("tenant").Create(t.Context(), secret, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+		require.True(t, refused(err), "the write itself is refused, independent of the service's early check")
+		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, input)
+		require.ErrorIs(t, err, errConflict)
+
+		operation = f.open(t, f.request("annotated", "alice"))
+		stored, err = f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		input.Version, input.Confirmation = stored.Version, stored.Confirmation
+		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, input)
+		require.NoError(t, err)
+		written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.Secret, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, "organization-uid", written.Annotations[organizationUIDAnnotation])
+		require.Equal(t, current, written.Annotations[namespaceUIDAnnotation])
 	})
 	t.Run("rendered chart server dry run", func(t *testing.T) {
 		// #nosec G204 -- The fixed executable receives loopback fixture addresses as separate arguments.
