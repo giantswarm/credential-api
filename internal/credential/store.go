@@ -11,12 +11,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/retry"
 )
 
 // Store holds metadata only. Resource versions serialize transitions across replicas.
 type Store struct {
 	maps           typedcore.ConfigMapInterface
+	namespace      string
+	operations     cache.SharedIndexInformer
 	capacity       int64
 	auditCapacity  int64
 	auditRetention time.Duration
@@ -38,6 +41,32 @@ func validOperationID(id string) bool {
 		}
 	}
 	return true
+}
+
+// watchLag bounds how long known waits for the watch to deliver a just-created operation.
+const watchLag = time.Second
+
+// known reports whether the watched operations hold id, waiting up to watchLag for the watch to
+// catch up. Until the watch has synced it reports true, so callers fall back to the live read.
+func (s *Store) known(ctx context.Context, id string) bool {
+	if s.operations == nil || !s.operations.HasSynced() {
+		return true
+	}
+	key := s.namespace + "/credential-" + id
+	ctx, cancel := context.WithTimeout(ctx, watchLag)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, exists, err := s.operations.GetStore().GetByKey(key); err != nil || exists {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s *Store) read(ctx context.Context, id string) (*Operation, error) {

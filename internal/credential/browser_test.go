@@ -180,7 +180,7 @@ func TestValkeyPasswordRotationNeedsNoRestart(t *testing.T) {
 }
 
 func TestSignInLimitAsksToRetry(t *testing.T) {
-	browser := &Browser{signIns: rate.NewLimiter(rate.Limit(1), 1)}
+	browser := &Browser{service: &Service{store: &Store{}}, signIns: rate.NewLimiter(rate.Limit(1), 1)}
 	require.True(t, browser.signIns.Allow())
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?operation="+strings.Repeat("0", 48), nil)

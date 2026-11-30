@@ -277,6 +277,12 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 		respondError(writer, errInvalid)
 		return
 	}
+	// The shared bucket guards the API server, so an operation the watch does not know never
+	// spends it: random identifiers cannot lock people out.
+	if !b.service.store.known(request.Context(), operation) {
+		respondError(writer, errNotFound)
+		return
+	}
 	if !b.signIns.Allow() {
 		// The bucket refills at signIn.rate per second (RFC 6585, RFC 9110 section 10.2.3).
 		writer.Header().Set("Retry-After", "1")

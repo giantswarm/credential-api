@@ -2,6 +2,7 @@ package credential
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -30,6 +31,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	josejwt "github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -187,6 +189,10 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	f.browser, err = NewBrowser(f.service, BrowserConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", KubernetesAudience: "kubernetes", ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs, SignInRate: 1000, SignInBurst: 1000})
 	require.NoError(t, err)
 	t.Cleanup(f.browser.Close)
+	watching, stopWatching := context.WithCancel(context.Background())
+	t.Cleanup(stopWatching)
+	go f.service.Watch(watching)
+	require.Eventually(t, f.service.store.operations.HasSynced, 10*time.Second, 50*time.Millisecond)
 	require.Eventually(t, func() bool { _, err := f.service.AuthenticateManager(t.Context(), f.managerToken); return err == nil }, 10*time.Second, 50*time.Millisecond)
 	f.installAdmission(t)
 	return f
@@ -716,6 +722,26 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		_ = response.Body.Close()
 		require.Equal(t, http.StatusOK, response.StatusCode, "managers reach the API through the in-cluster Service")
+	})
+	t.Run("unknown operations never spend the shared sign-in bucket", func(t *testing.T) {
+		signIns := f.browser.signIns
+		t.Cleanup(func() { f.browser.signIns = signIns })
+		f.browser.signIns = rate.NewLimiter(rate.Limit(0), 1)
+		known := f.open(t, f.request("bucket", "alice"))
+		unknown := strings.Repeat("ab", 24)
+		f.requestsMu.Lock()
+		f.requests = nil
+		f.requestsMu.Unlock()
+		for range 3 {
+			status, _, _ := protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+unknown, nil, nil)
+			require.Equal(t, http.StatusNotFound, status)
+		}
+		f.requestsMu.Lock()
+		require.NotContains(t, f.requests, "GET /api/v1/namespaces/agent-platform-credential-api/configmaps/credential-"+unknown, "the watch answers for unknown operations")
+		f.requestsMu.Unlock()
+		require.True(t, f.browser.signIns.Allow(), "the bucket is untouched")
+		status, _, _ := protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+known.ID, nil, nil)
+		require.Equal(t, http.StatusTooManyRequests, status, "a known operation still spends the bucket")
 	})
 	t.Run("chart routes drop the origin port", func(t *testing.T) {
 		// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
