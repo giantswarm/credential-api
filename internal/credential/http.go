@@ -220,7 +220,6 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Summary: "Start sign-in for an operation (authorization code with S256 PKCE).",
 		Parameters: []*huma.Param{
 			{Name: "operation", In: "query", Required: true, Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[0-9a-f]{48}$"}},
-			{Name: "return", In: "query", Description: "Portal host only. A path on the portal to resume after sign-in.", Schema: &huma.Schema{Type: huma.TypeString}},
 		},
 		Responses: map[string]*huma.Response{"302": redirect("Redirect to the identity provider."), "400": {Description: "Invalid operation or return path."}, "404": {Description: "Unknown operation."}, "429": {Description: "Too many sign-ins."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
@@ -232,7 +231,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	huma.Register(api, huma.Operation{
 		OperationID: "signInCallback", Method: http.MethodGet, Path: browserPrefix + "/callback", Tags: browserTags,
 		Summary:   "OAuth redirect URI. Creates the session for the operation's own person.",
-		Responses: map[string]*huma.Response{"303": redirect("Redirect to the page, or to the portal's return path."), "403": {Description: "Sign-in refused."}, "404": {Description: "Unknown operation."}},
+		Responses: map[string]*huma.Response{"303": redirect("Redirect to the page."), "403": {Description: "Sign-in refused."}, "404": {Description: "Unknown operation."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
 			origin, _ := b.origin(request)
@@ -321,6 +320,7 @@ func (b *Browser) Handler() http.Handler {
 		writer.Header().Set("X-Frame-Options", "DENY")
 		writer.Header().Set("Referrer-Policy", "no-referrer")
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
+		writer.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		if !internalPath(request.URL.Path) {
 			if _, ok := b.origin(request); !ok {
@@ -342,6 +342,6 @@ const description = `Write-only credential entry for the Giant Swarm Agent Platf
 
 A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values, which credential-api writes to a Kubernetes Secret as that person. Managers, MCP clients and the portal backend only ever see the operation's status. No endpoint returns a credential value.
 
-Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. Browsers use /credentials on the standalone host and on the portal host, with the service's own sign-in session; a portal login or bearer token is not accepted.
+Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. People use /credentials on credential-api's own host, with the service's own sign-in session: the portal opens the page in a popup, MCP clients through URL elicitation, and the CLI in the browser. A portal login or bearer token is not accepted.
 
 Errors are RFC 9457 problem details.`

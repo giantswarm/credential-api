@@ -5,7 +5,6 @@ image:
 replicas: 2
 installation: ""
 credentialOrigin: ""
-portalOrigin: ""
 audience: credential-api
 tenancy: true
 platformNamespace: kagent
@@ -43,7 +42,6 @@ ingress:
   enabled: false
   className: nginx
   tlsSecretName: ""
-  portalTlsSecretName: ""
 gatewayAPI:
   enabled: false
   parentRefs: []

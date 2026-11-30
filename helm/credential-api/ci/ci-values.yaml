@@ -1,6 +1,5 @@
 installation: ci
 credentialOrigin: https://credentials.ci.example.test
-portalOrigin: https://portal.ci.example.test
 oauth:
   issuer: https://dex.ci.example.test
 managers:

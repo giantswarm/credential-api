@@ -24,7 +24,6 @@ import (
 type Config struct {
 	Installation      string              `json:"installation"`
 	Origin            string              `json:"origin"`
-	PortalOrigin      string              `json:"portalOrigin"`
 	Namespace         string              `json:"namespace"`
 	Audience          string              `json:"audience"`
 	Managers          map[string][]string `json:"managers"`
@@ -67,7 +66,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if base == nil || base.Host == "" {
 		return nil, errInvalid
 	}
-	if !validOrigin(configuration.Origin) || (configuration.PortalOrigin != "" && !validOrigin(configuration.PortalOrigin)) || configuration.Origin == configuration.PortalOrigin || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
+	if !validOrigin(configuration.Origin) || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
 		return nil, errInvalid
 	}
 	owners := map[string]string{}

@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,7 +125,6 @@ type protocolFixture struct {
 	base         *rest.Config
 	idp          *identityProvider
 	standalone   *httptest.Server
-	portal       *httptest.Server
 	managerToken string
 	otherToken   string
 	redis        *miniredis.Miniredis
@@ -176,12 +174,8 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	f.standalone = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		f.browser.Handler().ServeHTTP(writer, request)
 	}))
-	f.portal = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		f.browser.Handler().ServeHTTP(writer, request)
-	}))
 	t.Cleanup(f.standalone.Close)
-	t.Cleanup(f.portal.Close)
-	f.service, err = New(Config{Installation: "protocol-test", Origin: f.standalone.URL, PortalOrigin: f.portal.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
+	f.service, err = New(Config{Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
 	require.NoError(t, err)
 	f.service.users, err = sharedk8s.NewUserClients(f.base, f.base.WrapTransport)
 	require.NoError(t, err)
@@ -322,51 +316,46 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = revoked.Confirm(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID)
 		require.ErrorIs(t, err, errNotFound)
 	})
-	for _, portal := range []bool{false, true} {
-		t.Run(fmt.Sprintf("browser apply portal=%t", portal), func(t *testing.T) {
-			origin := f.standalone.URL
-			name := "standalone"
-			if portal {
-				origin = f.portal.URL
-				name = "portal"
-			}
-			creation := f.request(name, "alice")
-			creation.Actor = &Actor{Issuer: f.idp.server.URL, Subject: "agent-builder"}
-			creation.Description = "<script>alert('manager')</script>"
-			operation := f.open(t, creation)
-			require.True(t, strings.HasPrefix(operation.URL, f.standalone.URL+browserPrefix+"/"))
-			client := f.client(t)
-			f.login(t, client, origin, operation.ID, "alice")
-			confirmation, csrf := f.confirmation(t, client, origin, operation.ID)
-			require.Equal(t, "agent-builder", confirmation.Actor.Subject)
-			input := Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-client"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file-contents"`)}}
-			for _, headers := range []map[string]string{{"Origin": origin}, {"Origin": "https://evil.example.test", "X-CSRF-Token": csrf}} {
-				status, body, _ := protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, headers)
-				require.Equal(t, http.StatusForbidden, status)
-				require.NotContains(t, string(body), sentinel)
-			}
-			status, body, headers := protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
-			require.Equal(t, http.StatusOK, status, string(body))
-			require.Contains(t, string(body), `"state":"complete"`)
+	t.Run("browser apply", func(t *testing.T) {
+		origin := f.standalone.URL
+		name := "standalone"
+		creation := f.request(name, "alice")
+		creation.Actor = &Actor{Issuer: f.idp.server.URL, Subject: "agent-builder"}
+		creation.Description = "<script>alert('manager')</script>"
+		operation := f.open(t, creation)
+		require.True(t, strings.HasPrefix(operation.URL, f.standalone.URL+browserPrefix+"/"))
+		client := f.client(t)
+		f.login(t, client, origin, operation.ID, "alice")
+		confirmation, csrf := f.confirmation(t, client, origin, operation.ID)
+		require.Equal(t, "agent-builder", confirmation.Actor.Subject)
+		input := Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-client"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file-contents"`)}}
+		for _, headers := range []map[string]string{{"Origin": origin}, {"Origin": "https://evil.example.test", "X-CSRF-Token": csrf}} {
+			status, body, _ := protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, headers)
+			require.Equal(t, http.StatusForbidden, status)
 			require.NotContains(t, string(body), sentinel)
-			require.Contains(t, headers.Get("Cache-Control"), "no-store")
-			require.Equal(t, "DENY", headers.Get("X-Frame-Options"))
-			status, body, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
-			require.Equal(t, http.StatusOK, status)
-			require.NotContains(t, string(body), sentinel)
-			status, _, _ = protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
-			require.Equal(t, http.StatusForbidden, status, "the session ends with the saved operation")
-			again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID, input)
-			require.NoError(t, err)
-			require.Equal(t, complete, again.State)
-		})
-	}
+		}
+		status, body, headers := protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Contains(t, string(body), `"state":"complete"`)
+		require.NotContains(t, string(body), sentinel)
+		require.Contains(t, headers.Get("Cache-Control"), "no-store")
+		require.Equal(t, "DENY", headers.Get("X-Frame-Options"))
+		require.Equal(t, "same-origin", headers.Get("Cross-Origin-Opener-Policy"), "the window that opened the popup has no handle on it")
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusOK, status)
+		require.NotContains(t, string(body), sentinel)
+		status, _, _ = protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
+		require.Equal(t, http.StatusForbidden, status, "the session ends with the saved operation")
+		again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID, input)
+		require.NoError(t, err)
+		require.Equal(t, complete, again.State)
+	})
 	t.Run("browser DOM submissions", func(t *testing.T) {
 		module := os.Getenv("CREDENTIAL_API_PLAYWRIGHT")
 		if module == "" {
 			t.Skip("set CREDENTIAL_API_PLAYWRIGHT to playwright-core/index.mjs")
 		}
-		for index, origin := range []string{f.standalone.URL, f.portal.URL} {
+		for index, origin := range []string{f.standalone.URL, f.standalone.URL} {
 			creation := f.request(fmt.Sprintf("dom-%d", index), "alice")
 			if index == 1 {
 				creation.Fields.Required = nil
@@ -377,7 +366,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			f.idp.subject = "alice"
 			f.idp.mu.Unlock()
 			// #nosec G204 G702 -- The fixed executable receives test fixture addresses as separate arguments.
-			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, origin, operation.ID, strconv.FormatBool(index == 1))
+			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, origin, operation.ID, []string{"page", "popup"}[index])
 			output, err := command.CombinedOutput()
 			require.NoError(t, err, string(output))
 			require.Contains(t, string(output), "isolation passed")
@@ -705,39 +694,6 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, 1, succeeded)
 		require.ElementsMatch(t, []string{"attempt", complete}, records(), "concurrent saves leave one attempt and one outcome")
 	})
-	t.Run("portal cookies stay under the credentials path", func(t *testing.T) {
-		operation := f.open(t, f.request("portal-cookie", "alice"))
-		client := f.client(t)
-		f.login(t, client, f.portal.URL, operation.ID, "alice")
-		outside, err := url.Parse(f.portal.URL + "/catalog")
-		require.NoError(t, err)
-		require.Empty(t, client.Jar.Cookies(outside), "portal paths outside /credentials never see the session")
-		inside, err := url.Parse(f.portal.URL + browserAPI)
-		require.NoError(t, err)
-		var names []string
-		for _, cookie := range client.Jar.Cookies(inside) {
-			names = append(names, cookie.Name)
-		}
-		require.Equal(t, []string{"__Secure-" + sessionCookie}, names)
-		f.confirmation(t, client, f.portal.URL, operation.ID)
-	})
-	t.Run("portal sign-in returns to the portal form", func(t *testing.T) {
-		operation := f.open(t, f.request("portal-return", "alice"))
-		client := f.client(t)
-		for _, target := range []string{"//evil.example.test/x", "https://evil.example.test/", "/\\evil.example.test"} {
-			status, _, _ := protocolRequest(t, client, http.MethodGet, f.portal.URL+browserPrefix+"/signin?"+url.Values{"operation": {operation.ID}, "return": {target}}.Encode(), nil, nil)
-			require.Equal(t, http.StatusBadRequest, status, target)
-		}
-		status, _, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?"+url.Values{"operation": {operation.ID}, "return": {"/agents/new"}}.Encode(), nil, nil)
-		require.Equal(t, http.StatusBadRequest, status, "only the portal origin resumes a form")
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.portal.URL+browserPrefix+"/signin?"+url.Values{"operation": {operation.ID}, "return": {"/agents/new?step=2"}}.Encode(), nil)
-		require.NoError(t, err)
-		response, err := client.Do(request)
-		require.NoError(t, err)
-		_ = response.Body.Close()
-		require.Equal(t, f.portal.URL+"/agents/new?step=2", response.Request.URL.String())
-		f.confirmation(t, client, f.portal.URL, operation.ID)
-	})
 	t.Run("browser reads and sign-ins refuse what the page would not send", func(t *testing.T) {
 		operation := f.open(t, f.request("read-header", "alice"))
 		client := f.client(t)
@@ -763,7 +719,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 	})
 	t.Run("chart routes drop the origin port", func(t *testing.T) {
 		// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
-		command := exec.CommandContext(t.Context(), "helm", "template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--set", "credentialOrigin=https://credentials.example.test:8443", "--set", "portalOrigin=https://portal.example.test:8443", "--set", "gatewayAPI.enabled=true", "--set", "gatewayAPI.parentRefs[0].name=gateway", "--set", "ingress.enabled=true", "--set", "ingress.tlsSecretName=credential-tls", "--set", "ingress.portalTlsSecretName=portal-tls")
+		command := exec.CommandContext(t.Context(), "helm", "template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--set", "credentialOrigin=https://credentials.example.test:8443", "--set", "gatewayAPI.enabled=true", "--set", "gatewayAPI.parentRefs[0].name=gateway", "--set", "ingress.enabled=true", "--set", "ingress.tlsSecretName=credential-tls")
 		rendered, err := command.CombinedOutput()
 		require.NoError(t, err, string(rendered))
 		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
@@ -792,7 +748,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 				routes++
 			}
 		}
-		require.Equal(t, 4, routes)
+		require.Equal(t, 2, routes)
 	})
 	t.Run("admission refuses a write to a recreated namespace", func(t *testing.T) {
 		// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
@@ -887,7 +843,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 	})
 	t.Run("rendered chart server dry run", func(t *testing.T) {
 		// #nosec G204 -- The fixed executable receives loopback fixture addresses as separate arguments.
-		command := exec.CommandContext(t.Context(), "helm", "--kube-context", "credential-api-envtest", "template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--set", "installation=protocol", "--set", "credentialOrigin=https://credentials.example.test", "--set", "portalOrigin=https://portal.example.test", "--set", "ingress.enabled=true", "--set", "ingress.tlsSecretName=credential-tls", "--set", "ingress.portalTlsSecretName=portal-tls", "--set", "oauth.issuer="+f.idp.server.URL)
+		command := exec.CommandContext(t.Context(), "helm", "--kube-context", "credential-api-envtest", "template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--set", "installation=protocol", "--set", "credentialOrigin=https://credentials.example.test", "--set", "ingress.enabled=true", "--set", "ingress.tlsSecretName=credential-tls", "--set", "oauth.issuer="+f.idp.server.URL)
 		rendered, err := command.CombinedOutput()
 		require.NoError(t, err, string(rendered))
 		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)

@@ -394,7 +394,7 @@ info:
 
     A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values, which credential-api writes to a Kubernetes Secret as that person. Managers, MCP clients and the portal backend only ever see the operation's status. No endpoint returns a credential value.
 
-    Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. Browsers use /credentials on the standalone host and on the portal host, with the service's own sign-in session; a portal login or bearer token is not accepted.
+    Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. People use /credentials on credential-api's own host, with the service's own sign-in session: the portal opens the page in a popup, MCP clients through URL elicitation, and the CLI in the browser. A portal login or bearer token is not accepted.
 
     Errors are RFC 9457 problem details.
   title: credential-api
@@ -662,7 +662,7 @@ paths:
         "200":
           description: OK
         "303":
-          description: Redirect to the page, or to the portal's return path.
+          description: Redirect to the page.
           headers:
             Location:
               schema:
@@ -683,11 +683,6 @@ paths:
           required: true
           schema:
             pattern: ^[0-9a-f]{48}$
-            type: string
-        - description: Portal host only. A path on the portal to resume after sign-in.
-          in: query
-          name: return
-          schema:
             type: string
       responses:
         "200":

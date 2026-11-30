@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/providers"
@@ -61,7 +60,6 @@ type browserFlow struct {
 	Verifier  string    `json:"verifier"`
 	Nonce     string    `json:"nonce"`
 	Operation string    `json:"operation"`
-	Return    string    `json:"return,omitempty"`
 	Expires   time.Time `json:"expires"`
 }
 
@@ -105,10 +103,7 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 		return nil, fmt.Errorf("initialize browser session cache: %w", err)
 	}
 	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
-	for _, origin := range []string{service.configuration.Origin, service.configuration.PortalOrigin} {
-		if origin == "" {
-			continue
-		}
+	for _, origin := range []string{service.configuration.Origin} {
 		provider, err := dex.NewProvider(&dex.Config{IssuerURL: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: configuration.ClientSecret, RedirectURL: origin + browserPrefix + "/callback", Scopes: []string{"openid", "profile", "email", "groups", "audience:server:client_id:" + configuration.KubernetesAudience}, RootCAs: configuration.RootCAs})
 		if err != nil {
 			cache.Close()
@@ -128,13 +123,9 @@ func randomToken() string {
 	return base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
-// cookieScope keeps credential-api's cookies to its own paths. The standalone host belongs to
-// credential-api alone, so its cookies are host-wide (__Host-). The portal host is shared with the
-// portal, so there they are limited to the /credentials prefix and never reach the portal.
-func (b *Browser) cookieScope(origin, name string) (string, string) {
-	if origin == b.service.configuration.PortalOrigin {
-		return "__Secure-" + name, browserPrefix
-	}
+// cookieScope names credential-api's cookies. Its host serves nothing else, so they are
+// host-only (__Host-) for the whole host.
+func (b *Browser) cookieScope(_ string, name string) (string, string) {
 	return "__Host-" + name, "/"
 }
 
@@ -154,15 +145,6 @@ func (b *Browser) readCookie(request *http.Request, origin, name string) (string
 		return "", false
 	}
 	return value.Value, true
-}
-
-// validReturn accepts a path on the portal origin to resume the portal's form after sign-in.
-func validReturn(raw string) bool {
-	if len(raw) > 2048 || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\x00\r\n\t") {
-		return false
-	}
-	parsed, err := url.Parse(raw)
-	return err == nil && parsed.Scheme == "" && parsed.Host == "" && parsed.User == nil && parsed.Opaque == "" && parsed.Fragment == ""
 }
 
 // validIDTokenClaims applies OIDC Core 3.1.3.7 steps 3 to 5 and 11 on a token whose signature,
@@ -263,11 +245,6 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 		respondError(writer, errInvalid)
 		return
 	}
-	target := request.URL.Query().Get("return")
-	if request.URL.Query().Has("return") && (origin != b.service.configuration.PortalOrigin || !validReturn(target)) {
-		respondError(writer, errInvalid)
-		return
-	}
 	if !b.signIns.Allow() {
 		respondError(writer, errLimited)
 		return
@@ -276,7 +253,7 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 		respondError(writer, err)
 		return
 	}
-	flow := browserFlow{Origin: origin, State: randomToken(), Verifier: oauth2.GenerateVerifier(), Nonce: randomToken(), Operation: operation, Return: target, Expires: time.Now().Add(5 * time.Minute)}
+	flow := browserFlow{Origin: origin, State: randomToken(), Verifier: oauth2.GenerateVerifier(), Nonce: randomToken(), Operation: operation, Expires: time.Now().Add(5 * time.Minute)}
 	key := randomToken()
 	if b.keep(request.Context(), cacheKey("flow", origin, key), flow, 5*time.Minute) != nil {
 		respondError(writer, errUnavailable)
@@ -344,11 +321,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	b.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))
 	signIns.WithLabelValues("accepted").Inc()
-	location := origin + browserPrefix + "/" + flow.Operation
-	if flow.Return != "" {
-		location = origin + flow.Return
-	}
-	http.Redirect(writer, request, location, http.StatusSeeOther)
+	http.Redirect(writer, request, origin+browserPrefix+"/"+flow.Operation, http.StatusSeeOther)
 }
 
 func (b *Browser) origin(request *http.Request) (string, bool) {

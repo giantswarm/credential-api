@@ -21,28 +21,4 @@ spec:
             name: credential-api
             port:
               name: http
-{{- if .Values.portalOrigin }}
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: credential-api-portal
-  namespace: {{ .Release.Namespace }}
-spec:
-  ingressClassName: {{ .Values.ingress.className }}
-  tls:
-  - hosts: [{{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.portalOrigin).host "") | quote }}]
-    secretName: {{ .Values.ingress.portalTlsSecretName }}
-  rules:
-  - host: {{ (regexReplaceAll ":[0-9]+$" (urlParse .Values.portalOrigin).host "") | quote }}
-    http:
-      paths:
-      - path: /credentials
-        pathType: Prefix
-        backend:
-          service:
-            name: credential-api
-            port:
-              name: http
-{{- end }}
 {{- end }}

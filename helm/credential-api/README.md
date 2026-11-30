@@ -24,7 +24,6 @@ Person-bound credential submission and write-only Secret provisioning
 | replicas | int | `2` |  |
 | installation | string | `""` |  |
 | credentialOrigin | string | `""` |  |
-| portalOrigin | string | `""` |  |
 | audience | string | `"credential-api"` |  |
 | tenancy | bool | `true` |  |
 | platformNamespace | string | `"kagent"` |  |
@@ -50,7 +49,6 @@ Person-bound credential submission and write-only Secret provisioning
 | ingress.enabled | bool | `false` |  |
 | ingress.className | string | `"nginx"` |  |
 | ingress.tlsSecretName | string | `""` |  |
-| ingress.portalTlsSecretName | string | `""` |  |
 | gatewayAPI.enabled | bool | `false` |  |
 | gatewayAPI.parentRefs | list | `[]` |  |
 | networkPolicy.enabled | bool | `true` |  |

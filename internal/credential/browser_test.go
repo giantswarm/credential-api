@@ -43,25 +43,6 @@ func TestIDTokenClaimsFollowOIDCCore(t *testing.T) {
 	require.False(t, validIDTokenClaims(nil, "credential-api", "kubernetes", "nonce"))
 }
 
-func TestPortalReturnStaysOnTheOrigin(t *testing.T) {
-	for _, target := range []string{"/agents/new", "/agents/new?step=2", "/"} {
-		require.True(t, validReturn(target), target)
-	}
-	for _, target := range []string{"", "agents", "//evil.example.test", "/\\evil.example.test", "https://evil.example.test/", "/agents\r\nLocation: x", "/agents#fragment", "/" + strings.Repeat("a", 2048)} {
-		require.False(t, validReturn(target), target)
-	}
-}
-
-func TestCookiesOnThePortalStayUnderThePrefix(t *testing.T) {
-	browser := &Browser{service: &Service{configuration: Config{Origin: "https://credentials.example.test", PortalOrigin: "https://portal.example.test"}}}
-	name, path := browser.cookieScope("https://portal.example.test", sessionCookie)
-	require.Equal(t, "__Secure-credential-session", name)
-	require.Equal(t, browserPrefix, path)
-	name, path = browser.cookieScope("https://credentials.example.test", sessionCookie)
-	require.Equal(t, "__Host-credential-session", name)
-	require.Equal(t, "/", path)
-}
-
 func TestOutcomesStayVisibleForRetention(t *testing.T) {
 	now := time.Now()
 	expired := now.Add(-time.Minute)

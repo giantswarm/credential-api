@@ -113,9 +113,6 @@
                 "enabled": {
                     "type": "boolean"
                 },
-                "portalTlsSecretName": {
-                    "type": "string"
-                },
                 "tlsSecretName": {
                     "type": "string"
                 }
@@ -181,9 +178,6 @@
                     "type": "integer"
                 }
             }
-        },
-        "portalOrigin": {
-            "type": "string"
         },
         "provider": {
             "type": "string"

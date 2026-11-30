@@ -13,6 +13,7 @@ const id = location.pathname.split('/').pop();
 const endpoint = '/credentials/api/v1/operations/' + encodeURIComponent(id);
 let operation, csrf;
 function line(text) { const p = document.createElement('p'); p.textContent = text; confirmation.append(p); }
+function finish() { setTimeout(() => { window.close(); message.textContent += '. You can close this window.'; }, 1500); }
 function clear() { form.reset(); for (const input of fields.querySelectorAll('input,select')) input.value = ''; }
 async function call(action, body) {
   const response = await fetch(endpoint + '/' + action, {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify(body)});
@@ -65,12 +66,12 @@ form.addEventListener('submit', async event => {
     }
     fields.disabled = true;
     const result = await call('save', {version:operation.version, confirmation:operation.confirmation, values});
-    message.textContent = 'Operation: ' + result.state; form.hidden = true;
+    message.textContent = 'Operation: ' + result.state; form.hidden = true; if (result.state === 'complete') finish();
   } catch (error) { message.textContent = error.message; }
   finally { clear(); fields.disabled = false; for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
-  clear(); try { await call('cancel', {version:operation.version}); message.textContent = 'Cancelled'; form.hidden = true; } catch (error) { message.textContent = error.message; }
+  clear(); try { await call('cancel', {version:operation.version}); message.textContent = 'Cancelled'; form.hidden = true; finish(); } catch (error) { message.textContent = error.message; }
 });
 window.addEventListener('pagehide',clear);
 start().catch(error => { message.textContent = error.message; clear(); });
