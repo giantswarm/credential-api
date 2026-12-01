@@ -36,7 +36,7 @@ func (f *protocolFixture) commitAdmission(t *testing.T) {
 			creation.Fields.Required = []string{"client_id"}
 			operation := f.open(t, creation)
 			person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
-			confirmation, err := f.service.Confirm(t.Context(), person, token, operation.ID)
+			confirmation, err := f.service.Confirmation(t.Context(), person, token, operation.ID)
 			require.NoError(t, err)
 			submitted := values
 			if !valid {

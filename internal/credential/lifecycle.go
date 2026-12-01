@@ -60,7 +60,9 @@ func (o *Operation) visible(now time.Time) bool {
 
 // removable reports whether the stored operation may be deleted. A record whose file may still
 // exist stays, so the expiry loop can find the file by name.
-func (o *Operation) removable(now time.Time) bool { return !o.visible(now) && o.File != fileWaiting }
+func (o *Operation) removable(now time.Time) bool {
+	return !o.visible(now) && o.FileState != fileWaiting
+}
 
 // guarded reports whether the record must outlive any trimming: a saving or uncertain record is
 // what stops its link from writing a second time.
@@ -68,7 +70,7 @@ func (o *Operation) guarded() bool { return o.State == saving || o.State == unce
 
 // recoverable reports whether a claimed write recorded its receipt, so completing it needs no
 // second write.
-func (o *Operation) recoverable() bool { return o.guarded() && o.AppliedVersion != "" }
+func (o *Operation) recoverable() bool { return o.guarded() && o.WriteResourceVersion != "" }
 
 // attempt names the current claim; a commit file carries it, so a file left by an earlier claim
 // is told apart from this one's.
@@ -79,15 +81,27 @@ func (o *Operation) fileExpiresAt() time.Time { return o.ExpiresAt.Add(fileGrace
 
 // fileDue reports whether the operation's file may exist and must now be deleted.
 func (o *Operation) fileDue(now time.Time) bool {
-	return o.File == fileWaiting && !now.Before(o.fileExpiresAt())
+	return o.FileState == fileWaiting && !now.Before(o.fileExpiresAt())
 }
 
-// claim starts a write. A commit claim marks the file as waiting before it can exist, so every
+// fileAt is the state of a complete commit operation's file its manager sees; empty for any other
+// operation.
+func (o *Operation) fileAt(now time.Time) string {
+	if o.Mode != modeCommit || o.State != complete {
+		return ""
+	}
+	if o.FileState == fileWaiting && !now.Before(o.fileExpiresAt()) {
+		return fileExpired
+	}
+	return o.FileState
+}
+
+// startSave starts a write. A commit claim marks the file as waiting before it can exist, so every
 // file has a record that deletes it.
-func (o *Operation) claim(now time.Time) {
+func (o *Operation) startSave(now time.Time) {
 	o.State, o.SavingSince = saving, now
 	if o.Mode == modeCommit {
-		o.File = fileWaiting
+		o.FileState = fileWaiting
 	}
 }
 
@@ -95,7 +109,7 @@ func (o *Operation) release() { o.State, o.SavingSince = pending, time.Time{} }
 
 func (o *Operation) markUncertain() { o.State = uncertain }
 
-func (o *Operation) receipt(version string) { o.AppliedVersion = version }
+func (o *Operation) receipt(version string) { o.WriteResourceVersion = version }
 
 func (o *Operation) complete() { o.State = complete }
 

@@ -115,6 +115,11 @@ type cancelOutput struct {
 	}
 }
 
+type fileOutput struct {
+	ContentType string `header:"Content-Type"`
+	Body        []byte
+}
+
 type scriptOutput struct {
 	ContentType string `header:"Content-Type"`
 	Body        []byte
@@ -228,6 +233,34 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		}
 		return &statusOutput{Body: status}, nil
 	})
+	huma.Register(api, huma.Operation{
+		OperationID: "fetchFile", Method: http.MethodGet, Path: managerAPI + "/{id}/file", Tags: managerTags,
+		Summary:     "A complete commit operation's encrypted file, for the manager that opened it.",
+		Description: "The SOPS-encrypted v1 Secret, data encrypted for the operation's recipients, ready to commit at the Secret's path. The manager may fetch it again until it acknowledges receipt or it expires, five minutes after the operation's expiresAt. Another manager's operation, an acknowledged or expired file, an operation that is not complete and an apply operation all get the same 404.",
+		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "The encrypted file.", Content: map[string]*huma.MediaType{"application/yaml": {}}},
+		},
+		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *operationPath) (*fileOutput, error) {
+		file, err := b.service.FetchFile(ctx, ctx.Value(managerKey).(string), input.ID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		return &fileOutput{ContentType: "application/yaml", Body: file}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "acknowledgeFile", Method: http.MethodDelete, Path: managerAPI + "/{id}/file", Tags: managerTags,
+		Summary:     "Acknowledge receipt of the encrypted file once the pull request carrying it is open; the file is deleted.",
+		Description: "Acknowledging an acknowledged file again answers 204. Every case the fetch answers with 404 is a 404 here too.",
+		Security:    managerSecurity, Middlewares: huma.Middlewares{manager}, DefaultStatus: http.StatusNoContent,
+		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *operationPath) (*struct{}, error) {
+		if err := b.service.AcknowledgeFile(ctx, ctx.Value(managerKey).(string), input.ID); err != nil {
+			return nil, apiError(err)
+		}
+		return nil, nil
+	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "signIn", Method: http.MethodGet, Path: browserPrefix + "/signin", Tags: browserTags,
@@ -323,13 +356,13 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		}), nil
 	})
 	huma.Register(api, huma.Operation{
-		OperationID: "confirmOperation", Method: http.MethodGet, Path: browserAPI + "/{id}", Tags: browserTags,
+		OperationID: "getConfirmation", Method: http.MethodGet, Path: browserAPI + "/{id}", Tags: browserTags,
 		Summary:  "The confirmation the person reads before entering values.",
 		Security: browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
 		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*confirmationOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		confirmation, err := b.service.Confirm(ctx, call.session.Person, call.session.Token, input.ID)
+		confirmation, err := b.service.Confirmation(ctx, call.session.Person, call.session.Token, input.ID)
 		if err != nil {
 			return nil, b.browserError(call, err)
 		}
@@ -339,7 +372,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "saveOperation", Method: http.MethodPost, Path: browserAPI + "/{id}/save", Tags: browserTags,
-		Summary:  "Write the values to the Secret as the person. Ends the session on success.",
+		Summary:  "Save the values in apply or commit mode as the person. Ends the session on success.",
 		Security: browserSecurity, Parameters: csrfParameters, Middlewares: huma.Middlewares{browser(true)}, MaxBodyBytes: 2 << 20,
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *saveInput) (*statusOutput, error) {
@@ -401,7 +434,7 @@ func internalPath(path string) bool {
 
 const description = `Write-only credential entry for the Giant Swarm Agent Platform.
 
-A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values, which credential-api writes to a Kubernetes Secret as that person. Managers, MCP clients and the portal backend only ever see the operation's status. No endpoint returns a credential value.
+A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts them for the installation's SOPS key and hands the encrypted file to the manager for a pull request. Managers, MCP clients and the portal backend only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
 Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. People use /credentials on credential-api's own host, with the service's own sign-in session: the portal opens the page in a popup, MCP clients through URL elicitation, and the CLI in the browser. A portal login or bearer token is not accepted.
 

@@ -351,7 +351,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		revokedConfiguration.Managers = map[string][]string{otherManagerIdentity: {"tenant-credential-connector-"}}
 		revoked, err := New(revokedConfiguration, f.base)
 		require.NoError(t, err)
-		_, err = revoked.Confirm(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID)
+		_, err = revoked.Confirmation(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID)
 		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("browser apply", func(t *testing.T) {
@@ -437,11 +437,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.ErrorIs(t, err, errSecretWriteDenied)
 		require.Equal(t, "Secret write: Forbidden (403)", logged(operation.ID, "refused")[1]["reason"])
 		for _, person := range []Person{{Issuer: f.idp.server.URL, Subject: "admin"}, {Issuer: f.idp.server.URL + "/other", Subject: "editor"}} {
-			_, err := f.service.Confirm(t.Context(), person, "", operation.ID)
+			_, err := f.service.Confirmation(t.Context(), person, "", operation.ID)
 			require.ErrorIs(t, err, errSignInMismatch)
 		}
 		require.Len(t, logged(operation.ID, "refused-owner"), 2)
-		_, err = f.service.Confirm(t.Context(), stored.Person, "not-a-token", operation.ID)
+		_, err = f.service.Confirmation(t.Context(), stored.Person, "not-a-token", operation.ID)
 		require.ErrorIs(t, err, errTokenRejected, "a token the API server rejects asks for a new sign-in, not an admin")
 		require.Equal(t, "access review: Unauthorized (401)", logged(operation.ID, "refused")[2]["reason"])
 
@@ -522,7 +522,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		stored.ExpiresAt = time.Now().Add(-time.Second)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		_, err = f.service.Confirm(t.Context(), stored.Person, "", stored.ID)
+		_, err = f.service.Confirmation(t.Context(), stored.Person, "", stored.ID)
 		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("concurrent saves and interrupted receipt", func(t *testing.T) {
@@ -594,9 +594,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		first := f.open(t, creation)
 		creation.RequestID = "replace-second"
 		second := f.open(t, creation)
-		firstConfirmation, err := f.service.Confirm(t.Context(), stored.Person, token, first.ID)
+		firstConfirmation, err := f.service.Confirmation(t.Context(), stored.Person, token, first.ID)
 		require.NoError(t, err)
-		secondConfirmation, err := f.service.Confirm(t.Context(), stored.Person, token, second.ID)
+		secondConfirmation, err := f.service.Confirmation(t.Context(), stored.Person, token, second.ID)
 		require.NoError(t, err)
 		_, err = f.service.Save(t.Context(), stored.Person, token, first.ID, Save{Version: firstConfirmation.Version, Confirmation: firstConfirmation.Confirmation, Values: values})
 		require.NoError(t, err)
@@ -634,7 +634,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.ErrorIs(t, err, errOutcomeUncertain)
 		stored, err = f.service.store.read(t.Context(), stored.ID)
 		require.NoError(t, err)
-		require.NotEmpty(t, stored.AppliedVersion)
+		require.NotEmpty(t, stored.WriteResourceVersion)
 		status, err := f.service.Save(t.Context(), stored.Person, token, stored.ID, input)
 		require.NoError(t, err)
 		require.Equal(t, complete, status.State)

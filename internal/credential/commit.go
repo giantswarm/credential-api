@@ -11,11 +11,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// writer is one operation's save in its mode. confirm checks the person's rights when the
+// writer is one operation's save in its mode. prepareConfirmation checks the person's rights when the
 // confirmation is shown and reports whether it changed the operation; check runs every refusal
 // that needs no claim; write runs once after the claim and returns the receipt.
 type writer interface {
-	confirm(ctx context.Context) (changed bool, err error)
+	prepareConfirmation(ctx context.Context) (changed bool, err error)
 	check(ctx context.Context, data map[string][]byte) error
 	write(ctx context.Context, data map[string][]byte) (string, error)
 }
@@ -38,7 +38,7 @@ type commitWrite struct {
 	file  []byte
 }
 
-func (w *commitWrite) confirm(ctx context.Context) (bool, error) {
+func (w *commitWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	err := w.review(ctx, "create")
 	if err == nil || !w.operation.Replace || !errors.Is(err, errSecretWriteDenied) {
 		return false, err

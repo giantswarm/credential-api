@@ -1,0 +1,160 @@
+// Package client calls credential-api's manager API: open an operation for a person, read its
+// status and, in commit mode, fetch the encrypted file and acknowledge receipt once the pull request that
+// carries it is open. It depends on the standard library only.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// ErrNotFound is the answer for an operation or file the manager cannot have: unknown, another
+// manager's, expired, or a file that is acknowledged or not waiting.
+var ErrNotFound = errors.New("credential-api: not found")
+
+// Error is a refusal, from the API's RFC 9457 problem details.
+type Error struct {
+	Status int
+	Detail string
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("credential-api: %d: %s", e.Status, e.Detail) }
+
+// Is makes a 404 match ErrNotFound.
+func (e *Error) Is(target error) bool {
+	return target == ErrNotFound && e.Status == http.StatusNotFound
+}
+
+// TokenSource returns the manager's ServiceAccount token for credential-api's audience.
+type TokenSource func(ctx context.Context) (string, error)
+
+// TokenFile reads the token from a projected ServiceAccount token file on every call, so a token
+// the kubelet rotated is used.
+func TokenFile(path string) TokenSource {
+	return func(context.Context) (string, error) {
+		token, err := os.ReadFile(path) // #nosec G304 -- The path is the caller's token file.
+		if err != nil {
+			return "", fmt.Errorf("credential-api: read token: %w", err)
+		}
+		return strings.TrimSpace(string(token)), nil
+	}
+}
+
+// maxResponse bounds a response body; an encrypted file is at most 1 MiB.
+const maxResponse = 2 << 20
+
+// Client calls one credential-api, normally its in-cluster Service.
+type Client struct {
+	baseURL     *url.URL
+	tokenSource TokenSource
+	httpClient  *http.Client
+}
+
+// New returns a client for the API at baseURL. Redirects are refused to keep the ServiceAccount
+// token at the configured API. A nil httpClient uses a 30-second timeout.
+func New(baseURL string, tokenSource TokenSource, httpClient *http.Client) (*Client, error) {
+	base, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || tokenSource == nil {
+		return nil, fmt.Errorf("credential-api: invalid base URL or no token source")
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	apiClient := *httpClient
+	apiClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{baseURL: base, tokenSource: tokenSource, httpClient: &apiClient}, nil
+}
+
+// Open opens an operation, or returns the existing one for the same request.
+func (c *Client) Open(ctx context.Context, request Request) (Status, error) {
+	var status Status
+	body, err := json.Marshal(request) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	if err != nil {
+		return status, fmt.Errorf("credential-api: encode request: %w", err)
+	}
+	err = c.do(ctx, http.MethodPost, "/v1/operations", body, http.StatusCreated, &status)
+	return status, err
+}
+
+// Status reads an operation the manager opened.
+func (c *Client) Status(ctx context.Context, id string) (Status, error) {
+	var status Status
+	err := c.do(ctx, http.MethodGet, operationPath(id), nil, http.StatusOK, &status)
+	return status, err
+}
+
+// FetchFile returns a complete commit operation's encrypted file, a SOPS-encrypted v1 Secret ready
+// to commit. It may be fetched again until AcknowledgeFile or expiry.
+func (c *Client) FetchFile(ctx context.Context, id string) ([]byte, error) {
+	var file []byte
+	err := c.do(ctx, http.MethodGet, operationPath(id)+"/file", nil, http.StatusOK, &file)
+	return file, err
+}
+
+// AcknowledgeFile reports that the manager no longer needs the encrypted file because its pull
+// request is open. The file is deleted. Acknowledging it again succeeds.
+func (c *Client) AcknowledgeFile(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, operationPath(id)+"/file", nil, http.StatusNoContent, nil)
+}
+
+func operationPath(id string) string { return "/v1/operations/" + url.PathEscape(id) }
+
+// do sends one request. responseBody is a *[]byte for a raw body, a value to decode JSON into, or nil.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, expectedStatus int, responseBody any) error {
+	token, err := c.tokenSource(ctx)
+	if err != nil {
+		return err
+	}
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.baseURL.JoinPath(path).String(), reader)
+	if err != nil {
+		return fmt.Errorf("credential-api: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return fmt.Errorf("credential-api: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
+	if err != nil {
+		return fmt.Errorf("credential-api: read response: %w", err)
+	}
+	if len(raw) > maxResponse {
+		return fmt.Errorf("credential-api: response above %d bytes", maxResponse)
+	}
+	if response.StatusCode != expectedStatus {
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		_ = json.Unmarshal(raw, &problem)
+		return &Error{Status: response.StatusCode, Detail: problem.Detail}
+	}
+	switch target := responseBody.(type) {
+	case nil:
+		return nil
+	case *[]byte:
+		*target = raw
+		return nil
+	default:
+		if err := json.Unmarshal(raw, target); err != nil {
+			return fmt.Errorf("credential-api: decode response: %w", err)
+		}
+		return nil
+	}
+}

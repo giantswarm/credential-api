@@ -371,11 +371,24 @@ components:
           description: When a pending operation expires.
           format: date-time
           type: string
+        fileState:
+          description: "A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."
+          enum:
+            - waiting
+            - acknowledged
+            - expired
+          type: string
         id:
           description: Operation ID.
           type: string
+        mode:
+          description: The operation's mode.
+          enum:
+            - apply
+            - commit
+          type: string
         state:
-          description: saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally.
+          description: saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain.
           enum:
             - pending
             - saving
@@ -389,6 +402,7 @@ components:
       required:
         - id
         - state
+        - mode
         - expiresAt
         - url
       type: object
@@ -406,7 +420,7 @@ info:
   description: |-
     Write-only credential entry for the Giant Swarm Agent Platform.
 
-    A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values, which credential-api writes to a Kubernetes Secret as that person. Managers, MCP clients and the portal backend only ever see the operation's status. No endpoint returns a credential value.
+    A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts them for the installation's SOPS key and hands the encrypted file to the manager for a pull request. Managers, MCP clients and the portal backend only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
     Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. People use /credentials on credential-api's own host, with the service's own sign-in session: the portal opens the page in a popup, MCP clients through URL elicitation, and the CLI in the browser. A portal login or bearer token is not accepted.
 
@@ -417,7 +431,7 @@ openapi: 3.1.0
 paths:
   /credentials/api/v1/operations/{id}:
     get:
-      operationId: confirmOperation
+      operationId: getConfirmation
       parameters:
         - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
           in: header
@@ -645,7 +659,7 @@ paths:
           description: Service Unavailable
       security:
         - browserSession: []
-      summary: Write the values to the Secret as the person. Ends the session on success.
+      summary: Save the values in apply or commit mode as the person. Ends the session on success.
       tags:
         - browser
   /credentials/app.css:
@@ -976,5 +990,110 @@ paths:
       security:
         - managerToken: []
       summary: End a pending operation, for example after the person declined.
+      tags:
+        - manager
+  /v1/operations/{id}/file:
+    delete:
+      description: Acknowledging an acknowledged file again answers 204. Every case the fetch answers with 404 is a 404 here too.
+      operationId: acknowledgeFile
+      parameters:
+        - description: Operation ID.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Operation ID.
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - managerToken: []
+      summary: Acknowledge receipt of the encrypted file once the pull request carrying it is open; the file is deleted.
+      tags:
+        - manager
+    get:
+      description: The SOPS-encrypted v1 Secret, data encrypted for the operation's recipients, ready to commit at the Secret's path. The manager may fetch it again until it acknowledges receipt or it expires, five minutes after the operation's expiresAt. Another manager's operation, an acknowledged or expired file, an operation that is not complete and an apply operation all get the same 404.
+      operationId: fetchFile
+      parameters:
+        - description: Operation ID.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Operation ID.
+            type: string
+      responses:
+        "200":
+          content:
+            application/yaml: {}
+          description: The encrypted file.
+          headers:
+            Content-Type:
+              schema:
+                type: string
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - managerToken: []
+      summary: A complete commit operation's encrypted file, for the manager that opened it.
       tags:
         - manager

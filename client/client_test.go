@@ -1,0 +1,118 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestClientSendsTheTokenAndReadsProblems(t *testing.T) {
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		seen = append(seen, request.Method+" "+request.URL.Path+" "+request.Header.Get("Authorization"))
+		switch request.Method + " " + request.URL.Path {
+		case "GET /v1/operations/abc":
+			_, _ = writer.Write([]byte(`{"id":"abc","state":"complete","mode":"commit","fileState":"waiting"}`))
+		case "GET /v1/operations/abc/file":
+			_, _ = writer.Write([]byte("apiVersion: v1\n"))
+		case "DELETE /v1/operations/abc/file":
+			writer.WriteHeader(http.StatusNoContent)
+		default:
+			writer.Header().Set("Content-Type", "application/problem+json")
+			writer.WriteHeader(http.StatusNotFound)
+			_, _ = writer.Write([]byte(`{"status":404,"detail":"operation unavailable"}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client, err := New(server.URL+"/", TokenFile(token), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	status, err := client.Status(ctx, "abc")
+	if err != nil || status.State != StateComplete || status.Mode != ModeCommit || status.FileState != FileWaiting {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	file, err := client.FetchFile(ctx, "abc")
+	if err != nil || string(file) != "apiVersion: v1\n" {
+		t.Fatalf("fetch = %q, %v", file, err)
+	}
+	if err := client.AcknowledgeFile(ctx, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.FetchFile(ctx, "other")
+	var problem *Error
+	if !errors.Is(err, ErrNotFound) || !errors.As(err, &problem) || problem.Detail != "operation unavailable" {
+		t.Fatalf("fetch of another operation = %v", err)
+	}
+	for _, request := range seen {
+		if !strings.HasSuffix(request, " Bearer synthetic-token") {
+			t.Fatalf("request without the token: %s", request)
+		}
+	}
+}
+
+func TestNewRefusesAnInvalidBase(t *testing.T) {
+	token := func(context.Context) (string, error) { return "", nil }
+	for _, base := range []string{"", "credential-api:8080", "ftp://credential-api", "https://person@credential-api", "https://credential-api?token=value", "https://credential-api?", "https://credential-api#fragment"} {
+		if _, err := New(base, token, nil); err == nil {
+			t.Fatalf("New(%q) accepted", base)
+		}
+	}
+	if _, err := New("http://credential-api:8080", nil, nil); err == nil {
+		t.Fatal("New without a token source accepted")
+	}
+}
+
+func TestClientRefusesRedirectsWithoutForwardingItsToken(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			redirected := false
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == "/elsewhere" {
+					redirected = true
+					writer.WriteHeader(http.StatusNoContent)
+					return
+				}
+				http.Redirect(writer, request, "/elsewhere", status)
+			}))
+			t.Cleanup(server.Close)
+			transport := server.Client()
+			client, err := New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.AcknowledgeFile(t.Context(), "abc")
+			var problem *Error
+			if !errors.As(err, &problem) || problem.Status != status || redirected {
+				t.Fatalf("redirect result: error=%v, target called=%v", err, redirected)
+			}
+			if transport.CheckRedirect != nil {
+				t.Fatal("New modified the caller's HTTP client")
+			}
+		})
+	}
+}
+
+func TestTokenFileReadsTheRotatedToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	source := TokenFile(path)
+	for _, value := range []string{"first-token", "rotated-token"} {
+		if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		token, err := source(t.Context())
+		if err != nil || token != value {
+			t.Fatalf("token did not rotate: %v", err)
+		}
+	}
+}

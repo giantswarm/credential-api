@@ -44,6 +44,7 @@ const (
 	expiresAtAnnotation = "credential.giantswarm.io/expires-at"
 	fileWaiting         = "waiting"
 	fileExpired         = "expired"
+	fileAcknowledged    = "acknowledged"
 )
 
 var (
@@ -99,7 +100,8 @@ type Field struct {
 	Format      string   `json:"format,omitempty" doc:"File fields only: google-service-account checks a Google service account key."`
 }
 
-// Fields is the restricted JSON Schema subset of MCP form elicitation, plus writeOnly and files.
+// Fields describes the external page's inputs using JSON Schema property names and an application
+// file-picker type. It is not an MCP form elicitation schema.
 type Fields struct {
 	Type                 string           `json:"type" doc:"Must be object."`
 	Properties           map[string]Field `json:"properties" doc:"One property per Secret key, 1 to 16."`
@@ -132,15 +134,18 @@ type Operation struct {
 	State           string    `json:"state"`
 	Confirmation    string    `json:"confirmation"`
 	ExpectedVersion string    `json:"expectedVersion,omitempty"`
-	AppliedVersion  string    `json:"appliedVersion,omitempty"`
-	SavingSince     time.Time `json:"savingSince,omitzero"`
-	// File is a commit operation's encrypted file: waiting from the claim until it is deleted.
-	File string `json:"file,omitempty"`
+	// The persisted key appliedVersion carries the write receipt in both modes.
+	WriteResourceVersion string    `json:"appliedVersion,omitempty"`
+	SavingSince          time.Time `json:"savingSince,omitzero"`
+	// FileState tracks a commit operation's encrypted file: waiting from the claim until it is deleted.
+	FileState string `json:"file,omitempty"`
 }
 
 type Status struct {
 	ID        string    `json:"id" doc:"Operation ID."`
-	State     string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally."`
+	State     string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain."`
+	Mode      string    `json:"mode" enum:"apply,commit" doc:"The operation's mode."`
+	FileState string    `json:"fileState,omitempty" enum:"waiting,acknowledged,expired" doc:"A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."`
 	ExpiresAt time.Time `json:"expiresAt" doc:"When a pending operation expires."`
 	URL       string    `json:"url" doc:"The standalone page to give the person."`
 }
