@@ -1,0 +1,49 @@
+package credential
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/giantswarm/credential-api/client"
+)
+
+// strict decodes JSON into target, refusing any field target does not have.
+func strict(t *testing.T, raw []byte, target any) {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	require.NoError(t, decoder.Decode(target))
+}
+
+func TestClientTypesMatchTheAPI(t *testing.T) {
+	limit := 1.0
+	// #nosec G101 -- The Secret field holds a fixture Secret name, not a credential.
+	request := client.Request{
+		RequestID: "request", Person: client.Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Actor: &client.Actor{Issuer: "https://issuer.example.test", Subject: "agent"},
+		Organization: "example", Namespace: "tenant", Secret: "tenant-credential-model-x", Mode: client.ModeCommit, Recipients: []string{"age1"}, Replace: true,
+		Fields:    client.Fields{Type: "object", Properties: map[string]client.Field{"key": {Type: "number", Title: "t", Description: "d", WriteOnly: true, MinLength: 1, MaxLength: 2, Minimum: &limit, Maximum: &limit, Enum: []string{"a"}, Format: "f"}}, Required: []string{"key"}},
+		Consumers: []client.Consumer{{Kind: "Model", Name: "x", Destinations: []string{"https://provider.example.test"}}}, Description: "note",
+	}
+	sent, err := json.Marshal(request) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	require.NoError(t, err)
+	var create Create
+	strict(t, sent, &create)
+	received, err := json.Marshal(create) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	require.NoError(t, err)
+	require.JSONEq(t, string(sent), string(received))
+
+	status, err := json.Marshal(Status{ID: "id", State: complete, Mode: modeCommit, FileState: fileWaiting, ExpiresAt: time.Now().UTC(), URL: "https://credentials.example.test"})
+	require.NoError(t, err)
+	var read client.Status
+	strict(t, status, &read)
+	again, err := json.Marshal(read)
+	require.NoError(t, err)
+	require.JSONEq(t, string(status), string(again))
+	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.FileWaiting, fileWaiting}, {client.FileAcknowledged, fileAcknowledged}, {client.FileExpired, fileExpired}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}} {
+		require.Equal(t, constant[1], constant[0])
+	}
+}

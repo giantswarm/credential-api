@@ -15,14 +15,16 @@ import (
 type outcome string
 
 const (
-	outcomeAttempt        outcome = "attempt"
-	outcomeComplete       outcome = complete
-	outcomeUncertain      outcome = uncertain
-	outcomeCancelled      outcome = cancelled
-	outcomeWithdrawn      outcome = "withdrawn"
-	outcomeRefused        outcome = "refused"
-	outcomeRefusedOwner   outcome = "refused-owner"
-	outcomeRefusedManager outcome = "refused-manager"
+	outcomeAttempt          outcome = "attempt"
+	outcomeComplete         outcome = complete
+	outcomeUncertain        outcome = uncertain
+	outcomeCancelled        outcome = cancelled
+	outcomeWithdrawn        outcome = "withdrawn"
+	outcomeFileFetched      outcome = "file-fetched"
+	outcomeFileAcknowledged outcome = "file-acknowledged"
+	outcomeRefused          outcome = "refused"
+	outcomeRefusedOwner     outcome = "refused-owner"
+	outcomeRefusedManager   outcome = "refused-manager"
 )
 
 // Browser steps a refusal can answer.

@@ -249,7 +249,7 @@ func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, l
 	expiry := map[string]time.Time{}
 	for _, item := range retained {
 		var operation Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.guarded() || operation.File == fileWaiting {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.guarded() || operation.FileState == fileWaiting {
 			continue
 		}
 		expiry[item.Name] = operation.ExpiresAt
@@ -297,7 +297,7 @@ func (s *Store) expireFile(ctx context.Context, operation *Operation) {
 		slog.Warn("delete expired credential file", "operation", operation.ID, "error", reasonOf(err))
 		return
 	}
-	operation.File = fileExpired
+	operation.FileState = fileExpired
 	_ = s.put(ctx, operation)
 }
 
@@ -357,6 +357,21 @@ func (s *Store) fileOf(ctx context.Context, operation *Operation) (version strin
 		return "", false, nil
 	}
 	return secret.ResourceVersion, true, nil
+}
+
+// readFile returns the operation's file stored by its attempt.
+func (s *Store) readFile(ctx context.Context, operation *Operation) ([]byte, error) {
+	secret, err := s.secrets.Get(ctx, fileName(operation.ID), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, refused(errOperationGone, "file not found")
+	}
+	if err != nil {
+		return nil, refused(errDependencyUnavailable, "file read: "+statusReason(err))
+	}
+	if secret.Annotations[attemptAnnotation] != operation.attempt() || len(secret.Data[fileKey]) == 0 {
+		return nil, refused(errOperationGone, "file of another attempt")
+	}
+	return secret.Data[fileKey], nil
 }
 
 func (s *Store) deleteFile(ctx context.Context, id string) error {

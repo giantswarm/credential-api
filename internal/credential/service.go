@@ -239,7 +239,8 @@ func (s *Service) open(ctx context.Context, manager string, request Create) (*St
 }
 
 func (s *Service) status(operation *Operation) *Status {
-	return &Status{ID: operation.ID, State: operation.stateAt(time.Now()), ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID}
+	now := time.Now()
+	return &Status{ID: operation.ID, State: operation.stateAt(now), Mode: operation.Mode, FileState: operation.fileAt(now), ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID}
 }
 
 // managed reads an operation its manager may still see.
@@ -310,6 +311,89 @@ func (s *Service) Withdraw(ctx context.Context, manager, id string) (*Status, er
 	return s.status(operation), nil
 }
 
+// FetchFile returns a complete commit operation's encrypted file to its manager until receipt is
+// acknowledged or the file expires. Unavailable files share one answer; dependency failures are
+// retryable.
+func (s *Service) FetchFile(ctx context.Context, manager, id string) ([]byte, error) {
+	operation, err := s.managed(ctx, manager, id)
+	var file []byte
+	if err == nil {
+		file, err = s.fetch(ctx, operation)
+	}
+	if err != nil {
+		s.refuseFile(manager, operation, err)
+		if errors.Is(err, errDependencyUnavailable) {
+			return nil, err
+		}
+		return nil, errOperationGone
+	}
+	logEvent(operation, Person{}, outcomeFileFetched)
+	return file, nil
+}
+
+func (s *Service) fetch(ctx context.Context, operation *Operation) ([]byte, error) {
+	if state := operation.fileAt(time.Now()); state != fileWaiting {
+		return nil, refused(errOperationGone, fileRefusal(operation, state))
+	}
+	return s.store.readFile(ctx, operation)
+}
+
+// AcknowledgeFile deletes a waiting file after its manager has opened the pull request carrying
+// it. Repeated acknowledgements succeed without another state change.
+func (s *Service) AcknowledgeFile(ctx context.Context, manager, id string) error {
+	operation, err := s.managed(ctx, manager, id)
+	if err == nil {
+		err = s.acknowledgeFile(ctx, operation)
+	}
+	if err != nil {
+		s.refuseFile(manager, operation, err)
+		if errors.Is(err, errDependencyUnavailable) {
+			return err
+		}
+		return errOperationGone
+	}
+	return nil
+}
+
+func (s *Service) acknowledgeFile(ctx context.Context, operation *Operation) error {
+	switch state := operation.fileAt(time.Now()); state {
+	case fileAcknowledged:
+		return nil
+	case fileWaiting:
+	default:
+		return refused(errOperationGone, fileRefusal(operation, state))
+	}
+	if err := s.store.deleteFile(ctx, operation.ID); err != nil {
+		return err
+	}
+	operation.FileState = fileAcknowledged
+	if err := s.store.put(ctx, operation); err != nil {
+		return refused(errDependencyUnavailable, "file deleted, acknowledgement not recorded")
+	}
+	logEvent(operation, Person{}, outcomeFileAcknowledged)
+	return nil
+}
+
+func fileRefusal(operation *Operation, state string) string {
+	switch {
+	case operation.Mode != modeCommit:
+		return "not a commit operation"
+	case operation.State != complete:
+		return "operation not complete"
+	}
+	return "file " + state
+}
+
+// refuseFile logs a refused fetch or confirmation with its reason; operation is nil when it could
+// not be read for the manager.
+func (s *Service) refuseFile(manager string, operation *Operation, err error) {
+	var request *Create
+	if operation != nil {
+		request = &operation.Create
+	}
+	refuseManager(manager, request, err)
+}
+
 func (s *Service) owned(ctx context.Context, person Person, id string) (*Operation, error) {
 	operation, err := s.store.read(ctx, id)
 	if err != nil {
@@ -340,11 +424,11 @@ func (s *Service) sameNamespace(ctx context.Context, operation *Operation) error
 	return nil
 }
 
-func (s *Service) Confirm(ctx context.Context, person Person, token, id string) (*Confirmation, error) {
+func (s *Service) Confirmation(ctx context.Context, person Person, token, id string) (*Confirmation, error) {
 	operation, err := s.owned(ctx, person, id)
 	var confirmation *Confirmation
 	if err == nil {
-		confirmation, err = s.confirm(ctx, token, operation)
+		confirmation, err = s.prepareConfirmation(ctx, token, operation)
 	}
 	if operation != nil && operation.Mode == modeCommit && errors.Is(err, errOutcomeUncertain) {
 		err = refused(errDependencyUnavailable, reasonOf(err))
@@ -356,13 +440,13 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 	return confirmation, nil
 }
 
-func (s *Service) confirm(ctx context.Context, token string, operation *Operation) (*Confirmation, error) {
+func (s *Service) prepareConfirmation(ctx context.Context, token string, operation *Operation) (*Confirmation, error) {
 	if operation.State == pending {
 		write, err := s.writer(token, operation)
 		if err != nil {
 			return nil, err
 		}
-		changed, err := write.confirm(ctx)
+		changed, err := write.prepareConfirmation(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -461,7 +545,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	}
 	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), saveBudget)
 	defer cancelRecord()
-	operation.claim(time.Now())
+	operation.startSave(time.Now())
 	if err := s.store.put(ctx, operation); err != nil {
 		return nil, err
 	}

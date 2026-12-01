@@ -34,9 +34,9 @@ func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite,
 	}, nil
 }
 
-// confirm checks that the person may write the Secret and pins the version a replacement writes
+// prepareConfirmation checks that the person may write the Secret and pins the version a replacement writes
 // over.
-func (w *secretWrite) confirm(ctx context.Context) (bool, error) {
+func (w *secretWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	verb := "create"
 	if w.operation.Replace {
 		verb = "update"

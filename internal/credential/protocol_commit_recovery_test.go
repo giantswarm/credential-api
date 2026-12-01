@@ -38,7 +38,7 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 					_ = json.Unmarshal([]byte(item.Data[operationKey]), &stored)
 					var entry audit
 					_ = json.Unmarshal([]byte(item.Data["audit"]), &entry)
-					refuse := failure == "receipt" && stored.State == saving && stored.AppliedVersion != "" ||
+					refuse := failure == "receipt" && stored.State == saving && stored.WriteResourceVersion != "" ||
 						failure == "completion audit" && entry.Outcome == outcomeComplete ||
 						failure == "completion state" && stored.State == complete ||
 						failure == "release" && (entry.Outcome == outcomeAttempt || stored.State == pending)
@@ -82,7 +82,7 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 	t.Run("slow preparation leaves time to record a successful commit", func(t *testing.T) {
 		operation := f.open(t, f.commitRequest("commit-slow-preparation", "alice"))
 		person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
-		confirmation, err := f.service.Confirm(t.Context(), person, token, operation.ID)
+		confirmation, err := f.service.Confirmation(t.Context(), person, token, operation.ID)
 		require.NoError(t, err)
 		delayed := false
 		slow := f.withTransport(t, func(request *http.Request) bool {

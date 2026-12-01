@@ -1,6 +1,7 @@
 package credential
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,12 +12,17 @@ import (
 
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 	"github.com/getsops/sops/v3/decrypt"
+	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/layout"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
+
+	"github.com/giantswarm/credential-api/client"
 )
 
 func (f *protocolFixture) commitRequest(name, subject string) Create {
@@ -28,7 +34,7 @@ func (f *protocolFixture) commitRequest(name, subject string) Create {
 func (f *protocolFixture) commitSave(t *testing.T, service *Service, subject, id string, values map[string]json.RawMessage) (*Status, error) {
 	t.Helper()
 	person, token := Person{Issuer: f.idp.server.URL, Subject: subject}, f.idp.token(t, subject, "")
-	confirmation, err := service.Confirm(t.Context(), person, token, id)
+	confirmation, err := service.Confirmation(t.Context(), person, token, id)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +47,7 @@ func (f *protocolFixture) abandon(t *testing.T, id string) *Operation {
 	t.Helper()
 	stored, err := f.service.store.read(t.Context(), id)
 	require.NoError(t, err)
-	stored.claim(time.Now().Add(-saveBudget - time.Second))
+	stored.startSave(time.Now().Add(-saveBudget - time.Second))
 	require.NoError(t, f.service.store.put(t.Context(), stored))
 	return stored
 }
@@ -49,6 +55,7 @@ func (f *protocolFixture) abandon(t *testing.T, id string) *Operation {
 func (f *protocolFixture) commitMode(t *testing.T) {
 	t.Run("recovery failures", f.commitRecovery)
 	t.Run("admission and authorization", f.commitAdmission)
+	t.Run("file recovery", f.fileRecovery)
 	files := f.admin.CoreV1().Secrets("agent-platform-credential-api")
 	tenant := f.admin.CoreV1().Secrets("tenant")
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
@@ -62,7 +69,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		logged := auditLog(t)
 		operation := f.open(t, f.commitRequest("commit-editor", "editor"))
 		editor, token := Person{Issuer: f.idp.server.URL, Subject: "editor"}, f.idp.token(t, "editor", "")
-		_, err := f.service.Confirm(t.Context(), editor, token, operation.ID)
+		_, err := f.service.Confirmation(t.Context(), editor, token, operation.ID)
 		require.ErrorIs(t, err, errSecretWriteDenied)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
@@ -72,7 +79,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, pending, stored.State)
-		require.Empty(t, stored.File)
+		require.Empty(t, stored.FileState)
 		refusals := logged(operation.ID, "refused")
 		require.Len(t, refusals, 2)
 		for index, refusal := range refusals {
@@ -119,7 +126,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, pending, stored.State)
-		require.Empty(t, stored.File)
+		require.Empty(t, stored.FileState)
 		noFile(t, operation.ID)
 	})
 
@@ -131,7 +138,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Equal(t, complete, saved.State)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		require.Equal(t, fileWaiting, stored.File)
+		require.Equal(t, fileWaiting, stored.FileState)
 		file, err := files.Get(t.Context(), fileName(operation.ID), metav1.GetOptions{})
 		require.NoError(t, err)
 		require.True(t, *file.Immutable)
@@ -223,6 +230,82 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Equal(t, complete, saved.State)
 	})
 
+	t.Run("a manager fetches the file until it acknowledges receipt and commits it as given", func(t *testing.T) {
+		logged := auditLog(t)
+		models := f.managerClient(t, f.managerToken)
+		connectors := f.managerClient(t, f.otherToken)
+		creation := f.commitRequest("commit-fetch", "alice")
+		opened, err := models.Open(t.Context(), clientRequest(t, creation))
+		require.NoError(t, err)
+		require.Equal(t, client.ModeCommit, opened.Mode)
+		require.Empty(t, opened.FileState)
+		_, err = models.FetchFile(t.Context(), opened.ID)
+		gone := notFound(t, err)
+		_, err = f.commitSave(t, f.service, "alice", opened.ID, values)
+		require.NoError(t, err)
+		status, err := models.Status(t.Context(), opened.ID)
+		require.NoError(t, err)
+		require.Equal(t, client.StateComplete, status.State)
+		require.Equal(t, client.FileWaiting, status.FileState)
+
+		file, err := models.FetchFile(t.Context(), opened.ID)
+		require.NoError(t, err)
+		again, err := models.FetchFile(t.Context(), opened.ID)
+		require.NoError(t, err)
+		require.Equal(t, file, again, "a retried tool call fetches the same file")
+		_, err = connectors.FetchFile(t.Context(), opened.ID)
+		require.Equal(t, gone, notFound(t, err), "another manager gets the same answer")
+		require.Len(t, logged(opened.ID, "file-fetched"), 2)
+
+		t.Setenv("SOPS_AGE_KEY", f.commitKey.String())
+		plain, err := decrypt.DataWithFormat(file, formats.Yaml)
+		require.NoError(t, err)
+		var secret corev1.Secret
+		require.NoError(t, yaml.Unmarshal(plain, &secret))
+		require.Equal(t, sentinel, string(secret.Data["client_secret"]))
+
+		repository := commit.Repository{Owner: "giantswarm", Name: "installation-gitops"}
+		reader := commit.NewFake()
+		reader.AddBranch(repository, "main", map[string][]byte{layout.SOPSConfigFile: []byte("creation_rules:\n  - path_regex: .*-secret\\.enc\\.yaml$\n    encrypted_regex: ^(data|stringData)$\n    age: " + f.commitKey.Recipient().String() + "\n")})
+		directory := layout.Directory{Location: provenance.Location{Repository: repository, Branch: "main", Directory: "management-clusters/protocol/organizations/example"}, Name: "model-manager"}
+		path := directory.ObjectFile("Secret", creation.Secret)
+		plan, err := layout.Build(t.Context(), reader, directory, map[string][]byte{path: file}, nil, layout.Encrypted(path))
+		require.NoError(t, err)
+		require.Equal(t, file, plan.Change().Files[path], "the file lands byte for byte")
+
+		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID))
+		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID), "acknowledging again changes nothing")
+		noFile(t, opened.ID)
+		_, err = models.FetchFile(t.Context(), opened.ID)
+		require.Equal(t, gone, notFound(t, err), "a acknowledged file gets the same answer")
+		require.Error(t, connectors.AcknowledgeFile(t.Context(), opened.ID))
+		status, err = models.Status(t.Context(), opened.ID)
+		require.NoError(t, err)
+		require.Equal(t, client.FileAcknowledged, status.FileState)
+		require.Len(t, logged(opened.ID, "file-acknowledged"), 1)
+
+		expiring := f.open(t, f.commitRequest("commit-fetch-expired", "alice"))
+		_, err = f.commitSave(t, f.service, "alice", expiring.ID, values)
+		require.NoError(t, err)
+		stored, err := f.service.store.read(t.Context(), expiring.ID)
+		require.NoError(t, err)
+		stored.ExpiresAt = time.Now().Add(-fileGrace)
+		require.NoError(t, f.service.store.put(t.Context(), stored))
+		_, err = models.FetchFile(t.Context(), expiring.ID)
+		require.Equal(t, gone, notFound(t, err), "an expired file gets the same answer")
+		status, err = models.Status(t.Context(), expiring.ID)
+		require.NoError(t, err)
+		require.Equal(t, client.FileExpired, status.FileState)
+
+		applied := f.open(t, f.request("commit-fetch-apply", "alice"))
+		_, err = models.FetchFile(t.Context(), applied.ID)
+		require.Equal(t, gone, notFound(t, err), "an apply operation gets the same answer")
+		status, err = models.Status(t.Context(), applied.ID)
+		require.NoError(t, err)
+		require.Equal(t, client.ModeApply, status.Mode)
+		require.Empty(t, status.FileState)
+	})
+
 	t.Run("an expired file is deleted by name", func(t *testing.T) {
 		operation := f.open(t, f.commitRequest("commit-expiry", "alice"))
 		_, err := f.commitSave(t, f.service, "alice", operation.ID, values)
@@ -235,7 +318,32 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		noFile(t, operation.ID)
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		require.Equal(t, fileExpired, stored.File)
+		require.Equal(t, fileExpired, stored.FileState)
 		require.Equal(t, complete, stored.State)
 	})
+}
+
+func (f *protocolFixture) managerClient(t *testing.T, token string) *client.Client {
+	t.Helper()
+	manager, err := client.New(f.standalone.URL, func(context.Context) (string, error) { return token, nil }, f.standalone.Client())
+	require.NoError(t, err)
+	return manager
+}
+
+func clientRequest(t *testing.T, creation Create) client.Request {
+	t.Helper()
+	raw, err := json.Marshal(creation) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	require.NoError(t, err)
+	var request client.Request
+	require.NoError(t, json.Unmarshal(raw, &request))
+	return request
+}
+
+// notFound returns the 404's detail, which every refused fetch shares.
+func notFound(t *testing.T, err error) string {
+	t.Helper()
+	var problem *client.Error
+	require.ErrorIs(t, err, client.ErrNotFound)
+	require.ErrorAs(t, err, &problem)
+	return problem.Detail
 }
