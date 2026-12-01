@@ -6,7 +6,7 @@ The terms below describe this application's credential workflow.
 
 **Operation**: One person's request to supply credential values for named consumers.
 
-**Confirmation**: The person's approval of the intended Secret, consumers and destinations before supplying values.
+**Confirmation**: The step that shows the intended Secret, consumers and destinations for the person's approval. The confirmation response supplies those details; fetching it does not approve or save the operation.
 
 **Encrypted file**: The encrypted Secret that a manager includes in a pull request in commit mode.
 
