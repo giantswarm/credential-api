@@ -15,9 +15,15 @@ func commitOperation(t *testing.T, recipients ...string) *Operation {
 	return &Operation{Create: Create{Namespace: "tenant", Secret: "tenant-credential-model-example", Mode: modeCommit, Recipients: recipients}}
 }
 
-func TestSealEncryptsEveryValueForTheOperationsRecipients(t *testing.T) {
-	key, err := age.GenerateX25519Identity()
+func commitIdentity(t *testing.T) *age.X25519Identity {
+	t.Helper()
+	key, err := age.GenerateX25519Identity() //nolint:staticcheck // Commit fixtures exercise the chart's X25519-only SOPS key contract.
 	require.NoError(t, err)
+	return key
+}
+
+func TestSealEncryptsEveryValueForTheOperationsRecipients(t *testing.T) {
+	key := commitIdentity(t)
 	operation := commitOperation(t, key.Recipient().String())
 	data := map[string][]byte{"client_id": []byte("synthetic-id"), "client_secret": []byte(sentinel)}
 	file, err := seal(operation, data)
@@ -30,10 +36,8 @@ func TestSealEncryptsEveryValueForTheOperationsRecipients(t *testing.T) {
 }
 
 func TestInspectRefusesAFileThatDoesNotMatchTheOperation(t *testing.T) {
-	key, err := age.GenerateX25519Identity()
-	require.NoError(t, err)
-	other, err := age.GenerateX25519Identity()
-	require.NoError(t, err)
+	key := commitIdentity(t)
+	other := commitIdentity(t)
 	operation := commitOperation(t, key.Recipient().String())
 	data := map[string][]byte{"client_id": []byte("synthetic-id")}
 	encrypted, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.Secret, Namespace: operation.Namespace, Data: data}, operation.Recipients)

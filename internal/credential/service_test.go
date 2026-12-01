@@ -74,18 +74,21 @@ func TestAuthenticateManagerReviewsVerifiedSubject(t *testing.T) {
 }
 
 func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
-	key, err := age.GenerateX25519Identity()
+	key := commitIdentity(t)
+	hybridKey, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", Tenancy: true, Capacity: 1, AuditCapacity: 1, AuditRetention: time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
 	for name, test := range map[string]struct {
 		recipients []string
 		valid      bool
 	}{
-		"none":               {valid: true},
-		"an age key":         {recipients: []string{key.Recipient().String()}, valid: true},
-		"not an age key":     {recipients: []string{"ssh-ed25519 AAAA"}},
-		"an age private key": {recipients: []string{key.String()}},
-		"an empty entry":     {recipients: []string{""}},
+		"none":                    {valid: true},
+		"an X25519 age key":       {recipients: []string{key.Recipient().String()}, valid: true},
+		"a hybrid age key":        {recipients: []string{hybridKey.Recipient().String()}},
+		"mixed X25519 and hybrid": {recipients: []string{key.Recipient().String(), hybridKey.Recipient().String()}},
+		"not an age key":          {recipients: []string{"ssh-ed25519 AAAA"}},
+		"an age private key":      {recipients: []string{key.String()}},
+		"an empty entry":          {recipients: []string{""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configuration.CommitRecipients = test.recipients
