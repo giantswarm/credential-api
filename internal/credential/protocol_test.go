@@ -410,7 +410,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, "Secret write: Forbidden (403)", logged(operation.ID, "refused")[1]["reason"])
 		for _, person := range []Person{{Issuer: f.idp.server.URL, Subject: "admin"}, {Issuer: f.idp.server.URL + "/other", Subject: "editor"}} {
 			_, err := f.service.Confirm(t.Context(), person, "", operation.ID)
-			require.ErrorIs(t, err, errOtherPerson)
+			require.ErrorIs(t, err, errOtherSignIn)
 		}
 		require.Len(t, logged(operation.ID, "refused-owner"), 2)
 		_, err = f.service.Confirm(t.Context(), stored.Person, "not-a-token", operation.ID)
@@ -423,10 +423,10 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		status, body, headers := protocolRequest(t, mallory, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 		require.Contains(t, string(body), "opened for another sign-in")
-		require.Contains(t, headers.Get("Set-Cookie"), "Max-Age=0", "another person's session ends, so a reload offers sign-in")
+		require.Contains(t, headers.Get("Set-Cookie"), "Max-Age=0", "another sign-in's session ends, so a reload offers sign-in")
 		status, body, _ = protocolRequest(t, mallory, http.MethodGet, f.standalone.URL+browserAPI+"/"+own.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
-		require.Contains(t, string(body), errOwner.Error())
+		require.Contains(t, string(body), errSession.Error())
 		users, err := sharedk8s.NewUserClients(f.base, nil)
 		require.NoError(t, err)
 		caller, err := users.ForToken(f.idp.token(t, "alice", ""))
@@ -699,7 +699,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stranger := Person{Issuer: f.idp.server.URL, Subject: "mallory"}
 		for range 10 {
 			_, err := f.service.Save(t.Context(), stranger, f.idp.token(t, "mallory", ""), stored.ID, Save{Version: stored.Version})
-			require.ErrorIs(t, err, errOtherPerson)
+			require.ErrorIs(t, err, errOtherSignIn)
 		}
 		valid := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}
 		token := f.idp.token(t, "alice", "")

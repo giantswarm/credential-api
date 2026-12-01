@@ -40,7 +40,7 @@ func problem(err error) (int, string) {
 	switch {
 	case is(errInvalid, errMode):
 		status = http.StatusBadRequest
-	case is(errOwner, errOtherPerson, errSignIn, errForbidden, errAskAdmin):
+	case is(errSession, errOtherSignIn, errSignIn, errForbidden, errAskAdmin):
 		status = http.StatusForbidden
 	case is(errNotFound):
 		status = http.StatusNotFound
@@ -72,7 +72,7 @@ func apiError(err error) error {
 // browserError ends the session when signing in again is the way forward, so a reload offers
 // the sign-in instead of repeating the refusal until the session expires.
 func (b *Browser) browserError(call *browserCall, err error) error {
-	if errors.Is(err, errOtherPerson) || errors.Is(err, errSignIn) {
+	if errors.Is(err, errOtherSignIn) || errors.Is(err, errSignIn) {
 		call.huma.AppendHeader("Set-Cookie", b.endSession(call.request.Context(), call.request, call.origin).String())
 	}
 	return apiError(err)
@@ -175,12 +175,12 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			request, _ := humago.Unwrap(ctx)
 			origin, _ := b.origin(request)
 			if !write && !validRead(request) {
-				refuse(ctx, errOwner)
+				refuse(ctx, errSession)
 				return
 			}
 			session, err := b.session(request, origin)
 			if err == nil && write && !validWrite(request, session, origin) {
-				err = errOwner
+				err = errSession
 			}
 			if err != nil {
 				refuse(ctx, err)
@@ -276,7 +276,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
 			origin, _ := b.origin(request)
 			if request.Header.Get("Origin") != origin || !validRead(request) {
-				respondError(writer, errOwner)
+				respondError(writer, errSession)
 				return
 			}
 			http.SetCookie(writer, b.endSession(request.Context(), request, origin))
@@ -291,7 +291,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			"200": {Description: "Page.", Content: htmlContent},
 			"303": redirect("No session; redirect to sign-in."),
 			"400": {Description: "Not an operation link.", Content: htmlContent},
-			"403": {Description: "The session is another person's; the page offers a sign-in with another login.", Content: htmlContent},
+			"403": {Description: "The session is another sign-in than the operation's; the page offers a sign-in with another login.", Content: htmlContent},
 			"404": {Description: "Unknown or expired operation.", Content: htmlContent},
 		},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
@@ -310,7 +310,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			body, status := page, http.StatusOK
 			_, err = b.service.owned(request.Context(), session.Person, id)
 			switch {
-			case errors.Is(err, errOtherPerson):
+			case errors.Is(err, errOtherSignIn):
 				b.service.refuse(request.Context(), nil, id, session.Person, "page", err)
 				body, status = strings.Replace(page, "<body>", "<body "+otherLoginMarker+">", 1), http.StatusForbidden
 			case errors.Is(err, errNotFound):

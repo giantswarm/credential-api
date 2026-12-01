@@ -315,7 +315,7 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 		return nil, err
 	}
 	if operation.Person != person {
-		return nil, errOtherPerson
+		return nil, errOtherSignIn
 	}
 	prefixes, listed := s.configuration.Managers[operation.Manager]
 	if !listed || !slices.ContainsFunc(prefixes, func(prefix string) bool {
@@ -455,7 +455,7 @@ func (s *Service) refuse(ctx context.Context, operation *Operation, id string, p
 	if operation != nil {
 		entry = s.entry(operation, person, entry.Outcome)
 	}
-	if errors.Is(err, errOtherPerson) {
+	if errors.Is(err, errOtherSignIn) {
 		entry.Outcome = "refused-owner"
 	}
 	entry.Step = step

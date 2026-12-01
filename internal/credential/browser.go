@@ -243,7 +243,7 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 		encrypted, err = b.cache.Do(ctx, b.cache.B().Get().Key(key).Build()).ToString()
 	}
 	if valkey.IsValkeyNil(err) {
-		return errOwner
+		return errSession
 	}
 	if err != nil {
 		return errUnavailable
@@ -251,7 +251,7 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 	body, err := b.sealer.Decrypt(encrypted)
 	var record sealedRecord
 	if err != nil || json.Unmarshal([]byte(body), &record) != nil || record.Key != key || json.Unmarshal(record.Value, value) != nil {
-		return errOwner
+		return errSession
 	}
 	return nil
 }
@@ -259,14 +259,14 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 func (b *Browser) session(request *http.Request, origin string) (*browserSession, error) {
 	value, ok := b.readCookie(request, origin, sessionCookie)
 	if !ok {
-		return nil, errOwner
+		return nil, errSession
 	}
 	var session browserSession
 	if err := b.load(request.Context(), cacheKey("session", origin, value), &session, false); err != nil {
 		return nil, err
 	}
 	if session.Origin != origin || session.Person.Issuer != b.configuration.Issuer || !time.Now().Before(session.Expires) || session.Token == "" {
-		return nil, errOwner
+		return nil, errSession
 	}
 	return &session, nil
 }
@@ -308,7 +308,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	flowBinding, ok := b.readCookie(request, origin, flowCookie)
 	if !ok {
 		signIns.WithLabelValues("refused").Inc()
-		writeNotice(writer, errOwner, noticeFor(errOwner))
+		writeNotice(writer, errSession, noticeFor(errSession))
 		return
 	}
 	var flow browserFlow
@@ -325,28 +325,28 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	if flow.Origin != origin || !time.Now().Before(flow.Expires) || subtle.ConstantTimeCompare([]byte(flow.State), []byte(request.URL.Query().Get("state"))) != 1 || request.URL.Query().Get("code") == "" || request.URL.Query().Has("error") {
 		signIns.WithLabelValues("refused").Inc()
-		retry(errOwner)
+		retry(errSession)
 		return
 	}
 	b.cookie(writer, origin, flowCookie, "", -1)
 	provider := b.providers[origin]
 	token, err := provider.ExchangeCode(request.Context(), request.URL.Query().Get("code"), flow.Verifier)
 	if err != nil {
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errOwner, "sign-in code exchange failed"))
-		retry(errOwner)
+		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errSession, "sign-in code exchange failed"))
+		retry(errSession)
 		return
 	}
 	idToken, _ := token.Extra("id_token").(string)
 	uri, err := provider.JWKSURI(request.Context())
 	if err != nil {
-		retry(errOwner)
+		retry(errSession)
 		return
 	}
 	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID, b.configuration.KubernetesAudience})
 	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, b.configuration.KubernetesAudience, flow.Nonce) {
 		signIns.WithLabelValues("refused").Inc()
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errOwner, "ID token failed validation"))
-		retry(errOwner)
+		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errSession, "ID token failed validation"))
+		retry(errSession)
 		return
 	}
 	expires := time.Now().Add(lifetime)
@@ -354,13 +354,13 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		expires = claims.Expiry.Time()
 	}
 	if !time.Now().Add(time.Second).Before(expires) {
-		retry(errOwner)
+		retry(errSession)
 		return
 	}
 	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
 	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
 		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, "signin", err)
-		if errors.Is(err, errOtherPerson) {
+		if errors.Is(err, errOtherSignIn) {
 			writeNotice(writer, err, otherLoginNotice(flow.Operation))
 			return
 		}

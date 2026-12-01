@@ -779,7 +779,7 @@ paths:
         "403":
           content:
             text/html: {}
-          description: The session is another person's; the page offers a sign-in with another login.
+          description: The session is another sign-in than the operation's; the page offers a sign-in with another login.
         "404":
           content:
             text/html: {}

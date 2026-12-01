@@ -43,8 +43,12 @@ var (
 	errInvalid     = errors.New("invalid credential request")
 	errUnavailable = errors.New("credential service unavailable")
 	errNotFound    = errors.New("operation unavailable; restart from the original request")
-	errOwner       = errors.New("use the original sign-in; sharing a link does not transfer an operation")
-	errOtherPerson = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
+	// errSession answers a browser request without a usable session or sign-in flow, or one that
+	// fails the page's own-request checks (origin, CSRF token, request header).
+	errSession = errors.New("use the original sign-in; sharing a link does not transfer an operation")
+	// errOtherSignIn answers a sign-in whose issuer and subject are not the operation's person's;
+	// the same person signed in through another login is another sign-in.
+	errOtherSignIn = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
 	errSignIn      = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
 	errConflict    = errors.New("operation changed; refresh the confirmation")
 	errForbidden   = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
