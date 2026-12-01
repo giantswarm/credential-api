@@ -188,22 +188,25 @@ start().catch(error => { clear(); report(error, false); });
 
 // style uses the Backstage UI design tokens of the Dev Portal, light and dark. In the dark theme
 // the content sits on the app background, where secondary text keeps 4.5:1.
-const style = `:root{color-scheme:light dark;--bg-app:#f5f5f5;--bg-surface:#ffffff;--fg-primary:#000000;--fg-secondary:#696969;--border-1:#e5e5e5;--border-2:#737373;--bg-solid:#1f5493;--bg-solid-hover:#163a66;--fg-solid:#ffffff;--ring:#1f5493;--bg-danger:#ffe2e2;--fg-danger:#991919;--border-danger:#f87a7a;--bg-success:#dcfce7;--fg-success:#116932;--border-success:#53db83;--border-info:#7ea9d6}
-@media (prefers-color-scheme:dark){:root{--bg-app:#333333;--bg-surface:#333333;--fg-primary:#ffffff;--fg-secondary:#a3a3a3;--border-1:#737373;--border-2:#a1a1a1;--bg-solid:#9cc9ff;--bg-solid-hover:#83b9fd;--fg-solid:#101821;--ring:#9cc9ff;--bg-danger:#300c0c;--fg-danger:#fca5a5;--bg-success:#042713;--fg-success:#86efac}}
+// style repeats the Dev Portal agent shell's light tokens (backstage
+// packages/app/src/modules/agentShell, theme.ts agentShellLightColors), so the
+// page reads as part of the shell. The shell renders light only.
+const style = `:root{color-scheme:light;--bg-app:#f0f4f6;--bg-surface:#ffffff;--fg-primary:#002645;--fg-body:#1b3850;--fg-secondary:#5b6c79;--border-1:#e3ebef;--border-2:#d6e1e7;--bg-solid:#002645;--bg-solid-hover:#001b31;--bg-solid-pressed:#00111f;--fg-solid:#ffffff;--ring:#00609c;--link:#00609c;--link-hover:#002645;--input-border:#c4d3dc;--input-border-hover:#b9c8d2;--input-focus-border:#0088db;--input-focus-halo:rgba(0,159,255,.15);--input-radius:10px;--radius:.5rem;--shadow:0 12px 32px rgba(0,38,69,.14);--fg-danger:#c6283a;--bg-success:#ddf5e3;--fg-success:#14612a;--bg-info:#dff1ff;--fg-info:#004a7a}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg-app);color:var(--fg-primary);font:400 1rem/1.5 system-ui,sans-serif}
-main{max-width:40rem;margin:2rem auto;padding:1.5rem;background:var(--bg-surface);border:1px solid var(--border-1);border-radius:.5rem}
+body{margin:0;background:var(--bg-app);color:var(--fg-body);font:400 1rem/1.5 'Roboto','Helvetica Neue',Helvetica,Arial,sans-serif}
+main{max-width:40rem;margin:2rem auto;padding:1.5rem;background:var(--bg-surface);border:1px solid var(--border-1);border-radius:var(--radius)}
 @media (max-width:42rem){main{margin:0;border-width:0;border-radius:0;padding:1rem}}
+h1,h2,legend{color:var(--fg-primary)}
 h1{font-size:1.5rem;font-weight:600;margin:0 0 1rem}
 h2{font-size:1.25rem;font-weight:600;margin:1.5rem 0 .5rem}
 .eyebrow{margin:0 0 .25rem;color:var(--fg-secondary);font-size:.875rem}
-.alert{border:1px solid var(--border-info);border-radius:.5rem;padding:.75rem 1rem}
+.alert{background:var(--bg-info);color:var(--fg-info);border-radius:var(--radius);padding:.75rem 1rem}
 .alert p{margin:.25rem 0 0}
-.alert.danger{background:var(--bg-danger);color:var(--fg-danger);border-color:var(--border-danger)}
-.alert.success{background:var(--bg-success);color:var(--fg-success);border-color:var(--border-success)}
+.alert.danger{background:var(--bg-surface);color:var(--fg-danger);box-shadow:inset 0 0 0 1px var(--fg-danger)}
+.alert.success{background:var(--bg-success);color:var(--fg-success)}
 dl{margin:0;display:grid;grid-template-columns:minmax(8rem,auto) 1fr;gap:.25rem 1rem}
 dt{grid-column:1;color:var(--fg-secondary)}
-dd{grid-column:2;margin:0;overflow-wrap:anywhere}
+dd{grid-column:2;margin:0;overflow-wrap:anywhere;color:var(--fg-primary)}
 @media (max-width:30rem){dl{grid-template-columns:1fr}dt,dd{grid-column:1}dt{margin-top:.5rem}}
 details{margin-top:1rem;color:var(--fg-secondary);font-size:.875rem}
 details dl{margin-top:.5rem}
@@ -211,18 +214,24 @@ summary{cursor:pointer;min-height:1.5rem}
 fieldset{border:0;margin:1.5rem 0 0;padding:0}
 legend{font-size:1.25rem;font-weight:600;padding:0;margin-bottom:.5rem}
 .field{margin:0 0 1rem}
-.field label{display:block;font-weight:600;margin-bottom:.25rem}
+.field label{display:block;font-weight:600;margin-bottom:.25rem;color:var(--fg-primary)}
 .field.check{display:flex;gap:.5rem;align-items:center}
 .field.check label{margin:0}
 .hint{margin:.25rem 0 0;color:var(--fg-secondary);font-size:.875rem}
-input:not([type=checkbox]),select{width:100%;min-height:2.5rem;padding:.5rem .75rem;font:inherit;color:inherit;background:var(--bg-surface);border:1px solid var(--border-2);border-radius:.25rem}
+input:not([type=checkbox]),select{width:100%;min-height:2.5rem;padding:.5rem .75rem;font:inherit;color:var(--fg-primary);background:var(--bg-surface);border:0;border-radius:var(--input-radius);box-shadow:inset 0 0 0 1px var(--input-border)}
+input:not([type=checkbox]):hover,select:hover{box-shadow:inset 0 0 0 1px var(--input-border-hover)}
+input:not([type=checkbox]):focus,select:focus{outline:0;box-shadow:inset 0 0 0 1px var(--input-focus-border),0 0 0 3px var(--input-focus-halo)}
 input[type=file]{padding:.375rem .5rem}
 input[type=checkbox]{width:1.25rem;height:1.25rem;accent-color:var(--bg-solid)}
 label.check{display:flex;gap:.5rem;align-items:flex-start;margin:.5rem 0 1rem}
+a{color:var(--link);text-decoration:underline 1px;text-underline-offset:.15em}
+a:hover{color:var(--link-hover);text-decoration-thickness:2px}
 .actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1rem}
-button,a.button{min-height:2.5rem;padding:.5rem 1rem;font:inherit;font-weight:600;border-radius:.25rem;border:1px solid var(--border-2);background:transparent;color:var(--fg-primary);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+button,a.button{min-height:2.5rem;padding:.5rem 1rem;font:inherit;font-weight:600;border-radius:var(--radius);border:1px solid var(--border-2);background:var(--bg-surface);color:var(--fg-primary);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+button:hover,a.button:hover{border-color:var(--input-border-hover)}
 button.primary,a.button.primary{background:var(--bg-solid);border-color:var(--bg-solid);color:var(--fg-solid)}
-button.primary:hover,a.button.primary:hover{background:var(--bg-solid-hover)}
+button.primary:hover,a.button.primary:hover{background:var(--bg-solid-hover);border-color:var(--bg-solid-hover)}
+button.primary:active,a.button.primary:active{background:var(--bg-solid-pressed)}
 button:disabled{opacity:.6;cursor:progress}
 :focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 [hidden]{display:none !important}

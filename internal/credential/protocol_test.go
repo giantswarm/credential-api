@@ -952,7 +952,8 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		status, body, headers := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/app.css", nil, nil)
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, "text/css; charset=utf-8", headers.Get("Content-Type"))
-		require.Contains(t, string(body), "prefers-color-scheme:dark")
+		require.Contains(t, string(body), "--fg-primary:#002645", "the agent shell's text colour")
+		require.NotContains(t, string(body), "prefers-color-scheme", "the agent shell renders light only")
 
 		status, body, headers = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+strings.Repeat("0", 48), nil, nil)
 		require.Equal(t, http.StatusNotFound, status)
