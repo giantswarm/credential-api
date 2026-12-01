@@ -30,6 +30,7 @@ Person-bound credential submission and write-only Secret provisioning
 | platformNamespace | string | `"kagent"` |  |
 | managers | object | `{}` |  |
 | operationCapacity | int | `256` |  |
+| commit.recipients | list | `[]` |  |
 | auditCapacity | int | `2000` |  |
 | auditRetention | string | `"720h"` |  |
 | cleanupInterval | string | `"1m"` |  |

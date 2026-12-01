@@ -22,7 +22,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   config.json: |
-    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "tenancy" .Values.tenancy "platformNamespace" .Values.platformNamespace "managers" .Values.managers "capacity" .Values.operationCapacity "auditCapacity" .Values.auditCapacity) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "kubernetesAudience" .Values.oauth.kubernetesAudience "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "auditRetention" .Values.auditRetention "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
+    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "tenancy" .Values.tenancy "platformNamespace" .Values.platformNamespace "managers" .Values.managers "commitRecipients" .Values.commit.recipients "capacity" .Values.operationCapacity "auditCapacity" .Values.auditCapacity) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "kubernetesAudience" .Values.oauth.kubernetesAudience "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "auditRetention" .Values.auditRetention "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
 ---
 apiVersion: v1
 kind: ResourceQuota

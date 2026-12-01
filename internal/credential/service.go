@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"filippo.io/age"
+
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -32,6 +34,9 @@ type Config struct {
 	AuditCapacity     int64               `json:"auditCapacity"`
 	AuditRetention    time.Duration       `json:"-"`
 	IdentifierKey     []byte              `json:"-"`
+	// CommitRecipients are the age public keys commit mode may encrypt for; empty refuses commit
+	// mode.
+	CommitRecipients []string `json:"commitRecipients"`
 }
 
 type Service struct {
@@ -79,6 +84,11 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	}
 	if !validOrigin(configuration.Origin) || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
 		return nil, errMalformedRequest
+	}
+	for _, recipient := range configuration.CommitRecipients {
+		if _, err := age.ParseX25519Recipient(recipient); err != nil {
+			return nil, errMalformedRequest
+		}
 	}
 	owners := map[string]string{}
 	for manager, prefixes := range configuration.Managers {
@@ -208,6 +218,9 @@ func (s *Service) open(ctx context.Context, manager string, request Create) (*St
 	prefixes, ok := s.configuration.Managers[manager]
 	if !ok {
 		return nil, refused(errManagerRefused, "not a listed manager")
+	}
+	if err := validateMode(request, s.configuration.CommitRecipients); err != nil {
+		return nil, err
 	}
 	if err := validateCreate(request, prefixes); err != nil {
 		return nil, err
@@ -392,6 +405,9 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 		return nil, errOutcomeUncertain
 	case operation.State != pending:
 		return nil, errOperationChanged
+	}
+	if operation.Mode != modeApply {
+		return nil, errUnsupportedMode
 	}
 	if request.Version == "" || request.Version != operation.Version || request.Confirmation != operation.Confirmation || !operation.savable(time.Now()) {
 		return nil, errOperationChanged

@@ -46,6 +46,19 @@
         "clusterID": {
             "type": "string"
         },
+        "commit": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "recipients": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "pattern": "^age1[02-9ac-hj-np-z]{58}$"
+                    }
+                }
+            }
+        },
         "credentialOrigin": {
             "type": "string"
         },

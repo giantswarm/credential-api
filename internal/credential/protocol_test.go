@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
+
 	"github.com/alicebob/miniredis/v2"
 	"github.com/giantswarm/mcp-oauth/security"
 	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
@@ -128,6 +130,8 @@ type protocolFixture struct {
 	idp          *identityProvider
 	standalone   *httptest.Server
 	managerToken string
+	commitKey    *age.X25519Identity
+	foreignKey   *age.X25519Identity
 	otherToken   string
 	redis        *miniredis.Miniredis
 	rootCAs      *x509.CertPool
@@ -177,7 +181,11 @@ func protocolSetup(t *testing.T) *protocolFixture {
 		f.browser.Handler().ServeHTTP(writer, request)
 	}))
 	t.Cleanup(f.standalone.Close)
-	f.service, err = New(Config{Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
+	f.commitKey, err = age.GenerateX25519Identity()
+	require.NoError(t, err)
+	f.foreignKey, err = age.GenerateX25519Identity()
+	require.NoError(t, err)
+	f.service, err = New(Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
 	require.NoError(t, err)
 	f.service.users, err = sharedk8s.NewUserClients(f.base, f.base.WrapTransport)
 	require.NoError(t, err)
@@ -310,11 +318,33 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		foreign := logged("", "refused-manager")
 		require.Equal(t, "Secret name outside the manager's prefixes", foreign[len(foreign)-1]["reason"])
 		require.Equal(t, "tenant-credential-connector-foreign", foreign[len(foreign)-1]["secret"])
-		creation = f.request("commit", "alice")
+		creation = f.request("commit-without-recipients", "alice")
 		creation.Mode = "commit"
-		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, _, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusBadRequest, status)
-		require.Contains(t, string(body), "only apply")
+		creation = f.request("commit-foreign-key", "alice")
+		creation.Mode, creation.Recipients = "commit", []string{f.commitKey.Recipient().String(), f.foreignKey.Recipient().String()}
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusForbidden, status)
+		require.NotContains(t, string(body), f.foreignKey.Recipient().String())
+		foreignKey := logged("", "refused-manager")
+		require.Equal(t, "recipient not on the installation's list", foreignKey[len(foreignKey)-1]["reason"])
+		require.Equal(t, "commit", foreignKey[len(foreignKey)-1]["mode"])
+		creation = f.request("commit", "alice")
+		creation.Mode, creation.Recipients = "commit", []string{f.commitKey.Recipient().String()}
+		committed := f.open(t, creation)
+		require.Equal(t, pending, committed.State)
+		alice, aliceToken := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
+		confirmation, err := f.service.Confirm(t.Context(), alice, aliceToken, committed.ID)
+		require.NoError(t, err)
+		_, err = f.service.Save(t.Context(), alice, aliceToken, committed.ID, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"value"`), "file": json.RawMessage(`"file"`)}})
+		require.ErrorIs(t, err, errUnsupportedMode)
+		applyOnly := f.service.configuration
+		applyOnly.CommitRecipients = nil
+		withoutKeys, err := New(applyOnly, f.base)
+		require.NoError(t, err)
+		_, err = withoutKeys.Open(t.Context(), managerIdentity, creation)
+		require.ErrorIs(t, err, errUnsupportedMode)
 		operation := f.open(t, f.request("cross-manager", "alice"))
 		status, _, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
 		require.Equal(t, http.StatusNotFound, status)

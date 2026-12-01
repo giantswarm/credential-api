@@ -14,6 +14,11 @@ tenancy: true
 platformNamespace: kagent
 managers: {}  # @schema additionalProperties: {type: array, items: {type: string}, minItems: 1}
 operationCapacity: 256
+# Commit mode encrypts a secret for a pull request the manager opens. recipients are the age public
+# keys it may encrypt for, today the installation's SOPS key, two during a rotation. Empty refuses
+# commit mode.
+commit:
+  recipients: []  # @schema item: string; itemPattern: ^age1[02-9ac-hj-np-z]{58}$
 # Audit records kept as ConfigMaps; with operationCapacity they must stay within the namespace's
 # ConfigMap quota of 4096. Every record is also written to the service log.
 auditCapacity: 2000
