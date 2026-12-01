@@ -79,7 +79,7 @@ func TestExpiredCleanupCannotDeleteAReusedOperationsFile(t *testing.T) {
 			require.Equal(t, before.UID, after.UID)
 			file, err := f.service.FetchFile(t.Context(), managerIdentity, reopened.ID)
 			require.NoError(t, err)
-			require.Equal(t, before.Data[fileKey], file)
+			require.Equal(t, before.Data[fileKey], file.Content)
 		})
 	}
 }

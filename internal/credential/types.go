@@ -48,9 +48,12 @@ const (
 )
 
 var (
-	errMalformedRequest      = errors.New("invalid credential request")
-	errDependencyUnavailable = errors.New("credential service unavailable")
-	errOperationGone         = errors.New("operation unavailable; restart from the original request")
+	errMalformedRequest         = errors.New("invalid credential request")
+	errDependencyUnavailable    = errors.New("credential service unavailable")
+	errFilePreconditionRequired = errors.New("acknowledgement requires the fetched file's ETag in If-Match")
+	errFilePreconditionInvalid  = errors.New("If-Match must contain explicit entity-tags; wildcard acknowledgements are unsupported")
+	errFilePreconditionFailed   = errors.New("file does not match the acknowledgement's If-Match")
+	errOperationGone            = errors.New("operation unavailable; restart from the original request")
 	// errNoSession answers a browser request without a valid session: none, an expired or
 	// unreadable one, or a sign-in flow that did not complete.
 	errNoSession = errors.New("not signed in; open the link you were sent to sign in")
@@ -148,6 +151,12 @@ type Status struct {
 	FileState string    `json:"fileState,omitempty" enum:"waiting,acknowledged,expired" doc:"A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."`
 	ExpiresAt time.Time `json:"expiresAt" doc:"When a pending operation expires."`
 	URL       string    `json:"url" doc:"The standalone page to give the person."`
+}
+
+// File carries ciphertext and its strong HTTP validator.
+type File struct {
+	Content []byte
+	ETag    string
 }
 
 type Confirmation struct {

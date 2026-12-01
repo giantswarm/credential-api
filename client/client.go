@@ -81,35 +81,48 @@ func (c *Client) Open(ctx context.Context, request Request) (Status, error) {
 	if err != nil {
 		return status, fmt.Errorf("credential-api: encode request: %w", err)
 	}
-	err = c.do(ctx, http.MethodPost, "/v1/operations", body, http.StatusCreated, &status)
+	err = c.do(ctx, http.MethodPost, "/v1/operations", body, http.StatusCreated, &status, "")
 	return status, err
 }
 
 // Status reads an operation the manager opened.
 func (c *Client) Status(ctx context.Context, id string) (Status, error) {
 	var status Status
-	err := c.do(ctx, http.MethodGet, operationPath(id), nil, http.StatusOK, &status)
+	err := c.do(ctx, http.MethodGet, operationPath(id), nil, http.StatusOK, &status, "")
 	return status, err
 }
 
 // FetchFile returns a complete commit operation's encrypted file, a SOPS-encrypted v1 Secret ready
-// to commit. It may be fetched again until AcknowledgeFile or expiry.
-func (c *Client) FetchFile(ctx context.Context, id string) ([]byte, error) {
-	var file []byte
-	err := c.do(ctx, http.MethodGet, operationPath(id)+"/file", nil, http.StatusOK, &file)
-	return file, err
+// to commit, with its strong ETag. It may be fetched again until AcknowledgeFile or expiry.
+func (c *Client) FetchFile(ctx context.Context, id string) (*File, error) {
+	var file File
+	err := c.do(ctx, http.MethodGet, operationPath(id)+"/file", nil, http.StatusOK, &file, "")
+	if err != nil {
+		return nil, err
+	}
+	if file.ETag == "" {
+		return nil, errors.New("credential-api: file response has no ETag")
+	}
+	return &file, nil
+}
+
+// File is a SOPS-encrypted Secret and the strong HTTP validator for acknowledging that file.
+type File struct {
+	Content []byte
+	ETag    string
 }
 
 // AcknowledgeFile reports that the manager no longer needs the encrypted file because its pull
-// request is open. The file is deleted. Acknowledging it again succeeds.
-func (c *Client) AcknowledgeFile(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, operationPath(id)+"/file", nil, http.StatusNoContent, nil)
+// request is open. etag must identify the file used in that pull request. The file is deleted;
+// acknowledging the same file again succeeds. A stale ETag returns HTTP 412.
+func (c *Client) AcknowledgeFile(ctx context.Context, id, etag string) error {
+	return c.do(ctx, http.MethodDelete, operationPath(id)+"/file", nil, http.StatusNoContent, nil, etag)
 }
 
 func operationPath(id string) string { return "/v1/operations/" + url.PathEscape(id) }
 
-// do sends one request. responseBody is a *[]byte for a raw body, a value to decode JSON into, or nil.
-func (c *Client) do(ctx context.Context, method, path string, body []byte, expectedStatus int, responseBody any) error {
+// do sends one request. responseBody is a *File for ciphertext and its ETag, a JSON value, or nil.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, expectedStatus int, responseBody any, ifMatch string) error {
 	token, err := c.tokenSource(ctx)
 	if err != nil {
 		return err
@@ -123,6 +136,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, expec
 		return fmt.Errorf("credential-api: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	if ifMatch != "" {
+		request.Header.Set("If-Match", ifMatch)
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -148,8 +164,8 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, expec
 	switch target := responseBody.(type) {
 	case nil:
 		return nil
-	case *[]byte:
-		*target = raw
+	case *File:
+		target.Content, target.ETag = raw, response.Header.Get("ETag")
 		return nil
 	default:
 		if err := json.Unmarshal(raw, target); err != nil {
