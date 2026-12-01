@@ -2,7 +2,7 @@ module github.com/giantswarm/credential-api
 
 go 1.26.10
 
-toolchain go1.26.11
+toolchain go1.27.4
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
