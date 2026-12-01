@@ -10,12 +10,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/metadata"
+	"k8s.io/client-go/metadata/metadatainformer"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/retry"
 )
 
-// Store holds metadata only. Resource versions serialize transitions across replicas.
+// Store owns every object in the service namespace: operations, the capacity ledger and audit
+// records. It holds metadata only; resource versions serialize transitions across replicas.
 type Store struct {
 	maps           typedcore.ConfigMapInterface
 	namespace      string
@@ -25,10 +29,36 @@ type Store struct {
 	auditRetention time.Duration
 }
 
-// removable reports whether a stored operation may be deleted: a pending one once it expired,
-// any other once its outcome has been visible to the manager for the retention period.
-func removable(operation *Operation, now time.Time) bool {
-	return !visible(operation, now)
+func newStore(admin kubernetes.Interface, names metadata.Interface, configuration Config) (*Store, error) {
+	operations := metadatainformer.NewFilteredMetadataInformer(names, corev1.SchemeGroupVersion.WithResource("configmaps"), configuration.Namespace, 0, cache.Indexers{}, func(options *metav1.ListOptions) {
+		options.LabelSelector = operationLabel + "=" + labelEnabled
+	}).Informer()
+	if err := operations.SetTransform(func(object any) (any, error) {
+		if item, ok := object.(*metav1.PartialObjectMetadata); ok {
+			item.ManagedFields, item.Annotations = nil, nil
+		}
+		return object, nil
+	}); err != nil {
+		return nil, errDependencyUnavailable
+	}
+	return &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), namespace: configuration.Namespace, operations: operations, capacity: configuration.Capacity, auditCapacity: configuration.AuditCapacity, auditRetention: configuration.AuditRetention}, nil
+}
+
+// Run keeps the names of stored operations in memory and removes expired operations and audit
+// records every interval, until ctx ends.
+func (s *Store) Run(ctx context.Context, interval time.Duration) {
+	go s.operations.RunWithContext(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.expireOperations(ctx)
+			s.pruneAudit(ctx)
+		}
+	}
 }
 
 func validOperationID(id string) bool {
@@ -71,18 +101,18 @@ func (s *Store) known(ctx context.Context, id string) bool {
 
 func (s *Store) read(ctx context.Context, id string) (*Operation, error) {
 	if !validOperationID(id) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	item, err := s.maps.Get(ctx, "credential-"+id, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	if err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	var operation Operation
 	if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.ID != id || item.Labels[operationLabel] != labelEnabled {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	operation.Version = item.ResourceVersion
 	return &operation, nil
@@ -91,7 +121,7 @@ func (s *Store) read(ctx context.Context, id string) (*Operation, error) {
 func (s *Store) put(ctx context.Context, operation *Operation) error {
 	body, err := json.Marshal(operation)
 	if err != nil || len(body) > 128*1024 {
-		return errInvalid
+		return errMalformedRequest
 	}
 	item := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-" + operation.ID, ResourceVersion: operation.Version, Labels: map[string]string{operationLabel: labelEnabled}}, Data: map[string]string{operationKey: string(body)}}
 	if operation.Version == "" {
@@ -100,10 +130,10 @@ func (s *Store) put(ctx context.Context, operation *Operation) error {
 		item, err = s.maps.Update(ctx, item, metav1.UpdateOptions{})
 	}
 	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
-		return errConflict
+		return errOperationChanged
 	}
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	operation.Version = item.ResourceVersion
 	return nil
@@ -113,13 +143,13 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	previous, err := s.read(ctx, operation.ID)
 	if err == nil {
 		if previous.Manager != operation.Manager || digest(previous.Create) != digest(operation.Create) {
-			return nil, errConflict
+			return nil, errOperationChanged
 		}
-		if !removable(previous, time.Now()) {
+		if !previous.removable(time.Now()) {
 			return previous, nil
 		}
 		operation.Version = previous.Version
-	} else if err != errNotFound {
+	} else if err != errOperationGone {
 		return nil, err
 	}
 	if err := s.reserve(ctx, operation); err != nil {
@@ -127,7 +157,7 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	}
 	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true", Limit: (1+retainedPerCapacity)*s.capacity + 2})
 	if err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	active := int64(0)
 	var retained []corev1.ConfigMap
@@ -136,11 +166,11 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 			continue
 		}
 		var existing Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &existing) != nil || (existing.State == pending && time.Now().Before(existing.ExpiresAt)) {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &existing) != nil || existing.active(time.Now()) {
 			active++
 			continue
 		}
-		if !removable(&existing, time.Now()) {
+		if !existing.removable(time.Now()) {
 			retained = append(retained, item)
 			continue
 		}
@@ -149,16 +179,16 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	}
 	s.trimRetained(ctx, retained, retainedPerCapacity*s.capacity)
 	if active >= s.capacity || items.Continue != "" {
-		return nil, errLimited
+		return nil, errRateLimited
 	}
 	if err := s.put(ctx, operation); err != nil {
-		if err == errConflict {
+		if err == errOperationChanged {
 			stored, err := s.read(ctx, operation.ID)
 			if err != nil {
 				return nil, err
 			}
 			if stored.Manager != operation.Manager || digest(stored.Create) != digest(operation.Create) {
-				return nil, errConflict
+				return nil, errOperationChanged
 			}
 			return stored, nil
 		}
@@ -172,13 +202,13 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 		item, err := s.maps.Get(ctx, "credential-capacity", metav1.GetOptions{})
 		fresh := apierrors.IsNotFound(err)
 		if err != nil && !fresh {
-			return errUnavailable
+			return errDependencyUnavailable
 		}
 		reservations := map[string]time.Time{}
 		if fresh {
 			item = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-capacity"}}
 		} else if json.Unmarshal([]byte(item.Data["reservations"]), &reservations) != nil {
-			return errUnavailable
+			return errDependencyUnavailable
 		}
 		for id, expires := range reservations {
 			if !time.Now().Before(expires) {
@@ -186,7 +216,7 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 			}
 		}
 		if _, held := reservations[operation.ID]; !held && int64(len(reservations)) >= s.capacity {
-			return errLimited
+			return errRateLimited
 		}
 		reservations[operation.ID] = operation.ExpiresAt
 		body, _ := json.Marshal(reservations)
@@ -198,11 +228,11 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 		}
 		return err
 	})
-	if err == errLimited {
-		return errLimited
+	if err == errRateLimited {
+		return errRateLimited
 	}
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	return nil
 }
@@ -216,7 +246,7 @@ func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, l
 	expiry := map[string]time.Time{}
 	for _, item := range retained {
 		var operation Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.State == saving || operation.State == uncertain {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.guarded() {
 			continue
 		}
 		expiry[item.Name] = operation.ExpiresAt
@@ -233,20 +263,6 @@ func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, l
 	}
 }
 
-func (s *Store) Expire(ctx context.Context, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.expireOperations(ctx)
-			s.pruneAudit(ctx)
-		}
-	}
-}
-
 func (s *Store) expireOperations(ctx context.Context) {
 	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true"})
 	if err != nil {
@@ -255,7 +271,7 @@ func (s *Store) expireOperations(ctx context.Context) {
 	}
 	for _, item := range items.Items {
 		var operation Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || !removable(&operation, time.Now()) {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || !operation.removable(time.Now()) {
 			continue
 		}
 		version := item.ResourceVersion
@@ -284,4 +300,14 @@ func (s *Store) pruneAudit(ctx context.Context) {
 			slog.Warn("delete credential audit record", "error", err)
 		}
 	}
+}
+
+// keepAudit stores a claimed write's audit event.
+func (s *Store) keepAudit(ctx context.Context, entry audit) error {
+	body, _ := json.Marshal(entry)
+	_, err := s.maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "audit-", Labels: map[string]string{auditLabel: labelEnabled, auditOperationLabel: entry.Operation}}, Immutable: new(true), Data: map[string]string{"audit": string(body)}}, metav1.CreateOptions{})
+	if err != nil {
+		return errDependencyUnavailable
+	}
+	return nil
 }

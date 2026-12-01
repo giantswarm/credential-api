@@ -191,7 +191,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	t.Cleanup(f.browser.Close)
 	watching, stopWatching := context.WithCancel(context.Background())
 	t.Cleanup(stopWatching)
-	go f.service.Watch(watching)
+	go f.service.Run(watching, time.Hour)
 	require.Eventually(t, f.service.store.operations.HasSynced, 10*time.Second, 50*time.Millisecond)
 	require.Eventually(t, func() bool { _, err := f.service.AuthenticateManager(t.Context(), f.managerToken); return err == nil }, 10*time.Second, 50*time.Millisecond)
 	f.installAdmission(t)
@@ -327,7 +327,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		revoked, err := New(revokedConfiguration, f.base)
 		require.NoError(t, err)
 		_, err = revoked.Confirm(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID)
-		require.ErrorIs(t, err, errNotFound)
+		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("browser apply", func(t *testing.T) {
 		origin := f.standalone.URL
@@ -406,15 +406,15 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		confirmation := Confirmation{Version: stored.Version, Confirmation: stored.Confirmation}
 		input := Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}}
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "editor", ""), operation.ID, input)
-		require.ErrorIs(t, err, errAskAdmin)
+		require.ErrorIs(t, err, errSecretWriteDenied)
 		require.Equal(t, "Secret write: Forbidden (403)", logged(operation.ID, "refused")[1]["reason"])
 		for _, person := range []Person{{Issuer: f.idp.server.URL, Subject: "admin"}, {Issuer: f.idp.server.URL + "/other", Subject: "editor"}} {
 			_, err := f.service.Confirm(t.Context(), person, "", operation.ID)
-			require.ErrorIs(t, err, errOtherPerson)
+			require.ErrorIs(t, err, errSignInMismatch)
 		}
 		require.Len(t, logged(operation.ID, "refused-owner"), 2)
 		_, err = f.service.Confirm(t.Context(), stored.Person, "not-a-token", operation.ID)
-		require.ErrorIs(t, err, errSignIn, "a token the API server rejects asks for a new sign-in, not an admin")
+		require.ErrorIs(t, err, errTokenRejected, "a token the API server rejects asks for a new sign-in, not an admin")
 		require.Equal(t, "access review: Unauthorized (401)", logged(operation.ID, "refused")[2]["reason"])
 
 		mallory := f.client(t)
@@ -423,10 +423,10 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		status, body, headers := protocolRequest(t, mallory, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 		require.Contains(t, string(body), "opened for another sign-in")
-		require.Contains(t, headers.Get("Set-Cookie"), "Max-Age=0", "another person's session ends, so a reload offers sign-in")
+		require.Contains(t, headers.Get("Set-Cookie"), "Max-Age=0", "another sign-in's session ends, so a reload offers sign-in")
 		status, body, _ = protocolRequest(t, mallory, http.MethodGet, f.standalone.URL+browserAPI+"/"+own.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
-		require.Contains(t, string(body), errOwner.Error())
+		require.Contains(t, string(body), errNoSession.Error())
 		users, err := sharedk8s.NewUserClients(f.base, nil)
 		require.NoError(t, err)
 		caller, err := users.ForToken(f.idp.token(t, "alice", ""))
@@ -485,17 +485,17 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation := f.open(t, f.request("cancel", "alice"))
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		require.ErrorIs(t, f.service.Cancel(t.Context(), stored.Person, stored.ID, "stale"), errConflict)
+		require.ErrorIs(t, f.service.Cancel(t.Context(), stored.Person, stored.ID, "stale"), errOperationChanged)
 		require.NoError(t, f.service.Cancel(t.Context(), stored.Person, stored.ID, stored.Version))
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation})
-		require.ErrorIs(t, err, errConflict)
+		require.ErrorIs(t, err, errOperationChanged)
 		operation = f.open(t, f.request("expiry", "alice"))
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		stored.ExpiresAt = time.Now().Add(-time.Second)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		_, err = f.service.Confirm(t.Context(), stored.Person, "", stored.ID)
-		require.ErrorIs(t, err, errNotFound)
+		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("concurrent saves and interrupted receipt", func(t *testing.T) {
 		operation := f.open(t, f.request("concurrent", "alice"))
@@ -516,7 +516,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		first, second := <-results, <-results
 		require.True(t, first == nil || second == nil)
 		for _, err := range []error{first, second} {
-			require.True(t, err == nil || err == errConflict || err == errUncertain)
+			require.True(t, err == nil || err == errOperationChanged || err == errOutcomeUncertain)
 		}
 		creation := f.request("lost-receipt", "alice")
 		operation = f.open(t, creation)
@@ -542,11 +542,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		input.Version = stored.Version
 		input.Confirmation = stored.Confirmation
 		_, err = interrupted.Save(t.Context(), stored.Person, token, stored.ID, input)
-		require.ErrorIs(t, err, errUncertain)
+		require.ErrorIs(t, err, errOutcomeUncertain)
 		restarted, err := New(f.service.configuration, f.base)
 		require.NoError(t, err)
 		_, err = restarted.Save(t.Context(), stored.Person, token, stored.ID, input)
-		require.ErrorIs(t, err, errUncertain)
+		require.ErrorIs(t, err, errOutcomeUncertain)
 		require.EqualValues(t, 1, writes.Load())
 		status, err := restarted.ManagerStatus(t.Context(), managerIdentity, stored.ID)
 		require.NoError(t, err)
@@ -573,7 +573,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = f.service.Save(t.Context(), stored.Person, token, first.ID, Save{Version: firstConfirmation.Version, Confirmation: firstConfirmation.Confirmation, Values: values})
 		require.NoError(t, err)
 		_, err = f.service.Save(t.Context(), stored.Person, token, second.ID, Save{Version: secondConfirmation.Version, Confirmation: secondConfirmation.Confirmation, Values: values})
-		require.ErrorIs(t, err, errConflict)
+		require.ErrorIs(t, err, errOperationChanged)
 	})
 	t.Run("audit failure recovers without another Secret write", func(t *testing.T) {
 		creation := f.request("audit-failure", "admin")
@@ -603,7 +603,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"file"`)}}
 		token := f.idp.token(t, "admin", "")
 		_, err = interrupted.Save(t.Context(), stored.Person, token, stored.ID, input)
-		require.ErrorIs(t, err, errUncertain)
+		require.ErrorIs(t, err, errOutcomeUncertain)
 		stored, err = f.service.store.read(t.Context(), stored.ID)
 		require.NoError(t, err)
 		require.NotEmpty(t, stored.AppliedVersion)
@@ -637,7 +637,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			if err == nil {
 				success++
 			} else {
-				require.ErrorIs(t, err, errLimited)
+				require.ErrorIs(t, err, errRateLimited)
 			}
 		}
 		require.Equal(t, 2, success)
@@ -653,7 +653,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
-		require.ErrorIs(t, err, errConflict)
+		require.ErrorIs(t, err, errOperationChanged)
 		stored.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		retained, err := f.service.ManagerStatus(t.Context(), managerIdentity, stored.ID)
@@ -679,7 +679,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored.ExpiresAt = time.Now().Add(-retention - time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		_, err = f.service.ManagerStatus(t.Context(), managerIdentity, stored.ID)
-		require.ErrorIs(t, err, errNotFound)
+		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("audit records only follow a claimed write", func(t *testing.T) {
 		operation := f.open(t, f.request("audit-bound", "alice"))
@@ -692,22 +692,22 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			for _, item := range items.Items {
 				var entry audit
 				require.NoError(t, json.Unmarshal([]byte(item.Data["audit"]), &entry))
-				outcomes = append(outcomes, entry.Outcome)
+				outcomes = append(outcomes, string(entry.Outcome))
 			}
 			return outcomes
 		}
 		stranger := Person{Issuer: f.idp.server.URL, Subject: "mallory"}
 		for range 10 {
 			_, err := f.service.Save(t.Context(), stranger, f.idp.token(t, "mallory", ""), stored.ID, Save{Version: stored.Version})
-			require.ErrorIs(t, err, errOtherPerson)
+			require.ErrorIs(t, err, errSignInMismatch)
 		}
 		valid := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}
 		token := f.idp.token(t, "alice", "")
 		for range 10 {
 			_, err := f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: "stale", Confirmation: stored.Confirmation, Values: valid})
-			require.ErrorIs(t, err, errConflict)
+			require.ErrorIs(t, err, errOperationChanged)
 			_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`1`)}})
-			require.ErrorIs(t, err, errInvalid)
+			require.ErrorIs(t, err, errMalformedRequest)
 		}
 		require.Empty(t, records(), "refusals are logged, not kept as ConfigMaps")
 		results := make(chan error, 16)
@@ -855,11 +855,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored.NamespaceUID = previous + ":organization-uid"
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		input.Version = stored.Version
-		secret := secretFor(stored, map[string][]byte{"client_id": []byte("id")})
+		secret := (&secretWrite{operation: stored}).secret(map[string][]byte{"client_id": []byte("id")})
 		_, err = f.admin.CoreV1().Secrets("tenant").Create(t.Context(), secret, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 		require.True(t, refused(err), "the write itself is refused, independent of the service's early check")
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, input)
-		require.ErrorIs(t, err, errConflict)
+		require.ErrorIs(t, err, errOperationChanged)
 
 		operation = f.open(t, f.request("annotated", "alice"))
 		stored, err = f.service.store.read(t.Context(), operation.ID)
@@ -952,7 +952,8 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		status, body, headers := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/app.css", nil, nil)
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, "text/css; charset=utf-8", headers.Get("Content-Type"))
-		require.Contains(t, string(body), "prefers-color-scheme:dark")
+		require.Contains(t, string(body), "--fg-primary:#002645", "the agent shell's text colour")
+		require.NotContains(t, string(body), "prefers-color-scheme", "the agent shell renders light only")
 
 		status, body, headers = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+strings.Repeat("0", 48), nil, nil)
 		require.Equal(t, http.StatusNotFound, status)
@@ -1013,11 +1014,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"` + sentinel + `"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"` + sentinel + `"`)}}
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "editor", ""), editor.ID, input)
-		require.ErrorIs(t, err, errAskAdmin)
+		require.ErrorIs(t, err, errSecretWriteDenied)
 		requireAudit(t, logged(editor.ID, "refused"), "save", "editor")
 
 		err = f.service.Cancel(t.Context(), stored.Person, editor.ID, "stale")
-		require.ErrorIs(t, err, errConflict)
+		require.ErrorIs(t, err, errOperationChanged)
 		requireAudit(t, logged(editor.ID, "refused"), "cancel", "editor")
 
 		for _, operation := range []string{stranger.ID, editor.ID} {

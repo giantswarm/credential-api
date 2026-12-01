@@ -38,21 +38,21 @@ func problem(err error) (int, string) {
 		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
 	}
 	switch {
-	case is(errInvalid, errMode):
+	case is(errMalformedRequest, errUnsupportedMode):
 		status = http.StatusBadRequest
-	case is(errOwner, errOtherPerson, errSignIn, errForbidden, errAskAdmin):
+	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied):
 		status = http.StatusForbidden
-	case is(errNotFound):
+	case is(errOperationGone):
 		status = http.StatusNotFound
-	case is(errConflict, errUncertain):
+	case is(errOperationChanged, errOutcomeUncertain):
 		status = http.StatusConflict
-	case is(errLimited):
+	case is(errRateLimited):
 		status = http.StatusTooManyRequests
 	default:
-		err = errUnavailable
+		err = errDependencyUnavailable
 	}
 	requestErrors.WithLabelValues(strconv.Itoa(status)).Inc()
-	if is(errAskAdmin) {
+	if is(errSecretWriteDenied) {
 		return status, "Ask an admin: your sign-in cannot write this Secret, so an admin must start setup with their own sign-in"
 	}
 	return status, err.Error()
@@ -72,7 +72,7 @@ func apiError(err error) error {
 // browserError ends the session when signing in again is the way forward, so a reload offers
 // the sign-in instead of repeating the refusal until the session expires.
 func (b *Browser) browserError(call *browserCall, err error) error {
-	if errors.Is(err, errOtherPerson) || errors.Is(err, errSignIn) {
+	if errors.Is(err, errSignInMismatch) || errors.Is(err, errTokenRejected) {
 		call.huma.AppendHeader("Set-Cookie", b.endSession(call.request.Context(), call.request, call.origin).String())
 	}
 	return apiError(err)
@@ -175,12 +175,12 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			request, _ := humago.Unwrap(ctx)
 			origin, _ := b.origin(request)
 			if !write && !validRead(request) {
-				refuse(ctx, errOwner)
+				refuse(ctx, errCrossSiteRequest)
 				return
 			}
 			session, err := b.session(request, origin)
 			if err == nil && write && !validWrite(request, session, origin) {
-				err = errOwner
+				err = errCrossSiteRequest
 			}
 			if err != nil {
 				refuse(ctx, err)
@@ -276,7 +276,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
 			origin, _ := b.origin(request)
 			if request.Header.Get("Origin") != origin || !validRead(request) {
-				respondError(writer, errOwner)
+				respondError(writer, errCrossSiteRequest)
 				return
 			}
 			http.SetCookie(writer, b.endSession(request.Context(), request, origin))
@@ -291,7 +291,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			"200": {Description: "Page.", Content: htmlContent},
 			"303": redirect("No session; redirect to sign-in."),
 			"400": {Description: "Not an operation link.", Content: htmlContent},
-			"403": {Description: "The session is another person's; the page offers a sign-in with another login.", Content: htmlContent},
+			"403": {Description: "The session is another sign-in than the operation's; the page offers a sign-in with another login.", Content: htmlContent},
 			"404": {Description: "Unknown or expired operation.", Content: htmlContent},
 		},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
@@ -299,7 +299,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			origin, _ := b.origin(request)
 			id := request.PathValue("id")
 			if !validOperationID(id) {
-				writeNotice(writer, errInvalid, noticeFor(errInvalid))
+				writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
 				return
 			}
 			session, err := b.session(request, origin)
@@ -310,10 +310,10 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			body, status := page, http.StatusOK
 			_, err = b.service.owned(request.Context(), session.Person, id)
 			switch {
-			case errors.Is(err, errOtherPerson):
-				b.service.refuse(request.Context(), nil, id, session.Person, "page", err)
+			case errors.Is(err, errSignInMismatch):
+				b.service.refuse(request.Context(), nil, id, session.Person, stepPage, err)
 				body, status = strings.Replace(page, "<body>", "<body "+otherLoginMarker+">", 1), http.StatusForbidden
-			case errors.Is(err, errNotFound):
+			case errors.Is(err, errOperationGone):
 				writeNotice(writer, err, noticeFor(err))
 				return
 			}
@@ -385,7 +385,7 @@ func (b *Browser) Handler() http.Handler {
 		writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		if !internalPath(request.URL.Path) {
 			if _, ok := b.origin(request); !ok {
-				respondError(writer, errInvalid)
+				respondError(writer, errMalformedRequest)
 				return
 			}
 		}

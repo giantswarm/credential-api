@@ -24,7 +24,7 @@ func TestFieldLimitsAndGoogleFiles(t *testing.T) {
 		{"secret": json.RawMessage(`"value"`), "count": json.RawMessage(`6`)},
 	} {
 		_, err := fieldValues(fields, values)
-		require.ErrorIs(t, err, errInvalid)
+		require.ErrorIs(t, err, errMalformedRequest)
 	}
 	data, err := fieldValues(fields, map[string]json.RawMessage{"secret": json.RawMessage(`"value"`), "enabled": json.RawMessage(`false`), "count": json.RawMessage(`2`)})
 	require.NoError(t, err)
@@ -53,12 +53,12 @@ func TestOriginAndSchemaBoundaries(t *testing.T) {
 	require.True(t, validOrigin("https://credentials.example.test:8443"))
 	require.True(t, validIssuer("https://issuer.example.test/dex"))
 	for _, field := range []Field{{Type: "object", WriteOnly: true}, {Type: "string"}, {Type: "file", WriteOnly: true, Format: "unknown"}, {Type: "number", WriteOnly: true, MinLength: 1}} {
-		require.ErrorIs(t, validateFields(Fields{Type: "object", Properties: map[string]Field{"value": field}}), errInvalid)
+		require.ErrorIs(t, validateFields(Fields{Type: "object", Properties: map[string]Field{"value": field}}), errMalformedRequest)
 	}
 }
 
 func TestBrowserRequiresSessionEncryption(t *testing.T) {
 	browser, err := NewBrowser(&Service{}, BrowserConfig{ClientID: "credential-api", ClientSecret: "synthetic", KubernetesAudience: "kubernetes", ValkeyURL: "redis://127.0.0.1:1"})
-	require.ErrorIs(t, err, errInvalid)
+	require.ErrorIs(t, err, errMalformedRequest)
 	require.Nil(t, browser)
 }

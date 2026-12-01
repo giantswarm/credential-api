@@ -50,17 +50,6 @@ func TestIDTokenClaimsFollowOIDCCore(t *testing.T) {
 	require.False(t, validIDTokenClaims(nil, "credential-api", "kubernetes", "nonce"))
 }
 
-func TestOutcomesStayVisibleForRetention(t *testing.T) {
-	now := time.Now()
-	expired := now.Add(-time.Minute)
-	require.False(t, visible(&Operation{State: pending, ExpiresAt: expired}, now))
-	require.True(t, visible(&Operation{State: pending, ExpiresAt: now.Add(time.Minute)}, now))
-	for _, state := range []string{complete, cancelled, uncertain, saving} {
-		require.True(t, visible(&Operation{State: state, ExpiresAt: expired}, now), state)
-		require.False(t, visible(&Operation{State: state, ExpiresAt: now.Add(-retention - time.Second)}, now), state)
-	}
-}
-
 func TestOperationIdentifiersNeedTheKey(t *testing.T) {
 	request := Create{RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}}
 	first := identifier([]byte(strings.Repeat("a", 32)), managerIdentity, request)
@@ -111,7 +100,7 @@ func TestNumbersKeepTheirExactText(t *testing.T) {
 		{"ratio": json.RawMessage(`"` + strings.Repeat("1", 65) + `"`)},
 	} {
 		_, err := fieldValues(fields, values)
-		require.ErrorIs(t, err, errInvalid, values)
+		require.ErrorIs(t, err, errMalformedRequest, values)
 	}
 }
 
