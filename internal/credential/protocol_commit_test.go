@@ -258,7 +258,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Len(t, logged(opened.ID, "file-fetched"), 2)
 
 		t.Setenv("SOPS_AGE_KEY", f.commitKey.String())
-		plain, err := decrypt.DataWithFormat(file, formats.Yaml)
+		plain, err := decrypt.DataWithFormat(file.Content, formats.Yaml)
 		require.NoError(t, err)
 		var secret corev1.Secret
 		require.NoError(t, yaml.Unmarshal(plain, &secret))
@@ -269,16 +269,16 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		reader.AddBranch(repository, "main", map[string][]byte{layout.SOPSConfigFile: []byte("creation_rules:\n  - path_regex: .*-secret\\.enc\\.yaml$\n    encrypted_regex: ^(data|stringData)$\n    age: " + f.commitKey.Recipient().String() + "\n")})
 		directory := layout.Directory{Location: provenance.Location{Repository: repository, Branch: "main", Directory: "management-clusters/protocol/organizations/example"}, Name: "model-manager"}
 		path := directory.ObjectFile("Secret", creation.Secret)
-		plan, err := layout.Build(t.Context(), reader, directory, map[string][]byte{path: file}, nil, layout.Encrypted(path))
+		plan, err := layout.Build(t.Context(), reader, directory, map[string][]byte{path: file.Content}, nil, layout.Encrypted(path))
 		require.NoError(t, err)
-		require.Equal(t, file, plan.Change().Files[path], "the file lands byte for byte")
+		require.Equal(t, file.Content, plan.Change().Files[path], "the file lands byte for byte")
 
-		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID))
-		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID), "acknowledging again changes nothing")
+		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID, file.ETag))
+		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID, file.ETag), "acknowledging again changes nothing")
 		noFile(t, opened.ID)
 		_, err = models.FetchFile(t.Context(), opened.ID)
 		require.Equal(t, gone, notFound(t, err), "a acknowledged file gets the same answer")
-		require.Error(t, connectors.AcknowledgeFile(t.Context(), opened.ID))
+		require.Error(t, connectors.AcknowledgeFile(t.Context(), opened.ID, file.ETag))
 		status, err = models.Status(t.Context(), opened.ID)
 		require.NoError(t, err)
 		require.Equal(t, client.FileAcknowledged, status.FileState)

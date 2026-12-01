@@ -314,7 +314,7 @@ func (s *Service) Withdraw(ctx context.Context, manager, id string) (*Status, er
 // FetchFile returns a complete commit operation's encrypted file to its manager until receipt is
 // acknowledged or the file expires. Unavailable files share one answer; dependency failures are
 // retryable.
-func (s *Service) FetchFile(ctx context.Context, manager, id string) ([]byte, error) {
+func (s *Service) FetchFile(ctx context.Context, manager, id string) (*File, error) {
 	operation, err := s.managed(ctx, manager, id)
 	var file []byte
 	if err == nil {
@@ -328,8 +328,10 @@ func (s *Service) FetchFile(ctx context.Context, manager, id string) ([]byte, er
 		return nil, errOperationGone
 	}
 	logEvent(operation, Person{}, outcomeFileFetched)
-	return file, nil
+	return &File{Content: file, ETag: fileETag(operation)}, nil
 }
+
+func fileETag(operation *Operation) string { return `"` + operation.WriteResourceVersion + `"` }
 
 func (s *Service) fetch(ctx context.Context, operation *Operation) ([]byte, error) {
 	if state := operation.fileAt(time.Now()); state != fileWaiting {
@@ -340,14 +342,14 @@ func (s *Service) fetch(ctx context.Context, operation *Operation) ([]byte, erro
 
 // AcknowledgeFile deletes a waiting file after its manager has opened the pull request carrying
 // it. Repeated acknowledgements succeed without another state change.
-func (s *Service) AcknowledgeFile(ctx context.Context, manager, id string) error {
+func (s *Service) AcknowledgeFile(ctx context.Context, manager, id string, ifMatch []string) error {
 	operation, err := s.managed(ctx, manager, id)
 	if err == nil {
-		err = s.acknowledgeFile(ctx, operation)
+		err = s.acknowledgeFile(ctx, operation, ifMatch)
 	}
 	if err != nil {
 		s.refuseFile(manager, operation, err)
-		if errors.Is(err, errDependencyUnavailable) {
+		if errors.Is(err, errDependencyUnavailable) || errors.Is(err, errFilePreconditionRequired) || errors.Is(err, errFilePreconditionFailed) || errors.Is(err, errFilePreconditionInvalid) {
 			return err
 		}
 		return errOperationGone
@@ -355,13 +357,16 @@ func (s *Service) AcknowledgeFile(ctx context.Context, manager, id string) error
 	return nil
 }
 
-func (s *Service) acknowledgeFile(ctx context.Context, operation *Operation) error {
-	switch state := operation.fileAt(time.Now()); state {
-	case fileAcknowledged:
-		return nil
-	case fileWaiting:
-	default:
+func (s *Service) acknowledgeFile(ctx context.Context, operation *Operation, ifMatch []string) error {
+	state := operation.fileAt(time.Now())
+	if state != fileAcknowledged && state != fileWaiting {
 		return refused(errOperationGone, fileRefusal(operation, state))
+	}
+	if err := matchFileETag(ifMatch, fileETag(operation)); err != nil {
+		return err
+	}
+	if state == fileAcknowledged {
+		return nil
 	}
 	if err := s.store.deleteFile(ctx, operation); err != nil {
 		return err

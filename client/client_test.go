@@ -19,8 +19,12 @@ func TestClientSendsTheTokenAndReadsProblems(t *testing.T) {
 		case "GET /v1/operations/abc":
 			_, _ = writer.Write([]byte(`{"id":"abc","state":"complete","mode":"commit","fileState":"waiting"}`))
 		case "GET /v1/operations/abc/file":
+			writer.Header().Set("ETag", `"file-version"`)
 			_, _ = writer.Write([]byte("apiVersion: v1\n"))
 		case "DELETE /v1/operations/abc/file":
+			if request.Header.Get("If-Match") != `"file-version"` {
+				t.Error("acknowledgement has no fetched ETag")
+			}
 			writer.WriteHeader(http.StatusNoContent)
 		default:
 			writer.Header().Set("Content-Type", "application/problem+json")
@@ -43,10 +47,10 @@ func TestClientSendsTheTokenAndReadsProblems(t *testing.T) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	file, err := client.FetchFile(ctx, "abc")
-	if err != nil || string(file) != "apiVersion: v1\n" {
-		t.Fatalf("fetch = %q, %v", file, err)
+	if err != nil || string(file.Content) != "apiVersion: v1\n" || file.ETag != `"file-version"` {
+		t.Fatalf("fetch = %+v, %v", file, err)
 	}
-	if err := client.AcknowledgeFile(ctx, "abc"); err != nil {
+	if err := client.AcknowledgeFile(ctx, "abc", file.ETag); err != nil {
 		t.Fatal(err)
 	}
 	_, err = client.FetchFile(ctx, "other")
@@ -73,6 +77,21 @@ func TestNewRefusesAnInvalidBase(t *testing.T) {
 	}
 }
 
+func TestFetchFileRequiresAnETag(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte("encrypted file"))
+	}))
+	t.Cleanup(server.Close)
+	client, err := New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := client.FetchFile(t.Context(), "abc")
+	if err == nil || file != nil {
+		t.Fatalf("file without ETag accepted: %+v, %v", file, err)
+	}
+}
+
 func TestClientRefusesRedirectsWithoutForwardingItsToken(t *testing.T) {
 	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -91,7 +110,7 @@ func TestClientRefusesRedirectsWithoutForwardingItsToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = client.AcknowledgeFile(t.Context(), "abc")
+			err = client.AcknowledgeFile(t.Context(), "abc", `"file-version"`)
 			var problem *Error
 			if !errors.As(err, &problem) || problem.Status != status || redirected {
 				t.Fatalf("redirect result: error=%v, target called=%v", err, redirected)
