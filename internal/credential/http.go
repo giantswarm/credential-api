@@ -38,12 +38,16 @@ func problem(err error) (int, string) {
 		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
 	}
 	switch {
-	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge):
+	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid):
 		status = http.StatusBadRequest
 	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied):
 		status = http.StatusForbidden
 	case is(errOperationGone):
 		status = http.StatusNotFound
+	case is(errFilePreconditionRequired):
+		status = http.StatusPreconditionRequired
+	case is(errFilePreconditionFailed):
+		status = http.StatusPreconditionFailed
 	case is(errOperationChanged, errOutcomeUncertain, errSecretExists):
 		status = http.StatusConflict
 	case is(errRateLimited):
@@ -117,7 +121,23 @@ type cancelOutput struct {
 
 type fileOutput struct {
 	ContentType string `header:"Content-Type"`
+	ETag        string `header:"ETag" doc:"Strong validator identifying this encrypted file; send it in If-Match when acknowledging receipt."`
 	Body        []byte
+}
+
+type acknowledgeFileInput struct {
+	ID      string   `path:"id" doc:"Operation ID."`
+	IfMatch []string `header:"If-Match" doc:"The explicit strong ETag returned by the file fetch. A wildcard is insufficient."`
+}
+
+func (input *acknowledgeFileInput) Resolve(ctx huma.Context) []error {
+	input.IfMatch = nil
+	ctx.EachHeader(func(name, value string) {
+		if strings.EqualFold(name, "If-Match") {
+			input.IfMatch = append(input.IfMatch, value)
+		}
+	})
+	return nil
 }
 
 type scriptOutput struct {
@@ -247,16 +267,16 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		if err != nil {
 			return nil, apiError(err)
 		}
-		return &fileOutput{ContentType: "application/yaml", Body: file}, nil
+		return &fileOutput{ContentType: "application/yaml", ETag: file.ETag, Body: file.Content}, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "acknowledgeFile", Method: http.MethodDelete, Path: managerAPI + "/{id}/file", Tags: managerTags,
 		Summary:     "Acknowledge receipt of the encrypted file once the pull request carrying it is open; the file is deleted.",
-		Description: "Acknowledging an acknowledged file again answers 204. Every case the fetch answers with 404 is a 404 here too.",
+		Description: "Send the fetched file's strong ETag in If-Match. A missing precondition answers 428; wildcard acknowledgements are unsupported and answer 400; a different or weak ETag answers 412. Acknowledging the same file again answers 204. Unknown, other-manager, incomplete, apply-mode and expired files answer 404.",
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager}, DefaultStatus: http.StatusNoContent,
-		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
-	}, func(ctx context.Context, input *operationPath) (*struct{}, error) {
-		if err := b.service.AcknowledgeFile(ctx, ctx.Value(managerKey).(string), input.ID); err != nil {
+		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusPreconditionRequired, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *acknowledgeFileInput) (*struct{}, error) {
+		if err := b.service.AcknowledgeFile(ctx, ctx.Value(managerKey).(string), input.ID, input.IfMatch); err != nil {
 			return nil, apiError(err)
 		}
 		return nil, nil

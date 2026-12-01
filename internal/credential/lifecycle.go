@@ -76,7 +76,7 @@ func (o *Operation) recoverable() bool { return o.guarded() && o.WriteResourceVe
 // is told apart from this one's.
 func (o *Operation) attempt() string { return o.SavingSince.UTC().Format(time.RFC3339Nano) }
 
-// fileExpiresAt is when a commit operation's file is deleted, fetched or not.
+// fileExpiresAt is when a waiting file becomes unavailable and due for cleanup.
 func (o *Operation) fileExpiresAt() time.Time { return o.ExpiresAt.Add(fileGrace) }
 
 // fileDue reports whether the operation's file may exist and must now be deleted.

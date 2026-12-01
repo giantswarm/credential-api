@@ -994,7 +994,7 @@ paths:
         - manager
   /v1/operations/{id}/file:
     delete:
-      description: Acknowledging an acknowledged file again answers 204. Every case the fetch answers with 404 is a 404 here too.
+      description: Send the fetched file's strong ETag in If-Match. A missing precondition answers 428; wildcard acknowledgements are unsupported and answer 400; a different or weak ETag answers 412. Acknowledging the same file again answers 204. Unknown, other-manager, incomplete, apply-mode and expired files answer 404.
       operationId: acknowledgeFile
       parameters:
         - description: Operation ID.
@@ -1004,9 +1004,25 @@ paths:
           schema:
             description: Operation ID.
             type: string
+        - description: The explicit strong ETag returned by the file fetch. A wildcard is insufficient.
+          in: header
+          name: If-Match
+          schema:
+            description: The explicit strong ETag returned by the file fetch. A wildcard is insufficient.
+            items:
+              type: string
+            type:
+              - array
+              - "null"
       responses:
         "204":
           description: No Content
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
         "403":
           content:
             application/problem+json:
@@ -1019,12 +1035,24 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Not Found
+        "412":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Precondition Failed
         "422":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unprocessable Entity
+        "428":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Precondition Required
         "500":
           content:
             application/problem+json:
@@ -1061,6 +1089,10 @@ paths:
           headers:
             Content-Type:
               schema:
+                type: string
+            ETag:
+              schema:
+                description: Strong validator identifying this encrypted file; send it in If-Match when acknowledging receipt.
                 type: string
         "403":
           content:
