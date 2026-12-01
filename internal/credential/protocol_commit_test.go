@@ -48,6 +48,7 @@ func (f *protocolFixture) abandon(t *testing.T, id string) *Operation {
 
 func (f *protocolFixture) commitMode(t *testing.T) {
 	t.Run("recovery failures", f.commitRecovery)
+	t.Run("admission and authorization", f.commitAdmission)
 	files := f.admin.CoreV1().Secrets("agent-platform-credential-api")
 	tenant := f.admin.CoreV1().Secrets("tenant")
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
@@ -74,8 +75,8 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Empty(t, stored.File)
 		refusals := logged(operation.ID, "refused")
 		require.Len(t, refusals, 2)
-		for _, refusal := range refusals {
-			require.Equal(t, "Secret write: Forbidden (403)", refusal["reason"])
+		for index, refusal := range refusals {
+			require.Equal(t, []string{"access review denied create on the Secret", "Secret write: Forbidden (403)"}[index], refusal["reason"])
 			require.Equal(t, modeCommit, refusal["mode"])
 		}
 		require.Empty(t, logged(operation.ID, "attempt"))

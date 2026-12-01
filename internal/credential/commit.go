@@ -2,6 +2,7 @@ package credential
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/giantswarm/gitops-commit/sopsenc"
@@ -38,7 +39,11 @@ type commitWrite struct {
 }
 
 func (w *commitWrite) confirm(ctx context.Context) (bool, error) {
-	return false, w.rights(ctx, nil)
+	err := w.review(ctx, "create")
+	if err == nil || !w.operation.Replace || !errors.Is(err, errSecretWriteDenied) {
+		return false, err
+	}
+	return false, w.review(ctx, "update")
 }
 
 // check proves the person's rights with the values, then encrypts them and checks the file.

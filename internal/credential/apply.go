@@ -37,7 +37,11 @@ func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite,
 // confirm checks that the person may write the Secret and pins the version a replacement writes
 // over.
 func (w *secretWrite) confirm(ctx context.Context) (bool, error) {
-	if err := w.review(ctx); err != nil {
+	verb := "create"
+	if w.operation.Replace {
+		verb = "update"
+	}
+	if err := w.review(ctx, verb); err != nil {
 		return false, err
 	}
 	if !w.operation.Replace || w.operation.ExpectedVersion != "" {
@@ -52,11 +56,7 @@ func (w *secretWrite) confirm(ctx context.Context) (bool, error) {
 }
 
 // review checks that the person may write the Secret at all.
-func (w *secretWrite) review(ctx context.Context) error {
-	verb := "create"
-	if w.operation.Replace {
-		verb = "update"
-	}
+func (w *secretWrite) review(ctx context.Context, verb string) error {
 	allowed, err := sharedk8s.ReviewAccess(ctx, w.person, authorizationv1.ResourceAttributes{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, Name: w.operation.Secret})
 	if apierrors.IsUnauthorized(err) {
 		return refused(errTokenRejected, "access review: "+statusReason(err))
