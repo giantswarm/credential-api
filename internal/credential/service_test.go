@@ -3,8 +3,12 @@ package credential
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+
+	"filippo.io/age"
+	"k8s.io/client-go/rest"
 
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -65,6 +69,32 @@ func TestAuthenticateManagerReviewsVerifiedSubject(t *testing.T) {
 				require.Empty(t, manager)
 			}
 			require.Equal(t, 1, reviews)
+		})
+	}
+}
+
+func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
+	key, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", Tenancy: true, Capacity: 1, AuditCapacity: 1, AuditRetention: time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	for name, test := range map[string]struct {
+		recipients []string
+		valid      bool
+	}{
+		"none":               {valid: true},
+		"an age key":         {recipients: []string{key.Recipient().String()}, valid: true},
+		"not an age key":     {recipients: []string{"ssh-ed25519 AAAA"}},
+		"an age private key": {recipients: []string{key.String()}},
+		"an empty entry":     {recipients: []string{""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configuration.CommitRecipients = test.recipients
+			_, err := New(configuration, &rest.Config{Host: "https://kubernetes.example.test"})
+			if test.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errMalformedRequest)
+			}
 		})
 	}
 }

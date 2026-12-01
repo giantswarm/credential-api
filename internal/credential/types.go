@@ -57,7 +57,7 @@ var (
 	errManagerRefused    = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
 	errSecretWriteDenied = errors.New("person may not write the Secret")
 	errOutcomeUncertain  = errors.New("save outcome is uncertain; no unconditional retry is permitted")
-	errUnsupportedMode   = errors.New("unsupported mode: only apply is available")
+	errUnsupportedMode   = errors.New("unsupported mode: apply, or commit where the installation allows it")
 	errRateLimited       = errors.New("too many requests; try again shortly")
 )
 
@@ -105,7 +105,8 @@ type Create struct {
 	Organization string     `json:"organization,omitempty" doc:"The organization that owns the namespace; empty when tenancy is off."`
 	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
 	Secret       string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes."`
-	Mode         string     `json:"mode" doc:"Must be apply."`
+	Mode         string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
+	Recipients   []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
 	Replace      bool       `json:"replace,omitempty" doc:"Replace an existing Secret instead of creating one."`
 	Fields       Fields     `json:"fields" doc:"The values to ask for."`
 	Consumers    []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
