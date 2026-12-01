@@ -293,7 +293,7 @@ func (s *Store) expireOperations(ctx context.Context) {
 // expireFile deletes an operation's file by name and records that it is gone. A failure leaves
 // the record waiting, so the next pass tries again.
 func (s *Store) expireFile(ctx context.Context, operation *Operation) {
-	if err := s.deleteFile(ctx, operation.ID); err != nil {
+	if err := s.deleteFile(ctx, operation); err != nil {
 		slog.Warn("delete expired credential file", "operation", operation.ID, "error", reasonOf(err))
 		return
 	}
@@ -325,7 +325,7 @@ func (s *Store) keepFile(ctx context.Context, operation *Operation, file []byte)
 		if readErr != nil || found {
 			return version, readErr
 		}
-		if err := s.deleteFile(ctx, operation.ID); err != nil {
+		if err := s.deleteFile(ctx, operation); err != nil {
 			return "", err
 		}
 		created, err = s.secrets.Create(ctx, secret, metav1.CreateOptions{})
@@ -374,8 +374,24 @@ func (s *Store) readFile(ctx context.Context, operation *Operation) ([]byte, err
 	return secret.Data[fileKey], nil
 }
 
-func (s *Store) deleteFile(ctx context.Context, id string) error {
-	err := s.secrets.Delete(ctx, fileName(id), metav1.DeleteOptions{})
+// deleteFile fences the operation record and the file instance, so a stale caller cannot delete
+// a file belonging to a later save under the same operation ID.
+func (s *Store) deleteFile(ctx context.Context, operation *Operation) error {
+	secret, err := s.secrets.Get(ctx, fileName(operation.ID), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return refused(errDependencyUnavailable, "file read before delete: "+statusReason(err))
+	}
+	current, err := s.read(ctx, operation.ID)
+	if err != nil {
+		return err
+	}
+	if current.Version != operation.Version {
+		return refused(errDependencyUnavailable, "operation changed before file deletion")
+	}
+	err = s.secrets.Delete(ctx, secret.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion}})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return refused(errDependencyUnavailable, "file delete: "+statusReason(err))
 	}

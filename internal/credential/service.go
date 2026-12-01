@@ -363,7 +363,7 @@ func (s *Service) acknowledgeFile(ctx context.Context, operation *Operation) err
 	default:
 		return refused(errOperationGone, fileRefusal(operation, state))
 	}
-	if err := s.store.deleteFile(ctx, operation.ID); err != nil {
+	if err := s.store.deleteFile(ctx, operation); err != nil {
 		return err
 	}
 	operation.FileState = fileAcknowledged
