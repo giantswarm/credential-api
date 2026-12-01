@@ -7,7 +7,7 @@ toolchain go1.27.4
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
-	github.com/giantswarm/mcp-oauth v1.24.0
+	github.com/giantswarm/mcp-oauth v1.25.0
 	github.com/giantswarm/mcp-toolkit v0.17.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
@@ -24,6 +24,7 @@ require (
 )
 
 require (
+	code.dny.dev/ssrf v0.3.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
