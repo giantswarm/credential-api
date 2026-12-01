@@ -148,8 +148,7 @@ func run(configurationFile, secretDirectory, address, metricsAddress string) err
 	metricsServer := &http.Server{Addr: metricsAddress, Handler: metrics, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	go service.Expire(ctx, interval)
-	go service.Watch(ctx)
+	go service.Run(ctx, interval)
 	server := &http.Server{Addr: address, Handler: browser.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
 	// Readiness fails first so endpoints stop routing here, then both listeners drain.
 	serving, stopServing := context.WithCancel(context.Background())

@@ -10,12 +10,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/metadata"
+	"k8s.io/client-go/metadata/metadatainformer"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/retry"
 )
 
-// Store holds metadata only. Resource versions serialize transitions across replicas.
+// Store owns every object in the service namespace: operations, the capacity ledger and audit
+// records. It holds metadata only; resource versions serialize transitions across replicas.
 type Store struct {
 	maps           typedcore.ConfigMapInterface
 	namespace      string
@@ -25,10 +29,36 @@ type Store struct {
 	auditRetention time.Duration
 }
 
-// removable reports whether a stored operation may be deleted: a pending one once it expired,
-// any other once its outcome has been visible to the manager for the retention period.
-func removable(operation *Operation, now time.Time) bool {
-	return !visible(operation, now)
+func newStore(admin kubernetes.Interface, names metadata.Interface, configuration Config) (*Store, error) {
+	operations := metadatainformer.NewFilteredMetadataInformer(names, corev1.SchemeGroupVersion.WithResource("configmaps"), configuration.Namespace, 0, cache.Indexers{}, func(options *metav1.ListOptions) {
+		options.LabelSelector = operationLabel + "=" + labelEnabled
+	}).Informer()
+	if err := operations.SetTransform(func(object any) (any, error) {
+		if item, ok := object.(*metav1.PartialObjectMetadata); ok {
+			item.ManagedFields, item.Annotations = nil, nil
+		}
+		return object, nil
+	}); err != nil {
+		return nil, errDependencyUnavailable
+	}
+	return &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), namespace: configuration.Namespace, operations: operations, capacity: configuration.Capacity, auditCapacity: configuration.AuditCapacity, auditRetention: configuration.AuditRetention}, nil
+}
+
+// Run keeps the names of stored operations in memory and removes expired operations and audit
+// records every interval, until ctx ends.
+func (s *Store) Run(ctx context.Context, interval time.Duration) {
+	go s.operations.RunWithContext(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.expireOperations(ctx)
+			s.pruneAudit(ctx)
+		}
+	}
 }
 
 func validOperationID(id string) bool {
@@ -115,7 +145,7 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 		if previous.Manager != operation.Manager || digest(previous.Create) != digest(operation.Create) {
 			return nil, errOperationChanged
 		}
-		if !removable(previous, time.Now()) {
+		if !previous.removable(time.Now()) {
 			return previous, nil
 		}
 		operation.Version = previous.Version
@@ -136,11 +166,11 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 			continue
 		}
 		var existing Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &existing) != nil || (existing.State == pending && time.Now().Before(existing.ExpiresAt)) {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &existing) != nil || existing.active(time.Now()) {
 			active++
 			continue
 		}
-		if !removable(&existing, time.Now()) {
+		if !existing.removable(time.Now()) {
 			retained = append(retained, item)
 			continue
 		}
@@ -216,7 +246,7 @@ func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, l
 	expiry := map[string]time.Time{}
 	for _, item := range retained {
 		var operation Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.State == saving || operation.State == uncertain {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.guarded() {
 			continue
 		}
 		expiry[item.Name] = operation.ExpiresAt
@@ -233,20 +263,6 @@ func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, l
 	}
 }
 
-func (s *Store) Expire(ctx context.Context, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.expireOperations(ctx)
-			s.pruneAudit(ctx)
-		}
-	}
-}
-
 func (s *Store) expireOperations(ctx context.Context) {
 	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true"})
 	if err != nil {
@@ -255,7 +271,7 @@ func (s *Store) expireOperations(ctx context.Context) {
 	}
 	for _, item := range items.Items {
 		var operation Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || !removable(&operation, time.Now()) {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || !operation.removable(time.Now()) {
 			continue
 		}
 		version := item.ResourceVersion
@@ -284,4 +300,14 @@ func (s *Store) pruneAudit(ctx context.Context) {
 			slog.Warn("delete credential audit record", "error", err)
 		}
 	}
+}
+
+// keepAudit stores a claimed write's audit event.
+func (s *Store) keepAudit(ctx context.Context, entry audit) error {
+	body, _ := json.Marshal(entry)
+	_, err := s.maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "audit-", Labels: map[string]string{auditLabel: labelEnabled, auditOperationLabel: entry.Operation}}, Immutable: new(true), Data: map[string]string{"audit": string(body)}}, metav1.CreateOptions{})
+	if err != nil {
+		return errDependencyUnavailable
+	}
+	return nil
 }
