@@ -384,7 +384,7 @@ func fileRefusal(operation *Operation, state string) string {
 	return "file " + state
 }
 
-// refuseFile logs a refused fetch or confirmation with its reason; operation is nil when it could
+// refuseFile logs a refused fetch or acknowledgement with its reason; operation is nil when it could
 // not be read for the manager.
 func (s *Service) refuseFile(manager string, operation *Operation, err error) {
 	var request *Create
