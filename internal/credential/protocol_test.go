@@ -295,17 +295,24 @@ var readHeaders = map[string]string{requestHeader: "1"}
 func TestRealAuthenticatedProtocol(t *testing.T) {
 	f := protocolSetup(t)
 	t.Run("manager boundaries", func(t *testing.T) {
+		logged := auditLog(t)
 		for _, token := range []string{f.manager(t, "unlisted", "credential-api"), f.manager(t, "models", "wrong-audience")} {
 			status, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", f.request("manager-check", "alice"), map[string]string{"Authorization": "Bearer " + token})
 			require.Equal(t, http.StatusForbidden, status)
 		}
+		require.Equal(t, "not a listed manager", logged("", "refused-manager")[0]["reason"])
 		creation := f.request("foreign", "alice")
 		creation.Secret = "tenant-credential-connector-foreign"
-		status, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusForbidden, status)
+		require.Contains(t, string(body), "manager refused")
+		require.NotContains(t, string(body), "Ask an admin")
+		foreign := logged("", "refused-manager")
+		require.Equal(t, "Secret name outside the manager's prefixes", foreign[len(foreign)-1]["reason"])
+		require.Equal(t, "tenant-credential-connector-foreign", foreign[len(foreign)-1]["secret"])
 		creation = f.request("commit", "alice")
 		creation.Mode = "commit"
-		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusBadRequest, status)
 		require.Contains(t, string(body), "only apply")
 		operation := f.open(t, f.request("cross-manager", "alice"))
@@ -382,22 +389,44 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		}
 	})
 	t.Run("owner and RBAC", func(t *testing.T) {
+		logged := auditLog(t)
 		operation := f.open(t, f.request("editor", "editor"))
 		client := f.client(t)
 		f.login(t, client, f.standalone.URL, operation.ID, "editor")
 		status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
-		require.Contains(t, string(body), "Ask an admin")
+		require.Contains(t, string(body), "Ask an admin: your sign-in cannot write this Secret")
+		denied := logged(operation.ID, "refused")
+		require.Len(t, denied, 1)
+		require.Equal(t, "access review denied create on the Secret", denied[0]["reason"])
+		require.Equal(t, "editor", denied[0]["person_subject"])
+		require.Equal(t, "tenant-credential-model-editor", denied[0]["secret"])
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		confirmation := Confirmation{Version: stored.Version, Confirmation: stored.Confirmation}
 		input := Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}}
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "editor", ""), operation.ID, input)
-		require.ErrorIs(t, err, errForbidden)
+		require.ErrorIs(t, err, errAskAdmin)
+		require.Equal(t, "Secret write: Forbidden (403)", logged(operation.ID, "refused")[1]["reason"])
 		for _, person := range []Person{{Issuer: f.idp.server.URL, Subject: "admin"}, {Issuer: f.idp.server.URL + "/other", Subject: "editor"}} {
 			_, err := f.service.Confirm(t.Context(), person, "", operation.ID)
-			require.ErrorIs(t, err, errOwner)
+			require.ErrorIs(t, err, errOtherPerson)
 		}
+		require.Len(t, logged(operation.ID, "refused-owner"), 2)
+		_, err = f.service.Confirm(t.Context(), stored.Person, "not-a-token", operation.ID)
+		require.ErrorIs(t, err, errSignIn, "a token the API server rejects asks for a new sign-in, not an admin")
+		require.Equal(t, "access review: Unauthorized (401)", logged(operation.ID, "refused")[2]["reason"])
+
+		mallory := f.client(t)
+		own := f.open(t, f.request("mallory", "mallory"))
+		f.login(t, mallory, f.standalone.URL, own.ID, "mallory")
+		status, body, headers := protocolRequest(t, mallory, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
+		require.Equal(t, http.StatusForbidden, status)
+		require.Contains(t, string(body), "opened for another sign-in")
+		require.Contains(t, headers.Get("Set-Cookie"), "Max-Age=0", "another person's session ends, so a reload offers sign-in")
+		status, body, _ = protocolRequest(t, mallory, http.MethodGet, f.standalone.URL+browserAPI+"/"+own.ID, nil, readHeaders)
+		require.Equal(t, http.StatusForbidden, status)
+		require.Contains(t, string(body), errOwner.Error())
 		users, err := sharedk8s.NewUserClients(f.base, nil)
 		require.NoError(t, err)
 		caller, err := users.ForToken(f.idp.token(t, "alice", ""))
@@ -670,7 +699,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stranger := Person{Issuer: f.idp.server.URL, Subject: "mallory"}
 		for range 10 {
 			_, err := f.service.Save(t.Context(), stranger, f.idp.token(t, "mallory", ""), stored.ID, Save{Version: stored.Version})
-			require.ErrorIs(t, err, errOwner)
+			require.ErrorIs(t, err, errOtherPerson)
 		}
 		valid := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}
 		token := f.idp.token(t, "alice", "")

@@ -44,12 +44,34 @@ var (
 	errUnavailable = errors.New("credential service unavailable")
 	errNotFound    = errors.New("operation unavailable; restart from the original request")
 	errOwner       = errors.New("use the original sign-in; sharing a link does not transfer an operation")
+	errOtherPerson = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
+	errSignIn      = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
 	errConflict    = errors.New("operation changed; refresh the confirmation")
-	errForbidden   = errors.New("credential authorization refused")
+	errForbidden   = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
+	errAskAdmin    = errors.New("person may not write the Secret")
 	errUncertain   = errors.New("save outcome is uncertain; no unconditional retry is permitted")
 	errMode        = errors.New("unsupported mode: only apply is available")
 	errLimited     = errors.New("too many requests; try again shortly")
 )
+
+// refusal keeps why a call was refused for the log. Callers and people see only answer, so the
+// reason may name Kubernetes status reasons and checks but never a value or token.
+type refusal struct {
+	answer error
+	reason string
+}
+
+func (r *refusal) Error() string { return r.answer.Error() }
+func (r *refusal) Unwrap() error { return r.answer }
+
+func refused(answer error, reason string) error { return &refusal{answer: answer, reason: reason} }
+
+func reasonOf(err error) string {
+	if r, ok := errors.AsType[*refusal](err); ok {
+		return r.reason
+	}
+	return err.Error()
+}
 
 type Person struct {
 	Issuer  string `json:"issuer" doc:"HTTPS issuer URL of the person's sign-in."`
