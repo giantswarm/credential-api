@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,6 +130,7 @@ var (
 		{Name: "Origin", In: inHeader, Required: true, Description: "The exact origin of the host serving the page.", Schema: &huma.Schema{Type: huma.TypeString}},
 		{Name: "X-CSRF-Token", In: inHeader, Required: true, Description: "The csrf value from the confirmation.", Schema: &huma.Schema{Type: huma.TypeString}},
 	}
+	htmlContent    = map[string]*huma.MediaType{"text/html": {}}
 	readParameters = []*huma.Param{
 		{Name: requestHeader, In: inHeader, Required: true, Description: "Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.", Schema: &huma.Schema{Type: huma.TypeString, Enum: []any{"1"}}},
 	}
@@ -260,19 +260,66 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		return &scriptOutput{ContentType: "text/javascript", Body: []byte(script)}, nil
 	})
 	huma.Register(api, huma.Operation{
-		OperationID: "page", Method: http.MethodGet, Path: browserPrefix + "/{id}", Tags: browserTags,
-		Summary:    "The page that shows the confirmation and takes the values.",
-		Parameters: []*huma.Param{{Name: "id", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}},
-		Responses:  map[string]*huma.Response{"200": {Description: "Page.", Content: map[string]*huma.MediaType{"text/html": {}}}, "303": redirect("No session; redirect to sign-in.")},
+		OperationID: "pageStyle", Method: http.MethodGet, Path: browserPrefix + "/app.css", Tags: browserTags,
+		Summary:   "The page's stylesheet.",
+		Responses: map[string]*huma.Response{"200": {Description: "Stylesheet.", Content: map[string]*huma.MediaType{"text/css": {}}}},
+	}, func(context.Context, *struct{}) (*scriptOutput, error) {
+		return &scriptOutput{ContentType: "text/css; charset=utf-8", Body: []byte(style)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "signOut", Method: http.MethodPost, Path: browserPrefix + "/signout", Tags: browserTags,
+		Summary:     "End the session, so the person can sign in with another login.",
+		Description: "Only the page's own request is accepted: the exact origin, X-Credential-Request: 1 and not cross-site.",
+		Parameters:  append([]*huma.Param{{Name: "Origin", In: inHeader, Required: true, Description: "The exact origin of the host serving the page.", Schema: &huma.Schema{Type: huma.TypeString}}}, readParameters...),
+		Responses:   map[string]*huma.Response{"204": {Description: "Session ended."}, "403": {Description: "Not the page's own request."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
 			origin, _ := b.origin(request)
-			if _, err := b.session(request, origin); err != nil {
-				http.Redirect(writer, request, browserPrefix+"/signin?"+url.Values{operationKey: {request.PathValue("id")}}.Encode(), http.StatusSeeOther)
+			if request.Header.Get("Origin") != origin || !validRead(request) {
+				respondError(writer, errOwner)
+				return
+			}
+			http.SetCookie(writer, b.endSession(request.Context(), request, origin))
+			writer.WriteHeader(http.StatusNoContent)
+		}), nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "page", Method: http.MethodGet, Path: browserPrefix + "/{id}", Tags: browserTags,
+		Summary:    "The page that shows the confirmation and takes the values.",
+		Parameters: []*huma.Param{{Name: "id", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Page.", Content: htmlContent},
+			"303": redirect("No session; redirect to sign-in."),
+			"400": {Description: "Not an operation link.", Content: htmlContent},
+			"403": {Description: "The session is another person's; the page offers a sign-in with another login.", Content: htmlContent},
+			"404": {Description: "Unknown or expired operation.", Content: htmlContent},
+		},
+	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
+		return raw(func(writer http.ResponseWriter, request *http.Request) {
+			origin, _ := b.origin(request)
+			id := request.PathValue("id")
+			if !validOperationID(id) {
+				writeNotice(writer, errInvalid, noticeFor(errInvalid))
+				return
+			}
+			session, err := b.session(request, origin)
+			if err != nil {
+				http.Redirect(writer, request, signInAgain(id), http.StatusSeeOther)
+				return
+			}
+			body, status := page, http.StatusOK
+			_, err = b.service.owned(request.Context(), session.Person, id)
+			switch {
+			case errors.Is(err, errOtherPerson):
+				b.service.refuse(request.Context(), nil, id, session.Person, "page", err)
+				body, status = strings.Replace(page, "<body>", "<body "+otherLoginMarker+">", 1), http.StatusForbidden
+			case errors.Is(err, errNotFound):
+				writeNotice(writer, err, noticeFor(err))
 				return
 			}
 			writer.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = writer.Write([]byte(page))
+			writer.WriteHeader(status)
+			_, _ = writer.Write([]byte(body))
 		}), nil
 	})
 	huma.Register(api, huma.Operation{

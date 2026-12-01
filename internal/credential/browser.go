@@ -274,29 +274,29 @@ func (b *Browser) session(request *http.Request, origin string) (*browserSession
 func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, origin string) {
 	operation := request.URL.Query().Get("operation")
 	if !validOperationID(operation) {
-		respondError(writer, errInvalid)
+		writeNotice(writer, errInvalid, noticeFor(errInvalid))
 		return
 	}
 	// The shared bucket guards the API server, so an operation the watch does not know never
 	// spends it: random identifiers cannot lock people out.
 	if !b.service.store.known(request.Context(), operation) {
-		respondError(writer, errNotFound)
+		writeNotice(writer, errNotFound, noticeFor(errNotFound))
 		return
 	}
 	if !b.signIns.Allow() {
 		// The bucket refills at signIn.rate per second (RFC 6585, RFC 9110 section 10.2.3).
 		writer.Header().Set("Retry-After", "1")
-		respondError(writer, errLimited)
+		writeNotice(writer, errLimited, noticeFor(errLimited))
 		return
 	}
 	if _, err := b.service.store.read(request.Context(), operation); err != nil {
-		respondError(writer, err)
+		writeNotice(writer, err, noticeFor(err))
 		return
 	}
 	flow := browserFlow{Origin: origin, State: randomToken(), Verifier: oauth2.GenerateVerifier(), Nonce: randomToken(), Operation: operation, Expires: time.Now().Add(5 * time.Minute)}
 	key := randomToken()
 	if b.keep(request.Context(), cacheKey("flow", origin, key), flow, 5*time.Minute) != nil {
-		respondError(writer, errUnavailable)
+		writeNotice(writer, errUnavailable, noticeFor(errUnavailable))
 		return
 	}
 	b.cookie(writer, origin, flowCookie, key, 300)
@@ -308,18 +308,24 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	flowBinding, ok := b.readCookie(request, origin, flowCookie)
 	if !ok {
 		signIns.WithLabelValues("refused").Inc()
-		respondError(writer, errOwner)
+		writeNotice(writer, errOwner, noticeFor(errOwner))
 		return
 	}
 	var flow browserFlow
 	if err := b.load(request.Context(), cacheKey("flow", origin, flowBinding), &flow, true); err != nil {
 		signIns.WithLabelValues("refused").Inc()
-		respondError(writer, err)
+		writeNotice(writer, err, noticeFor(err))
 		return
+	}
+	// Past this point the operation is known, so every refusal offers a new sign-in for it.
+	retry := func(err error) {
+		n := noticeFor(err)
+		n.SignIn = signInAgain(flow.Operation)
+		writeNotice(writer, err, n)
 	}
 	if flow.Origin != origin || !time.Now().Before(flow.Expires) || subtle.ConstantTimeCompare([]byte(flow.State), []byte(request.URL.Query().Get("state"))) != 1 || request.URL.Query().Get("code") == "" || request.URL.Query().Has("error") {
 		signIns.WithLabelValues("refused").Inc()
-		respondError(writer, errOwner)
+		retry(errOwner)
 		return
 	}
 	b.cookie(writer, origin, flowCookie, "", -1)
@@ -327,20 +333,20 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	token, err := provider.ExchangeCode(request.Context(), request.URL.Query().Get("code"), flow.Verifier)
 	if err != nil {
 		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errOwner, "sign-in code exchange failed"))
-		respondError(writer, errOwner)
+		retry(errOwner)
 		return
 	}
 	idToken, _ := token.Extra("id_token").(string)
 	uri, err := provider.JWKSURI(request.Context())
 	if err != nil {
-		respondError(writer, errOwner)
+		retry(errOwner)
 		return
 	}
 	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID, b.configuration.KubernetesAudience})
 	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, b.configuration.KubernetesAudience, flow.Nonce) {
 		signIns.WithLabelValues("refused").Inc()
 		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errOwner, "ID token failed validation"))
-		respondError(writer, errOwner)
+		retry(errOwner)
 		return
 	}
 	expires := time.Now().Add(lifetime)
@@ -348,18 +354,22 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		expires = claims.Expiry.Time()
 	}
 	if !time.Now().Add(time.Second).Before(expires) {
-		respondError(writer, errOwner)
+		retry(errOwner)
 		return
 	}
 	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
 	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
 		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, "signin", err)
-		respondError(writer, err)
+		if errors.Is(err, errOtherPerson) {
+			writeNotice(writer, err, otherLoginNotice(flow.Operation))
+			return
+		}
+		writeNotice(writer, err, noticeFor(err))
 		return
 	}
 	key := randomToken()
 	if b.keep(request.Context(), cacheKey("session", origin, key), session, time.Until(expires)) != nil {
-		respondError(writer, errUnavailable)
+		retry(errUnavailable)
 		return
 	}
 	b.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))
