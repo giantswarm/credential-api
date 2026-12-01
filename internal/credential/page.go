@@ -253,19 +253,19 @@ func signInAgain(operation string) string {
 // noticeFor says what err means to the person on a browser route.
 func noticeFor(err error) notice {
 	switch {
-	case errors.Is(err, errOtherSignIn):
+	case errors.Is(err, errSignInMismatch):
 		return otherLoginNotice("")
-	case errors.Is(err, errSignIn):
+	case errors.Is(err, errTokenRejected):
 		return notice{Title: "The cluster did not accept this sign-in", Description: "Sign in again. If it happens again, ask an admin."}
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, errOperationGone):
 		return notice{Title: "This request is gone", Description: "It was saved, cancelled or has expired. " + startAgain}
-	case errors.Is(err, errLimited):
+	case errors.Is(err, errRateLimited):
 		return notice{Title: "Too many sign-ins right now", Description: "Wait a minute, then open the link again."}
-	case errors.Is(err, errInvalid):
+	case errors.Is(err, errMalformedRequest):
 		return notice{Title: "This link does not work", Description: "Open the link you were sent again, without changing it."}
-	case errors.Is(err, errConflict):
+	case errors.Is(err, errOperationChanged):
 		return notice{Title: "This request changed", Description: "Its namespace changed after the request was made. " + startAgain}
-	case errors.Is(err, errSession):
+	case errors.Is(err, errNoSession):
 		return notice{Title: "Sign-in did not finish", Description: "Open the link you were sent again to start over."}
 	default:
 		return notice{Title: "The credential service is unavailable", Description: "Try again in a few minutes."}
@@ -283,7 +283,7 @@ func writeNotice(writer http.ResponseWriter, err error, n notice) {
 	status, _ := problem(err)
 	var body bytes.Buffer
 	if noticeTemplate.Execute(&body, n) != nil {
-		respondError(writer, errUnavailable)
+		respondError(writer, errDependencyUnavailable)
 		return
 	}
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")

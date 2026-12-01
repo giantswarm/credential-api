@@ -61,7 +61,7 @@ func TestAuthenticateManagerReviewsVerifiedSubject(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, managerIdentity, manager)
 			} else {
-				require.ErrorIs(t, err, errForbidden)
+				require.ErrorIs(t, err, errManagerRefused)
 				require.Empty(t, manager)
 			}
 			require.Equal(t, 1, reviews)

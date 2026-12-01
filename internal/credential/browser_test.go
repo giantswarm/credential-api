@@ -111,7 +111,7 @@ func TestNumbersKeepTheirExactText(t *testing.T) {
 		{"ratio": json.RawMessage(`"` + strings.Repeat("1", 65) + `"`)},
 	} {
 		_, err := fieldValues(fields, values)
-		require.ErrorIs(t, err, errInvalid, values)
+		require.ErrorIs(t, err, errMalformedRequest, values)
 	}
 }
 
