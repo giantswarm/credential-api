@@ -86,7 +86,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 		return nil, errMalformedRequest
 	}
 	for _, recipient := range configuration.CommitRecipients {
-		if _, err := age.ParseX25519Recipient(recipient); err != nil {
+		if _, err := age.ParseX25519Recipient(recipient); err != nil { //nolint:staticcheck // Commit recipients must match the chart's X25519-only SOPS key contract.
 			return nil, errMalformedRequest
 		}
 	}
