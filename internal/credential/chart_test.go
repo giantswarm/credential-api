@@ -116,3 +116,23 @@ func TestChartSignInRateLimitRefusesInvalidSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestChartLetsTheServiceKeepFilesByNameWithinAQuota(t *testing.T) {
+	objects, output, err := renderChart(t, "--set", "operationCapacity=100")
+	require.NoError(t, err, output)
+	rules, found, err := unstructured.NestedSlice(objects["Role/credential-api"].Object, "rules")
+	require.NoError(t, err)
+	require.True(t, found)
+	var secretVerbs []any
+	for _, rule := range rules {
+		resources, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources")
+		if slices.Contains(resources, "secrets") {
+			secretVerbs, _, _ = unstructured.NestedSlice(rule.(map[string]any), "verbs")
+		}
+	}
+	require.ElementsMatch(t, []any{"create", "get", "delete"}, secretVerbs, "no list: files are found by name")
+	hard, _, err := unstructured.NestedStringMap(objects["ResourceQuota/credential-operations"].Object, "spec", "hard")
+	require.NoError(t, err)
+	require.Equal(t, "264", hard["count/secrets"], "two lifetimes of files at full capacity, and room for the release's own Secrets")
+	require.Equal(t, "4096", hard["count/configmaps"])
+}

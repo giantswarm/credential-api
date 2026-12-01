@@ -251,7 +251,35 @@ func (s *Service) managed(ctx context.Context, manager, id string) (*Operation, 
 	if operation.Manager != manager || !operation.visible(time.Now()) {
 		return nil, errOperationGone
 	}
+	s.settle(ctx, operation)
 	return operation, nil
+}
+
+// settle decides a commit operation whose claimed write outlived the save, after a restart or a
+// lost answer, by reading its file: stored by this attempt, the operation completes; otherwise it
+// goes back to pending. A failed read leaves it saving for the next read to decide.
+func (s *Service) settle(ctx context.Context, operation *Operation) {
+	if operation.Mode != modeCommit || !operation.abandoned(time.Now()) {
+		return
+	}
+	if !operation.recoverable() {
+		version, found, err := s.store.fileOf(ctx, operation)
+		if err != nil {
+			return
+		}
+		if !found {
+			operation.release()
+			if s.store.put(ctx, operation) == nil {
+				logAudit(eventFor(operation, operation.Person, outcomeRefused), "file not stored by the abandoned attempt")
+			}
+			return
+		}
+		operation.receipt(version)
+		if s.store.put(ctx, operation) != nil {
+			return
+		}
+	}
+	_, _ = s.finish(ctx, operation.Person, operation)
 }
 
 func (s *Service) ManagerStatus(ctx context.Context, manager, id string) (*Status, error) {
@@ -296,6 +324,7 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 	if err := s.sameNamespace(ctx, operation); err != nil {
 		return nil, err
 	}
+	s.settle(ctx, operation)
 	return operation, nil
 }
 
@@ -326,19 +355,15 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 
 func (s *Service) confirm(ctx context.Context, token string, operation *Operation) (*Confirmation, error) {
 	if operation.State == pending {
-		write, err := s.secretWrite(token, operation)
+		write, err := s.writer(token, operation)
 		if err != nil {
 			return nil, err
 		}
-		if err := write.review(ctx); err != nil {
+		changed, err := write.confirm(ctx)
+		if err != nil {
 			return nil, err
 		}
-		if operation.Replace && operation.ExpectedVersion == "" {
-			version, err := write.pin(ctx)
-			if err != nil {
-				return nil, err
-			}
-			operation.ExpectedVersion = version
+		if changed {
 			if err := s.store.put(ctx, operation); err != nil {
 				return nil, err
 			}
@@ -401,13 +426,12 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 		return s.status(operation), nil
 	case operation.recoverable():
 		return s.finish(recordCtx, person, operation)
+	case operation.guarded() && operation.Mode == modeCommit:
+		return nil, errOperationChanged
 	case operation.guarded():
 		return nil, errOutcomeUncertain
 	case operation.State != pending:
 		return nil, errOperationChanged
-	}
-	if operation.Mode != modeApply {
-		return nil, errUnsupportedMode
 	}
 	if request.Version == "" || request.Version != operation.Version || request.Confirmation != operation.Confirmation || !operation.savable(time.Now()) {
 		return nil, errOperationChanged
@@ -416,7 +440,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err != nil {
 		return nil, err
 	}
-	write, err := s.secretWrite(token, operation)
+	write, err := s.writer(token, operation)
 	if err != nil {
 		return nil, err
 	}

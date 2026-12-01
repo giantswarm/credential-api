@@ -32,6 +32,9 @@ metadata:
 spec:
   hard:
     count/configmaps: "4096"
+    # A commit operation's file lives until its deadline plus five minutes, so at most two
+    # lifetimes of operations hold one; the rest is room for the release's own Secrets.
+    count/secrets: {{ add (mul 2 .Values.operationCapacity) 64 | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -42,6 +45,10 @@ rules:
 - apiGroups: [""]
   resources: [configmaps]
   verbs: [get, list, watch, create, update, delete]
+# Commit operations' encrypted files, read and deleted by the name their operation gives.
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [create, get, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

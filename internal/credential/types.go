@@ -15,6 +15,7 @@ const (
 	fieldTypeNumber  = "number"
 	fieldTypeInteger = "integer"
 	operationKey     = "operation"
+	fileKey          = "file"
 	fieldTypeFile    = "file"
 	jsonNull         = "null"
 	httpsScheme      = "https"
@@ -37,6 +38,12 @@ const (
 	uncertain                 = "uncertain"
 	complete                  = "complete"
 	cancelled                 = "cancelled"
+	// fileGrace is how long after the operation's deadline its manager can still fetch the file.
+	fileGrace           = 5 * time.Minute
+	attemptAnnotation   = "credential.giantswarm.io/attempt"
+	expiresAtAnnotation = "credential.giantswarm.io/expires-at"
+	fileWaiting         = "waiting"
+	fileExpired         = "expired"
 )
 
 var (
@@ -58,6 +65,8 @@ var (
 	errSecretWriteDenied = errors.New("person may not write the Secret")
 	errOutcomeUncertain  = errors.New("save outcome is uncertain; no unconditional retry is permitted")
 	errUnsupportedMode   = errors.New("unsupported mode: apply, or commit where the installation allows it")
+	errSecretExists      = errors.New("the Secret already exists in the cluster and the request does not replace it; start the request again as a replacement")
+	errFileTooLarge      = errors.New("the encrypted values exceed the 1 MiB Secret limit; enter smaller values")
 	errRateLimited       = errors.New("too many requests; try again shortly")
 )
 
@@ -125,6 +134,8 @@ type Operation struct {
 	ExpectedVersion string    `json:"expectedVersion,omitempty"`
 	AppliedVersion  string    `json:"appliedVersion,omitempty"`
 	SavingSince     time.Time `json:"savingSince,omitzero"`
+	// File is a commit operation's encrypted file: waiting from the claim until it is deleted.
+	File string `json:"file,omitempty"`
 }
 
 type Status struct {

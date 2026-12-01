@@ -87,3 +87,28 @@ func TestCancelEndsOnlyPendingOperations(t *testing.T) {
 		require.Equal(t, want.after, operation.State, state)
 	}
 }
+
+func TestCommitOperationsAreNeverUncertain(t *testing.T) {
+	now := time.Now()
+	operation := &Operation{Create: Create{Mode: modeCommit}, State: pending, ExpiresAt: now.Add(lifetime)}
+	operation.claim(now)
+	require.Equal(t, fileWaiting, operation.File, "the file is waiting before it can exist")
+	require.Equal(t, saving, operation.stateAt(now.Add(time.Hour)))
+	require.False(t, operation.abandoned(now.Add(saveBudget)))
+	require.True(t, operation.abandoned(now.Add(saveBudget+time.Second)))
+	operation.release()
+	require.Equal(t, fileWaiting, operation.File, "a released attempt may have left a file")
+	require.NotEqual(t, (&Operation{SavingSince: now}).attempt(), (&Operation{SavingSince: now.Add(time.Nanosecond)}).attempt())
+}
+
+func TestAWaitingFileExpiresAfterTheGraceAndHoldsItsRecord(t *testing.T) {
+	now := time.Now()
+	operation := &Operation{Create: Create{Mode: modeCommit}, State: complete, File: fileWaiting, ExpiresAt: now.Add(-retention - time.Second)}
+	require.False(t, operation.removable(now), "the record names the file the expiry loop deletes")
+	operation.File = fileExpired
+	require.True(t, operation.removable(now))
+	operation = &Operation{File: fileWaiting, ExpiresAt: now}
+	require.False(t, operation.fileDue(now.Add(fileGrace-time.Nanosecond)))
+	require.True(t, operation.fileDue(now.Add(fileGrace)))
+	require.False(t, (&Operation{ExpiresAt: now}).fileDue(now.Add(time.Hour)))
+}

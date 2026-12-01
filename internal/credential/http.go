@@ -38,13 +38,13 @@ func problem(err error) (int, string) {
 		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
 	}
 	switch {
-	case is(errMalformedRequest, errUnsupportedMode):
+	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge):
 		status = http.StatusBadRequest
 	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied):
 		status = http.StatusForbidden
 	case is(errOperationGone):
 		status = http.StatusNotFound
-	case is(errOperationChanged, errOutcomeUncertain):
+	case is(errOperationChanged, errOutcomeUncertain, errSecretExists):
 		status = http.StatusConflict
 	case is(errRateLimited):
 		status = http.StatusTooManyRequests
