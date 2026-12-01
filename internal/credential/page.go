@@ -71,9 +71,12 @@ function failure(error, saving) {
     return {title: saving ? 'Not saved' : 'You cannot save this credential', text: 'Your account may not write Secrets in this namespace. Ask an admin of the organization to save the credential, or to give you write access to Secrets.', final: true};
   case 404: return {title: 'This request is gone', text: 'It was saved, cancelled or has expired. ' + startAgain, final: true};
   case 409:
+    if (error.detail.startsWith('the Secret already exists')) return {title: 'This Secret already exists', text: 'The request creates the Secret, but it is already in the cluster. Ask for the request to be started again as a replacement.', final: true};
     if (error.detail.startsWith('save outcome is uncertain')) return {title: 'The save may not have finished', text: 'Check whether the credential arrived before you start again. ' + startAgain, final: true};
     return {title: 'This request changed', text: 'Reload it and check it again before you enter the value.', reload: true, final: true};
-  case 400: return {title: 'Not saved', text: 'A value does not match what the request asks for. Check the values, then save again.'};
+  case 400:
+    if (error.detail.startsWith('the encrypted values exceed')) return {title: 'Not saved', text: 'The values are too large for one Secret once encrypted. Enter smaller values, then save again.'};
+    return {title: 'Not saved', text: 'A value does not match what the request asks for. Check the values, then save again.'};
   case 429: return {title: 'Too many requests', text: 'Wait a minute, then try again.'};
   default: return {title: 'The credential service is unavailable', text: 'Try again in a few minutes.'};
   }
@@ -118,7 +121,10 @@ async function start() {
   fact(facts, 'Installation', [operation.installation + (where ? ' · ' + where : '')]);
   fact(facts, 'Asked by', operation.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name));
   fact(facts, 'Sent to', [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))]);
-  fact(facts, 'How it is saved', ['Live, as Secret ' + operation.secret + ' in namespace ' + operation.namespace + '. ' + (operation.replace ? 'It replaces every value the Secret holds now.' : 'It creates the Secret.')]);
+  const effect = operation.replace ? 'It replaces every value the Secret holds now.' : 'It creates the Secret.';
+  fact(facts, 'How it is saved', [operation.mode === 'commit'
+    ? 'Encrypted for a pull request, as Secret ' + operation.secret + ' in namespace ' + operation.namespace + '. It reaches the cluster only after the pull request is merged. ' + effect
+    : 'Live, as Secret ' + operation.secret + ' in namespace ' + operation.namespace + '. ' + effect]);
   fact(facts, 'Requested by', [account(operation.manager)]);
   if (operation.description) fact(facts, 'Note from ' + account(operation.manager), [operation.description]);
   fact(details, 'Request', [operation.id]);
@@ -163,7 +169,8 @@ form.addEventListener('submit', async event => {
     fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
+    if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'The value is encrypted for a pull request and not shown again. It reaches the cluster only after the pull request is merged. You can close this window.'); finish(); }
+    else if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
   finally { clear(); fields.disabled = false; save.disabled = false; save.textContent = 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }

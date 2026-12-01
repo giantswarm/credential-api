@@ -148,7 +148,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	certificateFile := filepath.Join(t.TempDir(), "issuer-ca.pem")
 	require.NoError(t, os.WriteFile(certificateFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.idp.server.Certificate().Raw}), 0600))
 	environment := &envtest.Environment{}
-	environment.ControlPlane.GetAPIServer().Configure().Set("oidc-issuer-url", f.idp.server.URL).Set("oidc-client-id", "kubernetes").Set("oidc-ca-file", certificateFile).Set("oidc-username-claim", "sub").Set("oidc-username-prefix", "oidc:")
+	environment.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "192.0.2.1").Set("oidc-issuer-url", f.idp.server.URL).Set("oidc-client-id", "kubernetes").Set("oidc-ca-file", certificateFile).Set("oidc-username-claim", "sub").Set("oidc-username-prefix", "oidc:")
 	base, err := environment.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, environment.Stop()) })
@@ -209,7 +209,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 func (f *protocolFixture) installAdmission(t *testing.T) {
 	t.Helper()
 	fail := admissionv1.Fail
-	_, err := f.admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(t.Context(), &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: "credential-contract"}, Spec: admissionv1.ValidatingAdmissionPolicySpec{FailurePolicy: &fail, MatchConstraints: &admissionv1.MatchResources{ResourceRules: []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update}, Rule: admissionv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}}}}}, Validations: []admissionv1.Validation{{Expression: "object.type == 'Opaque' && object.metadata.name.startsWith('tenant-credential-')", Message: "credential contract refused"}}}}, metav1.CreateOptions{})
+	_, err := f.admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(t.Context(), &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: "credential-contract"}, Spec: admissionv1.ValidatingAdmissionPolicySpec{FailurePolicy: &fail, MatchConstraints: &admissionv1.MatchResources{ResourceRules: []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update}, Rule: admissionv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}}}}}, Validations: []admissionv1.Validation{{Expression: "request.namespace != 'tenant' || (object.type == 'Opaque' && object.metadata.name.startsWith('tenant-credential-'))", Message: "credential contract refused"}}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	_, err = f.admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(t.Context(), &admissionv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "credential-contract"}, Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: "credential-contract", ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
@@ -334,11 +334,6 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		creation.Mode, creation.Recipients = "commit", []string{f.commitKey.Recipient().String()}
 		committed := f.open(t, creation)
 		require.Equal(t, pending, committed.State)
-		alice, aliceToken := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
-		confirmation, err := f.service.Confirm(t.Context(), alice, aliceToken, committed.ID)
-		require.NoError(t, err)
-		_, err = f.service.Save(t.Context(), alice, aliceToken, committed.ID, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"value"`), "file": json.RawMessage(`"file"`)}})
-		require.ErrorIs(t, err, errUnsupportedMode)
 		applyOnly := f.service.configuration
 		applyOnly.CommitRecipients = nil
 		withoutKeys, err := New(applyOnly, f.base)
@@ -392,6 +387,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID, input)
 		require.NoError(t, err)
 		require.Equal(t, complete, again.State)
+	})
+	t.Run("commit mode", func(t *testing.T) {
+		f.commitMode(t)
 	})
 	t.Run("browser DOM submissions", func(t *testing.T) {
 		module := os.Getenv("CREDENTIAL_API_PLAYWRIGHT")

@@ -14,14 +14,27 @@ const saveCutoff = 45 * time.Second
 //	   │  └───release────┘  └─markUncertain─▶ uncertain ──complete──▶ complete
 //	   └──cancel──▶ cancelled
 //
-// A saving operation whose write budget has passed reads as uncertain without being stored so.
+// An apply operation whose write budget has passed while saving reads as uncertain without being
+// stored so. A commit operation is never uncertain: its file's presence decides between complete
+// and pending (settle).
 
 // stateAt is the state a manager or person sees.
 func (o *Operation) stateAt(now time.Time) string {
-	if o.State == saving && now.Sub(o.SavingSince) > writeBudget {
+	if o.Mode != modeCommit && o.stalled(now) {
 		return uncertain
 	}
 	return o.State
+}
+
+// stalled reports whether a claimed write has outlived its budget without an outcome.
+func (o *Operation) stalled(now time.Time) bool {
+	return o.State == saving && now.Sub(o.SavingSince) > writeBudget
+}
+
+// abandoned reports whether a claimed write has outlived the whole save, so no replica can still
+// be writing for it.
+func (o *Operation) abandoned(now time.Time) bool {
+	return o.State == saving && now.Sub(o.SavingSince) > saveBudget
 }
 
 // expired reports whether the person may no longer act on the operation.
@@ -45,8 +58,9 @@ func (o *Operation) visible(now time.Time) bool {
 	return now.Before(o.ExpiresAt.Add(retention))
 }
 
-// removable reports whether the stored operation may be deleted.
-func (o *Operation) removable(now time.Time) bool { return !o.visible(now) }
+// removable reports whether the stored operation may be deleted. A record whose file may still
+// exist stays, so the expiry loop can find the file by name.
+func (o *Operation) removable(now time.Time) bool { return !o.visible(now) && o.File != fileWaiting }
 
 // guarded reports whether the record must outlive any trimming: a saving or uncertain record is
 // what stops its link from writing a second time.
@@ -56,7 +70,26 @@ func (o *Operation) guarded() bool { return o.State == saving || o.State == unce
 // second write.
 func (o *Operation) recoverable() bool { return o.guarded() && o.AppliedVersion != "" }
 
-func (o *Operation) claim(now time.Time) { o.State, o.SavingSince = saving, now }
+// attempt names the current claim; a commit file carries it, so a file left by an earlier claim
+// is told apart from this one's.
+func (o *Operation) attempt() string { return o.SavingSince.UTC().Format(time.RFC3339Nano) }
+
+// fileExpiresAt is when a commit operation's file is deleted, fetched or not.
+func (o *Operation) fileExpiresAt() time.Time { return o.ExpiresAt.Add(fileGrace) }
+
+// fileDue reports whether the operation's file may exist and must now be deleted.
+func (o *Operation) fileDue(now time.Time) bool {
+	return o.File == fileWaiting && !now.Before(o.fileExpiresAt())
+}
+
+// claim starts a write. A commit claim marks the file as waiting before it can exist, so every
+// file has a record that deletes it.
+func (o *Operation) claim(now time.Time) {
+	o.State, o.SavingSince = saving, now
+	if o.Mode == modeCommit {
+		o.File = fileWaiting
+	}
+}
 
 func (o *Operation) release() { o.State, o.SavingSince = pending, time.Time{} }
 
@@ -75,6 +108,9 @@ func (o *Operation) cancel() (changed bool, err error) {
 		return true, nil
 	case complete, cancelled:
 		return false, nil
+	}
+	if o.Mode == modeCommit {
+		return false, errOperationChanged
 	}
 	return false, errOutcomeUncertain
 }

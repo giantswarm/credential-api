@@ -1,3 +1,14 @@
 # Affects all versions of archiver which is required by vault.
 # Taken from: https://github.com/giantswarm/opsctl/pull/1072/files#diff-bbe4a7fb12c43622bce7c6840c770e9995be614626a219942ca138403629cb69R1
 CVE-2019-10743 until=2021-10-17
+# Only SOPS's YAML store and age key service are used; BSON array validation has no input path.
+# https://github.com/giantswarm/agent-manager/issues/123
+CVE-2026-107325 until=2026-12-07 # go.mongodb.org/mongo-driver@v1.17.10
+# Vault server ACL evaluation is absent from the Vault client SDK.
+# https://discuss.hashicorp.com/t/hcsec-2026-58-vault-vulnerable-to-acl-deny-bypass-via-case-variant-auth-method-user-and-group-names/78256
+CVE-2026-128100 until=2026-12-15 # github.com/hashicorp/vault/api@v1.23.0
+# MongoDB connection parsing and authentication packages are absent from go list -deps ./....
+# https://github.com/mongodb/mongo-go-driver/security/advisories/GHSA-3c2m-3gh6-65rx
+CVE-2026-129934 until=2026-12-15 # go.mongodb.org/mongo-driver@v1.17.10
+# https://github.com/mongodb/mongo-go-driver/security/advisories/GHSA-29qr-p9gm-xfvf
+CVE-2026-129935 until=2026-12-15 # go.mongodb.org/mongo-driver@v1.17.10

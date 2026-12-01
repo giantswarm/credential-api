@@ -251,7 +251,35 @@ func (s *Service) managed(ctx context.Context, manager, id string) (*Operation, 
 	if operation.Manager != manager || !operation.visible(time.Now()) {
 		return nil, errOperationGone
 	}
+	s.settle(ctx, operation)
 	return operation, nil
+}
+
+// settle decides a commit operation whose claimed write outlived the save, after a restart or a
+// lost answer, by reading its file: stored by this attempt, the operation completes; otherwise it
+// goes back to pending. A failed read leaves it saving for the next read to decide.
+func (s *Service) settle(ctx context.Context, operation *Operation) {
+	if operation.Mode != modeCommit || !operation.abandoned(time.Now()) {
+		return
+	}
+	if !operation.recoverable() {
+		version, found, err := s.store.fileOf(ctx, operation)
+		if err != nil {
+			return
+		}
+		if !found {
+			operation.release()
+			if s.store.put(ctx, operation) == nil {
+				logAudit(eventFor(operation, operation.Person, outcomeRefused), "file not stored by the abandoned attempt")
+			}
+			return
+		}
+		operation.receipt(version)
+		if s.store.put(ctx, operation) != nil {
+			return
+		}
+	}
+	_, _ = s.finish(ctx, operation.Person, operation)
 }
 
 func (s *Service) ManagerStatus(ctx context.Context, manager, id string) (*Status, error) {
@@ -296,6 +324,7 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 	if err := s.sameNamespace(ctx, operation); err != nil {
 		return nil, err
 	}
+	s.settle(ctx, operation)
 	return operation, nil
 }
 
@@ -317,6 +346,9 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 	if err == nil {
 		confirmation, err = s.confirm(ctx, token, operation)
 	}
+	if operation != nil && operation.Mode == modeCommit && errors.Is(err, errOutcomeUncertain) {
+		err = refused(errDependencyUnavailable, reasonOf(err))
+	}
 	if err != nil {
 		s.refuse(ctx, operation, id, person, stepConfirm, err)
 		return nil, err
@@ -326,19 +358,15 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 
 func (s *Service) confirm(ctx context.Context, token string, operation *Operation) (*Confirmation, error) {
 	if operation.State == pending {
-		write, err := s.secretWrite(token, operation)
+		write, err := s.writer(token, operation)
 		if err != nil {
 			return nil, err
 		}
-		if err := write.review(ctx); err != nil {
+		changed, err := write.confirm(ctx)
+		if err != nil {
 			return nil, err
 		}
-		if operation.Replace && operation.ExpectedVersion == "" {
-			version, err := write.pin(ctx)
-			if err != nil {
-				return nil, err
-			}
-			operation.ExpectedVersion = version
+		if changed {
 			if err := s.store.put(ctx, operation); err != nil {
 				return nil, err
 			}
@@ -384,6 +412,9 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 	if err == nil {
 		status, err = s.save(ctx, person, token, operation, request)
 	}
+	if operation != nil && operation.Mode == modeCommit && errors.Is(err, errOutcomeUncertain) {
+		err = refused(errDependencyUnavailable, reasonOf(err))
+	}
 	if err != nil && !errors.Is(err, errOutcomeUncertain) {
 		s.refuse(ctx, operation, id, person, stepSave, err)
 	}
@@ -394,20 +425,19 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 // attempt follows the version-checked claim, so concurrent or repeated saves cannot add more.
 // Refusals before the claim are only logged.
 func (s *Service) save(ctx context.Context, person Person, token string, operation *Operation, request Save) (*Status, error) {
-	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
-	defer cancelRecord()
 	switch {
 	case operation.State == complete:
 		return s.status(operation), nil
 	case operation.recoverable():
+		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
+		defer cancelRecord()
 		return s.finish(recordCtx, person, operation)
+	case operation.guarded() && operation.Mode == modeCommit:
+		return nil, errOperationChanged
 	case operation.guarded():
 		return nil, errOutcomeUncertain
 	case operation.State != pending:
 		return nil, errOperationChanged
-	}
-	if operation.Mode != modeApply {
-		return nil, errUnsupportedMode
 	}
 	if request.Version == "" || request.Version != operation.Version || request.Confirmation != operation.Confirmation || !operation.savable(time.Now()) {
 		return nil, errOperationChanged
@@ -416,7 +446,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err != nil {
 		return nil, err
 	}
-	write, err := s.secretWrite(token, operation)
+	write, err := s.writer(token, operation)
 	if err != nil {
 		return nil, err
 	}
@@ -429,6 +459,8 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err := s.sameNamespace(ctx, operation); err != nil {
 		return nil, err
 	}
+	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), saveBudget)
+	defer cancelRecord()
 	operation.claim(time.Now())
 	if err := s.store.put(ctx, operation); err != nil {
 		return nil, err
@@ -443,7 +475,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err := s.record(recordCtx, operation, person, outcomeAttempt); err != nil {
 		return release(errDependencyUnavailable)
 	}
-	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
+	writeCtx, cancelWrite := context.WithTimeout(recordCtx, writeBudget)
 	defer cancelWrite()
 	receipt, err := write.write(writeCtx, data)
 	if err != nil {
