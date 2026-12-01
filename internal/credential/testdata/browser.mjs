@@ -34,8 +34,8 @@ try {
   const region = page.locator('select[name="region"]');
   if (await region.count()) await region.selectOption('eu');
   await page.locator('#approve').check();
-  await page.getByRole('button',{name:'Save',exact:true}).click();
-  await page.getByRole('status').filter({hasText:'Operation: complete'}).waitFor();
+  await page.getByRole('button',{name:'Save credential',exact:true}).click();
+  await page.getByRole('status').filter({hasText:'Credential saved'}).waitFor();
   const stored = await page.evaluate(() => JSON.stringify({local:localStorage,session:sessionStorage}));
   const residual = await page.locator('#fields input, #fields select').evaluateAll(inputs => inputs.some(input => input.value !== ''));
   const ended = !(await context.cookies()).some(cookie => cookie.name.endsWith('credential-session'));

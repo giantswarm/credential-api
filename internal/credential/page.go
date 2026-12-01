@@ -1,78 +1,291 @@
 package credential
 
+import (
+	"bytes"
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+)
+
+// otherLoginMarker is set on the page's body when the session belongs to another person than the
+// operation's, so the script offers a sign-in with another login instead of reading the request.
+const otherLoginMarker = "data-other-login"
+
 const page = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Save a credential</title><script defer src="/credentials/app.js"></script></head>
-<body><main><h1>Save a credential</h1><p id="message" role="status">Loading confirmation</p><section id="confirmation"></section><form id="form" hidden><fieldset id="fields"><legend>Credential values</legend></fieldset><label><input id="approve" type="checkbox" required>I confirm every consumer and exact destination shown above.</label><button type="submit">Save</button><button id="cancel" type="button">Cancel</button></form></main></body></html>`
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Enter a credential</title><link rel="stylesheet" href="/credentials/app.css"><script defer src="/credentials/app.js"></script></head>
+<body><main>
+<p class="eyebrow" id="installation">Giant Swarm</p>
+<h1>Enter a credential</h1>
+<div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the request…</strong></div>
+<section id="confirmation" aria-labelledby="confirmation-title" hidden><h2 id="confirmation-title">What you are about to save</h2><dl id="facts"></dl><details><summary>Technical details</summary><dl id="details"></dl></details></section>
+<form id="form" hidden><fieldset id="fields"><legend>Enter the value</legend></fieldset>
+<label class="check"><input id="approve" type="checkbox" required> I checked the installation and where the value is sent.</label>
+<div class="actions"><button id="save" class="primary" type="submit">Save credential</button><button id="cancel" type="button">Cancel request</button></div></form>
+<div class="actions" id="after" hidden><button id="signout" class="primary" type="button" hidden>Sign in with another login</button><button id="reload" type="button" hidden>Reload the request</button></div>
+</main></body></html>`
 
 const script = `'use strict';
 const message = document.getElementById('message');
 const form = document.getElementById('form');
 const confirmation = document.getElementById('confirmation');
+const facts = document.getElementById('facts');
+const details = document.getElementById('details');
 const fields = document.getElementById('fields');
+const save = document.getElementById('save');
+const after = document.getElementById('after');
+const signout = document.getElementById('signout');
+const reload = document.getElementById('reload');
 const id = location.pathname.split('/').pop();
 const endpoint = '/credentials/api/v1/operations/' + encodeURIComponent(id);
+const kinds = {ModelConfig:'Model', Model:'Model', model:'Model', RemoteMCPServer:'Connector', MCPServer:'Connector', Connector:'Connector', connector:'Connector', EgressPolicy:'Egress policy', egressPolicy:'Egress policy'};
+const startAgain = 'Start again from where you were asked for the credential: the Dev Portal, the agent or the command line.';
 let operation, csrf;
-function line(text) { const p = document.createElement('p'); p.textContent = text; confirmation.append(p); }
-function finish() { setTimeout(() => { window.close(); message.textContent += '. You can close this window.'; }, 1500); }
+function show(tone, title, text) {
+  message.className = 'alert ' + tone; message.replaceChildren();
+  const heading = document.createElement('strong'); heading.textContent = title; message.append(heading);
+  if (text) { const p = document.createElement('p'); p.textContent = text; message.append(p); }
+}
+function offer(button) { after.hidden = false; button.hidden = false; }
+function fact(list, label, values) {
+  const term = document.createElement('dt'); term.textContent = label; list.append(term);
+  for (const value of values) { const item = document.createElement('dd'); item.textContent = value; list.append(item); }
+}
+function account(name) { const parts = name.split(':'); return parts.length === 4 && parts[0] === 'system' ? parts[3] : name; }
+function saved() { document.getElementById('confirmation-title').textContent = 'What was saved'; }
+function finish() { setTimeout(() => { window.close(); }, 1500); }
 function clear() { form.reset(); for (const input of fields.querySelectorAll('input,select')) input.value = ''; }
-async function call(action, body) {
-  const response = await fetch(endpoint + '/' + action, {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify(body)});
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || result.title || 'Save failed');
-  return result;
+async function request(path, options) {
+  let response;
+  try { response = await fetch(path, options); } catch (error) { throw {status: 0}; }
+  let body = {};
+  try { body = await response.json(); } catch (error) { body = {}; }
+  if (!response.ok) throw {status: response.status, detail: body.detail || ''};
+  return body;
+}
+function failure(error, saving) {
+  switch (error.status) {
+  case 403:
+    if (error.detail.startsWith('this operation was opened for another sign-in')) return {otherLogin: true};
+    if (error.detail.startsWith('the cluster did not accept this sign-in')) return {title: 'The cluster did not accept this sign-in', text: 'Sign in again. If it happens again, ask an admin.', signIn: true, final: true};
+    return {title: saving ? 'Not saved' : 'You cannot save this credential', text: 'Your account may not write Secrets in this namespace. Ask an admin of the organization to save the credential, or to give you write access to Secrets.', final: true};
+  case 404: return {title: 'This request is gone', text: 'It was saved, cancelled or has expired. ' + startAgain, final: true};
+  case 409:
+    if (error.detail.startsWith('save outcome is uncertain')) return {title: 'The save may not have finished', text: 'Check whether the credential arrived before you start again. ' + startAgain, final: true};
+    return {title: 'This request changed', text: 'Reload it and check it again before you enter the value.', reload: true, final: true};
+  case 400: return {title: 'Not saved', text: 'A value does not match what the request asks for. Check the values, then save again.'};
+  case 429: return {title: 'Too many requests', text: 'Wait a minute, then try again.'};
+  default: return {title: 'The credential service is unavailable', text: 'Try again in a few minutes.'};
+  }
+}
+function report(error, saving) {
+  const f = failure(error, saving);
+  if (f.otherLogin) { form.hidden = true; otherLogin(); message.focus(); return; }
+  show('danger', f.title, f.text);
+  if (f.final) form.hidden = true;
+  if (f.reload) offer(reload);
+  if (f.signIn) { signout.textContent = 'Sign in again'; offer(signout); }
+  message.focus();
+}
+function otherLogin() {
+  show('danger', 'This request was started with another login', 'Sign in the same way as when the request was started: the same sign-in option and account.');
+  offer(signout);
+}
+function input(name, field, required) {
+  let element;
+  if (field.enum && field.enum.length) {
+    element = document.createElement('select');
+    const empty = document.createElement('option'); empty.value = ''; empty.textContent = 'Choose'; element.append(empty);
+    for (const choice of field.enum) { const option = document.createElement('option'); option.value = choice; option.textContent = choice; element.append(option); }
+  } else {
+    element = document.createElement('input');
+    element.type = field.type === 'file' ? 'file' : field.type === 'boolean' ? 'checkbox' : field.type === 'number' || field.type === 'integer' ? 'text' : 'password';
+    if (field.type === 'number' || field.type === 'integer') element.inputMode = field.type === 'integer' ? 'numeric' : 'decimal';
+    if (field.type === 'file' && field.format === 'google-service-account') element.accept = 'application/json,.json';
+  }
+  element.name = name; element.autocomplete = 'off';
+  element.required = required && field.type !== 'boolean';
+  if (field.minLength) element.minLength = field.minLength;
+  if (field.maxLength) element.maxLength = field.maxLength;
+  return element;
 }
 async function start() {
-  const response = await fetch(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || result.title || 'Operation unavailable');
+  if (document.body.hasAttribute('` + otherLoginMarker + `')) { otherLogin(); return; }
+  const result = await request(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
   operation = result.operation; csrf = result.csrf;
-  line('Installation: ' + operation.installation);
-  line('Manager: ' + operation.manager);
-  line('Started by: ' + (operation.actor ? operation.actor.issuer + ' / ' + operation.actor.subject + ' (verified by manager)' : operation.person.issuer + ' / ' + operation.person.subject));
-  line('Secret: ' + operation.namespace + '/' + operation.secret);
-  line(operation.replace ? 'This replaces all existing fields in the Secret.' : 'This creates a new Secret.');
-  for (const consumer of operation.consumers) { line(consumer.kind + ' ' + consumer.name); for (const destination of consumer.destinations) line('Destination: ' + destination); }
-  if (operation.description) line(operation.manager + ' says: ' + operation.description);
-  if (operation.state !== 'pending') { message.textContent = 'Operation: ' + operation.state; return; }
+  document.getElementById('installation').textContent = operation.installation;
+  const where = [operation.organization, operation.namespace].filter(Boolean).join(' · ');
+  fact(facts, 'Installation', [operation.installation + (where ? ' · ' + where : '')]);
+  fact(facts, 'Asked by', operation.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name));
+  fact(facts, 'Sent to', [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))]);
+  fact(facts, 'How it is saved', ['Live, as Secret ' + operation.secret + ' in namespace ' + operation.namespace + '. ' + (operation.replace ? 'It replaces every value the Secret holds now.' : 'It creates the Secret.')]);
+  fact(facts, 'Requested by', [account(operation.manager)]);
+  if (operation.description) fact(facts, 'Note from ' + account(operation.manager), [operation.description]);
+  fact(details, 'Request', [operation.id]);
+  fact(details, 'Manager', [operation.manager]);
+  fact(details, 'Your sign-in', [operation.person.issuer + ' · ' + operation.person.subject]);
+  if (operation.actor) fact(details, 'Started by', [operation.actor.issuer + ' · ' + operation.actor.subject + ', verified by ' + account(operation.manager)]);
+  fact(details, 'Expires', [new Date(operation.expiresAt).toLocaleString()]);
+  confirmation.hidden = false;
+  if (operation.state === 'complete') { saved(); show('success', 'This request is already saved', 'The value is not shown again. You can close this window.'); return; }
+  if (operation.state === 'cancelled') { confirmation.hidden = true; show('neutral', 'This request was cancelled', 'Nothing was saved. ' + startAgain); return; }
+  if (operation.state !== 'pending') { show('danger', 'An earlier save of this request did not finish', startAgain); return; }
+  const required = operation.fields.required || [];
   for (const [name, field] of Object.entries(operation.fields.properties)) {
-    const label = document.createElement('label'); label.textContent = field.title || name;
-    let input;
-    if (field.enum && field.enum.length) {
-      input = document.createElement('select');
-      const empty = document.createElement('option'); empty.value = ''; empty.textContent = 'Choose'; input.append(empty);
-      for (const choice of field.enum) { const option = document.createElement('option'); option.value = choice; option.textContent = choice; input.append(option); }
-    } else {
-      input = document.createElement('input');
-      input.type = field.type === 'file' ? 'file' : field.type === 'boolean' ? 'checkbox' : field.type === 'number' || field.type === 'integer' ? 'text' : 'password';
-      if (field.type === 'number' || field.type === 'integer') input.inputMode = field.type === 'integer' ? 'numeric' : 'decimal';
+    const element = input(name, field, required.includes(name));
+    const box = document.createElement('div'); box.className = element.type === 'checkbox' ? 'field check' : 'field';
+    element.id = 'field-' + Object.keys(operation.fields.properties).indexOf(name);
+    const label = document.createElement('label'); label.htmlFor = element.id;
+    label.textContent = (field.title || name) + (required.includes(name) || field.type === 'boolean' ? '' : ' (optional)');
+    if (element.type === 'checkbox') box.append(element, label); else box.append(label, element);
+    if (field.description) {
+      const hint = document.createElement('p'); hint.className = 'hint'; hint.id = element.id + '-hint'; hint.textContent = field.description;
+      element.setAttribute('aria-describedby', hint.id); box.append(hint);
     }
-    input.name = name; input.autocomplete = 'off';
-    input.required = (operation.fields.required || []).includes(name) && field.type !== 'boolean';
-    if (field.minLength) input.minLength = field.minLength;
-    if (field.maxLength) input.maxLength = field.maxLength;
-    label.append(input); fields.append(label);
-    if (field.description) { const p = document.createElement('p'); p.textContent = field.description; fields.append(p); }
+    fields.append(box);
   }
-  message.textContent = 'Check the host and every destination before entering values.'; form.hidden = false;
+  show('neutral', 'Check where the value goes', 'Then enter it below. It is written once and not shown again.');
+  form.hidden = false;
 }
 form.addEventListener('submit', async event => {
   event.preventDefault(); const values = Object.create(null);
   try {
     for (const [name, field] of Object.entries(operation.fields.properties)) {
-      const input = fields.querySelector('[name="' + CSS.escape(name) + '"]');
-      if (field.type === 'file') { if (input.files.length) { if (input.files[0].size > 65536) throw new Error('File exceeds 64 KiB'); values[name] = await input.files[0].text(); } }
-      else if (field.type === 'boolean') values[name] = input.checked;
-      else if (input.value !== '') values[name] = input.value;
+      const element = fields.querySelector('[name="' + CSS.escape(name) + '"]');
+      if (field.type === 'file') {
+        if (element.files.length) {
+          if (element.files[0].size > 65536) { show('danger', 'Not saved', 'The file is larger than 64 KiB.'); message.focus(); return; }
+          values[name] = await element.files[0].text();
+        }
+      } else if (field.type === 'boolean') values[name] = element.checked;
+      else if (element.value !== '') values[name] = element.value;
     }
-    fields.disabled = true;
-    const result = await call('save', {version:operation.version, confirmation:operation.confirmation, values});
-    message.textContent = 'Operation: ' + result.state; form.hidden = true; if (result.state === 'complete') finish();
-  } catch (error) { message.textContent = error.message; }
-  finally { clear(); fields.disabled = false; for (const key of Object.keys(values)) delete values[key]; }
+    fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
+    const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
+    form.hidden = true;
+    if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
+    else show('danger', 'The save did not finish', startAgain);
+  } catch (error) { report(error, true); }
+  finally { clear(); fields.disabled = false; save.disabled = false; save.textContent = 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
-  clear(); try { await call('cancel', {version:operation.version}); message.textContent = 'Cancelled'; form.hidden = true; finish(); } catch (error) { message.textContent = error.message; }
+  clear();
+  try {
+    await request(endpoint + '/cancel', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version})});
+    form.hidden = true; confirmation.hidden = true; show('neutral', 'Request cancelled', 'Nothing was saved. You can close this window.'); finish();
+  } catch (error) { report(error, false); }
 });
-window.addEventListener('pagehide',clear);
-start().catch(error => { message.textContent = error.message; clear(); });
+signout.addEventListener('click', async () => {
+  signout.disabled = true;
+  try { await request('/credentials/signout', {method:'POST', credentials:'same-origin', headers:{'X-Credential-Request':'1'}}); }
+  catch (error) { signout.disabled = false; report(error, false); return; }
+  location.assign('/credentials/signin?operation=' + encodeURIComponent(id));
+});
+reload.addEventListener('click', () => { location.reload(); });
+window.addEventListener('pagehide', clear);
+start().catch(error => { clear(); report(error, false); });
 `
+
+// style uses the Backstage UI design tokens of the Dev Portal, light and dark. In the dark theme
+// the content sits on the app background, where secondary text keeps 4.5:1.
+const style = `:root{color-scheme:light dark;--bg-app:#f5f5f5;--bg-surface:#ffffff;--fg-primary:#000000;--fg-secondary:#696969;--border-1:#e5e5e5;--border-2:#737373;--bg-solid:#1f5493;--bg-solid-hover:#163a66;--fg-solid:#ffffff;--ring:#1f5493;--bg-danger:#ffe2e2;--fg-danger:#991919;--border-danger:#f87a7a;--bg-success:#dcfce7;--fg-success:#116932;--border-success:#53db83;--border-info:#7ea9d6}
+@media (prefers-color-scheme:dark){:root{--bg-app:#333333;--bg-surface:#333333;--fg-primary:#ffffff;--fg-secondary:#a3a3a3;--border-1:#737373;--border-2:#a1a1a1;--bg-solid:#9cc9ff;--bg-solid-hover:#83b9fd;--fg-solid:#101821;--ring:#9cc9ff;--bg-danger:#300c0c;--fg-danger:#fca5a5;--bg-success:#042713;--fg-success:#86efac}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg-app);color:var(--fg-primary);font:400 1rem/1.5 system-ui,sans-serif}
+main{max-width:40rem;margin:2rem auto;padding:1.5rem;background:var(--bg-surface);border:1px solid var(--border-1);border-radius:.5rem}
+@media (max-width:42rem){main{margin:0;border-width:0;border-radius:0;padding:1rem}}
+h1{font-size:1.5rem;font-weight:600;margin:0 0 1rem}
+h2{font-size:1.25rem;font-weight:600;margin:1.5rem 0 .5rem}
+.eyebrow{margin:0 0 .25rem;color:var(--fg-secondary);font-size:.875rem}
+.alert{border:1px solid var(--border-info);border-radius:.5rem;padding:.75rem 1rem}
+.alert p{margin:.25rem 0 0}
+.alert.danger{background:var(--bg-danger);color:var(--fg-danger);border-color:var(--border-danger)}
+.alert.success{background:var(--bg-success);color:var(--fg-success);border-color:var(--border-success)}
+dl{margin:0;display:grid;grid-template-columns:minmax(8rem,auto) 1fr;gap:.25rem 1rem}
+dt{grid-column:1;color:var(--fg-secondary)}
+dd{grid-column:2;margin:0;overflow-wrap:anywhere}
+@media (max-width:30rem){dl{grid-template-columns:1fr}dt,dd{grid-column:1}dt{margin-top:.5rem}}
+details{margin-top:1rem;color:var(--fg-secondary);font-size:.875rem}
+details dl{margin-top:.5rem}
+summary{cursor:pointer;min-height:1.5rem}
+fieldset{border:0;margin:1.5rem 0 0;padding:0}
+legend{font-size:1.25rem;font-weight:600;padding:0;margin-bottom:.5rem}
+.field{margin:0 0 1rem}
+.field label{display:block;font-weight:600;margin-bottom:.25rem}
+.field.check{display:flex;gap:.5rem;align-items:center}
+.field.check label{margin:0}
+.hint{margin:.25rem 0 0;color:var(--fg-secondary);font-size:.875rem}
+input:not([type=checkbox]),select{width:100%;min-height:2.5rem;padding:.5rem .75rem;font:inherit;color:inherit;background:var(--bg-surface);border:1px solid var(--border-2);border-radius:.25rem}
+input[type=file]{padding:.375rem .5rem}
+input[type=checkbox]{width:1.25rem;height:1.25rem;accent-color:var(--bg-solid)}
+label.check{display:flex;gap:.5rem;align-items:flex-start;margin:.5rem 0 1rem}
+.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1rem}
+button,a.button{min-height:2.5rem;padding:.5rem 1rem;font:inherit;font-weight:600;border-radius:.25rem;border:1px solid var(--border-2);background:transparent;color:var(--fg-primary);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+button.primary,a.button.primary{background:var(--bg-solid);border-color:var(--bg-solid);color:var(--fg-solid)}
+button.primary:hover,a.button.primary:hover{background:var(--bg-solid-hover)}
+button:disabled{opacity:.6;cursor:progress}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+[hidden]{display:none !important}
+`
+
+// notice is a page for a browser route that cannot show the form: what happened and, where the
+// person can do something, the way forward.
+type notice struct {
+	Title       string
+	Description string
+	SignIn      string
+}
+
+var noticeTemplate = template.Must(template.New("notice").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="/credentials/app.css"></head>
+<body><main><p class="eyebrow">Enter a credential</p><h1>{{.Title}}</h1><div class="alert danger" role="alert"><p>{{.Description}}</p></div>{{if .SignIn}}<div class="actions"><a class="button primary" href="{{.SignIn}}">Sign in again</a></div>{{end}}</main></body></html>`))
+
+const startAgain = "Start again from where you were asked for the credential: the Dev Portal, the agent or the command line."
+
+// signInAgain is the sign-in address for operation, or empty when the operation is unknown.
+func signInAgain(operation string) string {
+	if !validOperationID(operation) {
+		return ""
+	}
+	return browserPrefix + "/signin?" + url.Values{operationKey: {operation}}.Encode()
+}
+
+// noticeFor says what err means to the person on a browser route.
+func noticeFor(err error) notice {
+	switch {
+	case errors.Is(err, errOtherPerson):
+		return otherLoginNotice("")
+	case errors.Is(err, errSignIn):
+		return notice{Title: "The cluster did not accept this sign-in", Description: "Sign in again. If it happens again, ask an admin."}
+	case errors.Is(err, errNotFound):
+		return notice{Title: "This request is gone", Description: "It was saved, cancelled or has expired. " + startAgain}
+	case errors.Is(err, errLimited):
+		return notice{Title: "Too many sign-ins right now", Description: "Wait a minute, then open the link again."}
+	case errors.Is(err, errInvalid):
+		return notice{Title: "This link does not work", Description: "Open the link you were sent again, without changing it."}
+	case errors.Is(err, errConflict):
+		return notice{Title: "This request changed", Description: "Its namespace changed after the request was made. " + startAgain}
+	case errors.Is(err, errOwner):
+		return notice{Title: "Sign-in did not finish", Description: "Open the link you were sent again to start over."}
+	default:
+		return notice{Title: "The credential service is unavailable", Description: "Try again in a few minutes."}
+	}
+}
+
+// otherLoginNotice answers a sign-in by another person than the operation's.
+func otherLoginNotice(operation string) notice {
+	return notice{Title: "This request was started with another login", Description: "Sign in the same way as when the request was started: the same sign-in option and account.", SignIn: signInAgain(operation)}
+}
+
+// writeNotice answers a browser route with the HTML notice and the status err maps to.
+func writeNotice(writer http.ResponseWriter, err error, n notice) {
+	status, _ := problem(err)
+	var body bytes.Buffer
+	if noticeTemplate.Execute(&body, n) != nil {
+		respondError(writer, errUnavailable)
+		return
+	}
+	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+	writer.WriteHeader(status)
+	_, _ = writer.Write(body.Bytes())
+}

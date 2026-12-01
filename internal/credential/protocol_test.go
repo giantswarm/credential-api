@@ -947,6 +947,49 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			}
 		}
 	})
+	t.Run("browser routes answer people with pages", func(t *testing.T) {
+		client := f.client(t)
+		status, body, headers := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/app.css", nil, nil)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, "text/css; charset=utf-8", headers.Get("Content-Type"))
+		require.Contains(t, string(body), "prefers-color-scheme:dark")
+
+		status, body, headers = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+strings.Repeat("0", 48), nil, nil)
+		require.Equal(t, http.StatusNotFound, status)
+		require.Equal(t, "text/html; charset=utf-8", headers.Get("Content-Type"))
+		require.Contains(t, string(body), "This request is gone")
+
+		mine := f.open(t, f.request("pages-mine", "alice"))
+		theirs := f.open(t, f.request("pages-theirs", "editor"))
+		f.idp.mu.Lock()
+		f.idp.subject = "alice"
+		f.idp.mu.Unlock()
+		status, body, headers = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+theirs.ID, nil, nil)
+		require.Equal(t, http.StatusForbidden, status)
+		require.Equal(t, "text/html; charset=utf-8", headers.Get("Content-Type"))
+		require.Contains(t, string(body), "This request was started with another login")
+		require.Contains(t, string(body), `href="/credentials/signin?operation=`+theirs.ID+`"`)
+
+		f.login(t, client, f.standalone.URL, mine.ID, "alice")
+		status, body, _ = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/"+theirs.ID, nil, nil)
+		require.Equal(t, http.StatusForbidden, status)
+		require.Contains(t, string(body), "<body "+otherLoginMarker+">")
+		status, body, _ = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/"+mine.ID, nil, nil)
+		require.Equal(t, http.StatusOK, status)
+		require.NotContains(t, string(body), otherLoginMarker)
+
+		for _, headers := range []map[string]string{readHeaders, {"Origin": f.standalone.URL}, {"Origin": "https://elsewhere.example.test", requestHeader: "1"}, {"Origin": f.standalone.URL, requestHeader: "1", "Sec-Fetch-Site": "cross-site"}} {
+			status, _, _ = protocolRequest(t, client, http.MethodPost, f.standalone.URL+browserPrefix+"/signout", nil, headers)
+			require.Equal(t, http.StatusForbidden, status, headers)
+		}
+		status, _, headers = protocolRequest(t, client, http.MethodPost, f.standalone.URL+browserPrefix+"/signout", nil, map[string]string{"Origin": f.standalone.URL, requestHeader: "1"})
+		require.Equal(t, http.StatusNoContent, status)
+		require.Contains(t, headers.Get("Set-Cookie"), "__Host-"+sessionCookie+"=;")
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		status, _, headers = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/"+mine.ID, nil, nil)
+		require.Equal(t, http.StatusSeeOther, status)
+		require.Equal(t, browserPrefix+"/signin?operation="+mine.ID, headers.Get("Location"))
+	})
 	t.Run("refused browser steps are logged", func(t *testing.T) {
 		logged := auditLog(t)
 		sentinel := "refused-sentinel-value"

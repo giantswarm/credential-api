@@ -634,6 +634,27 @@ paths:
       summary: Write the values to the Secret as the person. Ends the session on success.
       tags:
         - browser
+  /credentials/app.css:
+    get:
+      operationId: pageStyle
+      responses:
+        "200":
+          content:
+            text/css: {}
+          description: Stylesheet.
+          headers:
+            Content-Type:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: The page's stylesheet.
+      tags:
+        - browser
   /credentials/app.js:
     get:
       operationId: pageScript
@@ -702,6 +723,35 @@ paths:
       summary: Start sign-in for an operation (authorization code with S256 PKCE).
       tags:
         - browser
+  /credentials/signout:
+    post:
+      description: "Only the page's own request is accepted: the exact origin, X-Credential-Request: 1 and not cross-site."
+      operationId: signOut
+      parameters:
+        - description: The exact origin of the host serving the page.
+          in: header
+          name: Origin
+          required: true
+          schema:
+            type: string
+        - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
+          in: header
+          name: X-Credential-Request
+          required: true
+          schema:
+            enum:
+              - "1"
+            type: string
+      responses:
+        "200":
+          description: OK
+        "204":
+          description: Session ended.
+        "403":
+          description: Not the page's own request.
+      summary: End the session, so the person can sign in with another login.
+      tags:
+        - browser
   /credentials/{id}:
     get:
       operationId: page
@@ -722,6 +772,18 @@ paths:
             Location:
               schema:
                 type: string
+        "400":
+          content:
+            text/html: {}
+          description: Not an operation link.
+        "403":
+          content:
+            text/html: {}
+          description: The session is another person's; the page offers a sign-in with another login.
+        "404":
+          content:
+            text/html: {}
+          description: Unknown or expired operation.
       summary: The page that shows the confirmation and takes the values.
       tags:
         - browser
