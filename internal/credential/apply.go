@@ -22,10 +22,13 @@ type secretWrite struct {
 	secrets   typedcore.SecretInterface
 }
 
-func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite, error) {
+func (s *Service) secretWrite(ctx context.Context, token string, operation *Operation) (*secretWrite, error) {
 	caller, err := s.users.ForToken(token)
 	if err != nil {
 		return nil, refused(errTokenRejected, "no Kubernetes client for the person's token")
+	}
+	if err := checkConsumers(ctx, caller, operation); err != nil {
+		return nil, err
 	}
 	return &secretWrite{
 		operation: operation,
@@ -130,7 +133,9 @@ func (w *secretWrite) secret(data map[string][]byte) *corev1.Secret {
 	if organizationUID != "" {
 		annotations[organizationUIDAnnotation] = organizationUID
 	}
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.Secret, Namespace: w.operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.Secret, Namespace: w.operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
+	bindConsumers(&secret.ObjectMeta, w.operation.Consumers)
+	return secret
 }
 
 // writeError classifies a refused write. Only an answer that does not say the write was refused

@@ -66,6 +66,7 @@ async function request(path, options) {
 function failure(error, saving) {
   switch (error.status) {
   case 403:
+    if (error.detail.startsWith('consumer identity could not be verified')) return {title: 'The consumer could not be checked', text: 'Ask an admin to check that the consumer exists and your account may read it.', final: true};
     if (error.detail.startsWith('this operation was opened for another sign-in')) return {otherLogin: true};
     if (error.detail.startsWith('the cluster did not accept this sign-in')) return {title: 'The cluster did not accept this sign-in', text: 'Sign in again. If it happens again, ask an admin.', signIn: true, final: true};
     return {title: saving ? 'Not saved' : 'You cannot save this credential', text: 'Your account may not write Secrets in this namespace. Ask an admin of the organization to save the credential, or to give you write access to Secrets.', final: true};
@@ -262,6 +263,8 @@ func signInAgain(operation string) string {
 // noticeFor says what err means to the person on a browser route.
 func noticeFor(err error) notice {
 	switch {
+	case errors.Is(err, errConsumerUnverified):
+		return notice{Title: "The consumer could not be checked", Description: "Ask an admin to check that the consumer exists and your account may read it."}
 	case errors.Is(err, errSignInMismatch):
 		return otherLoginNotice("")
 	case errors.Is(err, errTokenRejected):
@@ -273,7 +276,7 @@ func noticeFor(err error) notice {
 	case errors.Is(err, errMalformedRequest):
 		return notice{Title: "This link does not work", Description: "Open the link you were sent again, without changing it."}
 	case errors.Is(err, errOperationChanged):
-		return notice{Title: "This request changed", Description: "Its namespace changed after the request was made. " + startAgain}
+		return notice{Title: "This request changed", Description: "Its namespace or consumer identity changed after the request was made. " + startAgain}
 	case errors.Is(err, errNoSession):
 		return notice{Title: "Sign-in did not finish", Description: "Open the link you were sent again to start over."}
 	default:

@@ -37,7 +37,7 @@ func validateCreate(request Create, prefixes []string) error {
 			}
 		}
 	}
-	return nil
+	return validateConsumerIdentities(request.Consumers)
 }
 
 // ownsSecret reports whether name starts with one of the prefixes and has more after it.

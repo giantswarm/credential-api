@@ -40,7 +40,7 @@ func problem(err error) (int, string) {
 	switch {
 	case is(errMalformedRequest, errUnsupportedMode):
 		status = http.StatusBadRequest
-	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied):
+	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errConsumerUnverified):
 		status = http.StatusForbidden
 	case is(errOperationGone):
 		status = http.StatusNotFound

@@ -129,6 +129,9 @@ components:
     Consumer:
       additionalProperties: false
       properties:
+        apiVersion:
+          description: Kubernetes API version of a bound consumer; required with uid.
+          type: string
         destinations:
           description: Every exact HTTPS address the object sends the credential to, 1 to 64.
           items:
@@ -141,6 +144,9 @@ components:
           type: string
         name:
           description: Name of that object, at most 253 characters.
+          type: string
+        uid:
+          description: Kubernetes UID of the bound consumer; required with apiVersion. Checked as the person before confirmation and save.
           type: string
       required:
         - kind

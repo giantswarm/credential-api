@@ -51,14 +51,15 @@ var (
 	errCrossSiteRequest = errors.New("request refused: it did not come from the credential page")
 	// errSignInMismatch answers a sign-in whose issuer and subject are not the operation's person's;
 	// the same person signed in through another login is another sign-in.
-	errSignInMismatch    = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
-	errTokenRejected     = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
-	errOperationChanged  = errors.New("operation changed; refresh the confirmation")
-	errManagerRefused    = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
-	errSecretWriteDenied = errors.New("person may not write the Secret")
-	errOutcomeUncertain  = errors.New("save outcome is uncertain; no unconditional retry is permitted")
-	errUnsupportedMode   = errors.New("unsupported mode: only apply is available")
-	errRateLimited       = errors.New("too many requests; try again shortly")
+	errSignInMismatch     = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
+	errTokenRejected      = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
+	errOperationChanged   = errors.New("operation changed; refresh the confirmation")
+	errManagerRefused     = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
+	errSecretWriteDenied  = errors.New("person may not write the Secret")
+	errConsumerUnverified = errors.New("consumer identity could not be verified; ask an admin to check the consumer and your read access")
+	errOutcomeUncertain   = errors.New("save outcome is uncertain; no unconditional retry is permitted")
+	errUnsupportedMode    = errors.New("unsupported mode: only apply is available")
+	errRateLimited        = errors.New("too many requests; try again shortly")
 )
 
 type Person struct {
@@ -72,8 +73,10 @@ type Actor struct {
 }
 
 type Consumer struct {
+	APIVersion   string   `json:"apiVersion,omitempty" doc:"Kubernetes API version of a bound consumer; required with uid."`
 	Kind         string   `json:"kind" doc:"Kind of the object that uses the Secret, at most 128 characters."`
 	Name         string   `json:"name" doc:"Name of that object, at most 253 characters."`
+	UID          string   `json:"uid,omitempty" doc:"Kubernetes UID of the bound consumer; required with apiVersion. Checked as the person before confirmation and save."`
 	Destinations []string `json:"destinations" doc:"Every exact HTTPS address the object sends the credential to, 1 to 64."`
 }
 

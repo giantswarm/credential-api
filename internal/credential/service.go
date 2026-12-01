@@ -313,7 +313,7 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 
 func (s *Service) confirm(ctx context.Context, token string, operation *Operation) (*Confirmation, error) {
 	if operation.State == pending {
-		write, err := s.secretWrite(token, operation)
+		write, err := s.secretWrite(ctx, token, operation)
 		if err != nil {
 			return nil, err
 		}
@@ -400,7 +400,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err != nil {
 		return nil, err
 	}
-	write, err := s.secretWrite(token, operation)
+	write, err := s.secretWrite(ctx, token, operation)
 	if err != nil {
 		return nil, err
 	}
