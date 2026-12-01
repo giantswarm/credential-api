@@ -148,7 +148,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	certificateFile := filepath.Join(t.TempDir(), "issuer-ca.pem")
 	require.NoError(t, os.WriteFile(certificateFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.idp.server.Certificate().Raw}), 0600))
 	environment := &envtest.Environment{}
-	environment.ControlPlane.GetAPIServer().Configure().Set("oidc-issuer-url", f.idp.server.URL).Set("oidc-client-id", "kubernetes").Set("oidc-ca-file", certificateFile).Set("oidc-username-claim", "sub").Set("oidc-username-prefix", "oidc:")
+	environment.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "192.0.2.1").Set("oidc-issuer-url", f.idp.server.URL).Set("oidc-client-id", "kubernetes").Set("oidc-ca-file", certificateFile).Set("oidc-username-claim", "sub").Set("oidc-username-prefix", "oidc:")
 	base, err := environment.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, environment.Stop()) })

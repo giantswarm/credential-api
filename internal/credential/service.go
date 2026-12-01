@@ -346,6 +346,9 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 	if err == nil {
 		confirmation, err = s.confirm(ctx, token, operation)
 	}
+	if operation != nil && operation.Mode == modeCommit && errors.Is(err, errOutcomeUncertain) {
+		err = refused(errDependencyUnavailable, reasonOf(err))
+	}
 	if err != nil {
 		s.refuse(ctx, operation, id, person, stepConfirm, err)
 		return nil, err
@@ -409,6 +412,9 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 	if err == nil {
 		status, err = s.save(ctx, person, token, operation, request)
 	}
+	if operation != nil && operation.Mode == modeCommit && errors.Is(err, errOutcomeUncertain) {
+		err = refused(errDependencyUnavailable, reasonOf(err))
+	}
 	if err != nil && !errors.Is(err, errOutcomeUncertain) {
 		s.refuse(ctx, operation, id, person, stepSave, err)
 	}
@@ -419,12 +425,12 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 // attempt follows the version-checked claim, so concurrent or repeated saves cannot add more.
 // Refusals before the claim are only logged.
 func (s *Service) save(ctx context.Context, person Person, token string, operation *Operation, request Save) (*Status, error) {
-	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
-	defer cancelRecord()
 	switch {
 	case operation.State == complete:
 		return s.status(operation), nil
 	case operation.recoverable():
+		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
+		defer cancelRecord()
 		return s.finish(recordCtx, person, operation)
 	case operation.guarded() && operation.Mode == modeCommit:
 		return nil, errOperationChanged
@@ -453,6 +459,8 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err := s.sameNamespace(ctx, operation); err != nil {
 		return nil, err
 	}
+	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), saveBudget)
+	defer cancelRecord()
 	operation.claim(time.Now())
 	if err := s.store.put(ctx, operation); err != nil {
 		return nil, err
@@ -467,7 +475,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err := s.record(recordCtx, operation, person, outcomeAttempt); err != nil {
 		return release(errDependencyUnavailable)
 	}
-	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
+	writeCtx, cancelWrite := context.WithTimeout(recordCtx, writeBudget)
 	defer cancelWrite()
 	receipt, err := write.write(writeCtx, data)
 	if err != nil {

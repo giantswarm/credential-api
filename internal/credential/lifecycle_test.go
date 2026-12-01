@@ -99,6 +99,10 @@ func TestCommitOperationsAreNeverUncertain(t *testing.T) {
 	operation.release()
 	require.Equal(t, fileWaiting, operation.File, "a released attempt may have left a file")
 	require.NotEqual(t, (&Operation{SavingSince: now}).attempt(), (&Operation{SavingSince: now.Add(time.Nanosecond)}).attempt())
+	operation.claim(now)
+	changed, err := operation.cancel()
+	require.False(t, changed)
+	require.ErrorIs(t, err, errOperationChanged)
 }
 
 func TestAWaitingFileExpiresAfterTheGraceAndHoldsItsRecord(t *testing.T) {

@@ -109,5 +109,8 @@ func (o *Operation) cancel() (changed bool, err error) {
 	case complete, cancelled:
 		return false, nil
 	}
+	if o.Mode == modeCommit {
+		return false, errOperationChanged
+	}
 	return false, errOutcomeUncertain
 }

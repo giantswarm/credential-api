@@ -47,6 +47,7 @@ func (f *protocolFixture) abandon(t *testing.T, id string) *Operation {
 }
 
 func (f *protocolFixture) commitMode(t *testing.T) {
+	t.Run("recovery failures", f.commitRecovery)
 	files := f.admin.CoreV1().Secrets("agent-platform-credential-api")
 	tenant := f.admin.CoreV1().Secrets("tenant")
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
