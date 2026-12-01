@@ -947,6 +947,61 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			}
 		}
 	})
+	t.Run("refused browser steps are logged", func(t *testing.T) {
+		logged := auditLog(t)
+		sentinel := "refused-sentinel-value"
+		stranger := f.open(t, f.request("refusal-stranger", "alice"))
+		client := f.client(t)
+		f.idp.mu.Lock()
+		f.idp.subject = "editor"
+		f.idp.mu.Unlock()
+		status, _, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+stranger.ID, nil, nil)
+		require.Equal(t, http.StatusForbidden, status)
+		requireAudit(t, logged(stranger.ID, "refused-owner"), "signin", "editor")
+
+		editor := f.open(t, f.request("refusal-editor", "editor"))
+		client = f.client(t)
+		f.login(t, client, f.standalone.URL, editor.ID, "editor")
+		status, _, _ = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserAPI+"/"+editor.ID, nil, readHeaders)
+		require.Equal(t, http.StatusForbidden, status)
+		requireAudit(t, logged(editor.ID, "refused"), "confirm", "editor")
+
+		stored, err := f.service.store.read(t.Context(), editor.ID)
+		require.NoError(t, err)
+		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"` + sentinel + `"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"` + sentinel + `"`)}}
+		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "editor", ""), editor.ID, input)
+		require.ErrorIs(t, err, errAskAdmin)
+		requireAudit(t, logged(editor.ID, "refused"), "save", "editor")
+
+		err = f.service.Cancel(t.Context(), stored.Person, editor.ID, "stale")
+		require.ErrorIs(t, err, errConflict)
+		requireAudit(t, logged(editor.ID, "refused"), "cancel", "editor")
+
+		for _, operation := range []string{stranger.ID, editor.ID} {
+			for _, outcome := range []string{"refused", "refused-owner"} {
+				for _, entry := range logged(operation, outcome) {
+					require.NotContains(t, fmt.Sprint(entry), sentinel)
+				}
+			}
+		}
+	})
+}
+
+// requireAudit requires an audit line for the step with the person, naming the operation's
+// manager, namespace and Secret.
+func requireAudit(t *testing.T, entries []map[string]any, step, subject string) {
+	t.Helper()
+	for _, entry := range entries {
+		if entry["step"] == step {
+			require.Equal(t, subject, entry["person_subject"], entry)
+			require.NotEmpty(t, entry["manager"], entry)
+			require.Equal(t, "tenant", entry["namespace"], entry)
+			require.NotEmpty(t, entry["secret"], entry)
+			require.NotEmpty(t, entry["reason"], entry)
+			return
+		}
+	}
+	t.Fatalf("no audit line at %s in %v", step, entries)
 }
 
 type transportFunc func(*http.Request) (*http.Response, error)

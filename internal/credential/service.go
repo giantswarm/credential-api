@@ -343,7 +343,7 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 		confirmation, err = s.confirm(ctx, token, operation)
 	}
 	if err != nil {
-		s.refuse(operation, id, person, err)
+		s.refuse(ctx, operation, id, person, "confirm", err)
 		return nil, err
 	}
 	return confirmation, nil
@@ -400,7 +400,7 @@ func (s *Service) Cancel(ctx context.Context, person Person, id, version string)
 		err = s.cancel(ctx, person, operation, version)
 	}
 	if err != nil {
-		s.refuse(operation, id, person, err)
+		s.refuse(ctx, operation, id, person, "cancel", err)
 	}
 	return err
 }
@@ -432,6 +432,8 @@ type audit struct {
 	Name      string    `json:"name"`
 	Mode      string    `json:"mode"`
 	Outcome   string    `json:"outcome"`
+	// Step names the browser step a refusal answered; records of a claimed write have none.
+	Step string `json:"step,omitempty"`
 }
 
 func (s *Service) entry(operation *Operation, person Person, outcome string) audit {
@@ -445,7 +447,10 @@ func (s *Service) audit(operation *Operation, person Person, outcome string) {
 
 // refuse logs a refused browser call with its reason. Refusals keep no audit record, so an
 // unauthenticated caller cannot fill the audit quota.
-func (s *Service) refuse(operation *Operation, id string, person Person, err error) {
+func (s *Service) refuse(ctx context.Context, operation *Operation, id string, person Person, step string, err error) {
+	if operation == nil {
+		operation, _ = s.store.read(ctx, id)
+	}
 	entry := audit{Operation: id, At: time.Now(), Person: person, Outcome: "refused"}
 	if operation != nil {
 		entry = s.entry(operation, person, entry.Outcome)
@@ -453,12 +458,16 @@ func (s *Service) refuse(operation *Operation, id string, person Person, err err
 	if errors.Is(err, errOtherPerson) {
 		entry.Outcome = "refused-owner"
 	}
+	entry.Step = step
 	logAudit(entry, reasonOf(err))
 }
 
 // logAudit writes the event; reason is set only for refusals.
 func logAudit(entry audit, reason ...string) {
 	attributes := []any{"operation", entry.Operation, "outcome", entry.Outcome, "person_issuer", entry.Person.Issuer, "person_subject", entry.Person.Subject, "manager", entry.Manager, "namespace", entry.Namespace, "secret", entry.Name, "mode", entry.Mode}
+	if entry.Step != "" {
+		attributes = append(attributes, "step", entry.Step)
+	}
 	if len(reason) > 0 {
 		attributes = append(attributes, "reason", strings.Join(reason, "; "))
 	}
@@ -523,7 +532,7 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 		status, err = s.save(ctx, person, token, operation, request)
 	}
 	if err != nil && !errors.Is(err, errUncertain) {
-		s.refuse(operation, id, person, err)
+		s.refuse(ctx, operation, id, person, "save", err)
 	}
 	return status, err
 }
