@@ -71,18 +71,18 @@ func (s *Store) known(ctx context.Context, id string) bool {
 
 func (s *Store) read(ctx context.Context, id string) (*Operation, error) {
 	if !validOperationID(id) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	item, err := s.maps.Get(ctx, "credential-"+id, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	if err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	var operation Operation
 	if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.ID != id || item.Labels[operationLabel] != labelEnabled {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	operation.Version = item.ResourceVersion
 	return &operation, nil
@@ -91,7 +91,7 @@ func (s *Store) read(ctx context.Context, id string) (*Operation, error) {
 func (s *Store) put(ctx context.Context, operation *Operation) error {
 	body, err := json.Marshal(operation)
 	if err != nil || len(body) > 128*1024 {
-		return errInvalid
+		return errMalformedRequest
 	}
 	item := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-" + operation.ID, ResourceVersion: operation.Version, Labels: map[string]string{operationLabel: labelEnabled}}, Data: map[string]string{operationKey: string(body)}}
 	if operation.Version == "" {
@@ -100,10 +100,10 @@ func (s *Store) put(ctx context.Context, operation *Operation) error {
 		item, err = s.maps.Update(ctx, item, metav1.UpdateOptions{})
 	}
 	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
-		return errConflict
+		return errOperationChanged
 	}
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	operation.Version = item.ResourceVersion
 	return nil
@@ -113,13 +113,13 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	previous, err := s.read(ctx, operation.ID)
 	if err == nil {
 		if previous.Manager != operation.Manager || digest(previous.Create) != digest(operation.Create) {
-			return nil, errConflict
+			return nil, errOperationChanged
 		}
 		if !removable(previous, time.Now()) {
 			return previous, nil
 		}
 		operation.Version = previous.Version
-	} else if err != errNotFound {
+	} else if err != errOperationGone {
 		return nil, err
 	}
 	if err := s.reserve(ctx, operation); err != nil {
@@ -127,7 +127,7 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	}
 	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true", Limit: (1+retainedPerCapacity)*s.capacity + 2})
 	if err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	active := int64(0)
 	var retained []corev1.ConfigMap
@@ -149,16 +149,16 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	}
 	s.trimRetained(ctx, retained, retainedPerCapacity*s.capacity)
 	if active >= s.capacity || items.Continue != "" {
-		return nil, errLimited
+		return nil, errRateLimited
 	}
 	if err := s.put(ctx, operation); err != nil {
-		if err == errConflict {
+		if err == errOperationChanged {
 			stored, err := s.read(ctx, operation.ID)
 			if err != nil {
 				return nil, err
 			}
 			if stored.Manager != operation.Manager || digest(stored.Create) != digest(operation.Create) {
-				return nil, errConflict
+				return nil, errOperationChanged
 			}
 			return stored, nil
 		}
@@ -172,13 +172,13 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 		item, err := s.maps.Get(ctx, "credential-capacity", metav1.GetOptions{})
 		fresh := apierrors.IsNotFound(err)
 		if err != nil && !fresh {
-			return errUnavailable
+			return errDependencyUnavailable
 		}
 		reservations := map[string]time.Time{}
 		if fresh {
 			item = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-capacity"}}
 		} else if json.Unmarshal([]byte(item.Data["reservations"]), &reservations) != nil {
-			return errUnavailable
+			return errDependencyUnavailable
 		}
 		for id, expires := range reservations {
 			if !time.Now().Before(expires) {
@@ -186,7 +186,7 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 			}
 		}
 		if _, held := reservations[operation.ID]; !held && int64(len(reservations)) >= s.capacity {
-			return errLimited
+			return errRateLimited
 		}
 		reservations[operation.ID] = operation.ExpiresAt
 		body, _ := json.Marshal(reservations)
@@ -198,11 +198,11 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 		}
 		return err
 	})
-	if err == errLimited {
-		return errLimited
+	if err == errRateLimited {
+		return errRateLimited
 	}
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	return nil
 }

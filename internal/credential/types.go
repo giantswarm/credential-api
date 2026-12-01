@@ -40,18 +40,25 @@ const (
 )
 
 var (
-	errInvalid     = errors.New("invalid credential request")
-	errUnavailable = errors.New("credential service unavailable")
-	errNotFound    = errors.New("operation unavailable; restart from the original request")
-	errOwner       = errors.New("use the original sign-in; sharing a link does not transfer an operation")
-	errOtherPerson = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
-	errSignIn      = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
-	errConflict    = errors.New("operation changed; refresh the confirmation")
-	errForbidden   = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
-	errAskAdmin    = errors.New("person may not write the Secret")
-	errUncertain   = errors.New("save outcome is uncertain; no unconditional retry is permitted")
-	errMode        = errors.New("unsupported mode: only apply is available")
-	errLimited     = errors.New("too many requests; try again shortly")
+	errMalformedRequest      = errors.New("invalid credential request")
+	errDependencyUnavailable = errors.New("credential service unavailable")
+	errOperationGone         = errors.New("operation unavailable; restart from the original request")
+	// errNoSession answers a browser request without a valid session: none, an expired or
+	// unreadable one, or a sign-in flow that did not complete.
+	errNoSession = errors.New("not signed in; open the link you were sent to sign in")
+	// errCrossSiteRequest answers a browser request that fails the page's own-request checks: the
+	// exact origin, the CSRF token, the request header and not cross-site.
+	errCrossSiteRequest = errors.New("request refused: it did not come from the credential page")
+	// errSignInMismatch answers a sign-in whose issuer and subject are not the operation's person's;
+	// the same person signed in through another login is another sign-in.
+	errSignInMismatch    = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
+	errTokenRejected     = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
+	errOperationChanged  = errors.New("operation changed; refresh the confirmation")
+	errManagerRefused    = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
+	errSecretWriteDenied = errors.New("person may not write the Secret")
+	errOutcomeUncertain  = errors.New("save outcome is uncertain; no unconditional retry is permitted")
+	errUnsupportedMode   = errors.New("unsupported mode: only apply is available")
+	errRateLimited       = errors.New("too many requests; try again shortly")
 )
 
 // refusal keeps why a call was refused for the log. Callers and people see only answer, so the

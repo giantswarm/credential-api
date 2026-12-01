@@ -73,26 +73,26 @@ func validIssuer(raw string) bool {
 
 func New(configuration Config, base *rest.Config) (*Service, error) {
 	if base == nil || base.Host == "" {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	if !validOrigin(configuration.Origin) || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	owners := map[string]string{}
 	for manager, prefixes := range configuration.Managers {
 		if !strings.HasPrefix(manager, "system:serviceaccount:") || len(strings.Split(manager, ":")) != 4 || len(prefixes) == 0 {
-			return nil, errInvalid
+			return nil, errMalformedRequest
 		}
 		for _, prefix := range prefixes {
 			for existing, owner := range owners {
 				if owner != manager && (strings.HasPrefix(existing, prefix) || strings.HasPrefix(prefix, existing)) {
-					return nil, errInvalid
+					return nil, errMalformedRequest
 				}
 			}
 			owners[prefix] = manager
 			kind := strings.TrimSuffix(strings.TrimPrefix(prefix, "tenant-credential-"), "-")
 			if prefix != "tenant-credential-"+kind+"-" || kind == "" || len(validation.IsDNS1123Label(kind)) > 0 {
-				return nil, errInvalid
+				return nil, errMalformedRequest
 			}
 		}
 	}
@@ -108,15 +108,15 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	}
 	admin, err := kubernetes.NewForConfig(base)
 	if err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	users, err := sharedk8s.NewUserClients(base, nil)
 	if err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	names, err := metadata.NewForConfig(base)
 	if err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	operations := metadatainformer.NewFilteredMetadataInformer(names, corev1.SchemeGroupVersion.WithResource("configmaps"), configuration.Namespace, 0, cache.Indexers{}, func(options *metav1.ListOptions) {
 		options.LabelSelector = operationLabel + "=" + labelEnabled
@@ -127,7 +127,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 		}
 		return object, nil
 	}); err != nil {
-		return nil, errUnavailable
+		return nil, errDependencyUnavailable
 	}
 	return &Service{configuration: configuration, admin: admin, users: users, store: &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), namespace: configuration.Namespace, operations: operations, capacity: configuration.Capacity, auditCapacity: configuration.AuditCapacity, auditRetention: configuration.AuditRetention}}, nil
 }
@@ -145,24 +145,24 @@ func (s *Service) AuthenticateManager(ctx context.Context, token string) (string
 // with a refusal, so the log names who was refused.
 func (s *Service) authenticateManager(ctx context.Context, token string) (string, error) {
 	if token == "" {
-		return "", refused(errForbidden, "no bearer token")
+		return "", refused(errManagerRefused, "no bearer token")
 	}
 	review, err := s.admin.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{s.configuration.Audience}}}, metav1.CreateOptions{})
 	if err != nil {
-		return "", refused(errForbidden, "token review failed: "+statusReason(err))
+		return "", refused(errManagerRefused, "token review failed: "+statusReason(err))
 	}
 	if !review.Status.Authenticated || review.Status.Error != "" || !slices.Contains(review.Status.Audiences, s.configuration.Audience) {
-		return "", refused(errForbidden, "token not authenticated for the audience")
+		return "", refused(errManagerRefused, "token not authenticated for the audience")
 	}
 	manager := review.Status.User.Username
 	claims, parseErr := oidc.ParseUnverifiedClaims(token)
 	issuedAt, issuedOK := claims["iat"].(float64)
 	expires, expiresOK := claims["exp"].(float64)
 	if parseErr != nil || !issuedOK || !expiresOK || expires-issuedAt > 3600 || expires <= issuedAt {
-		return manager, refused(errForbidden, "token lifetime above one hour or unreadable")
+		return manager, refused(errManagerRefused, "token lifetime above one hour or unreadable")
 	}
 	if _, ok := s.configuration.Managers[manager]; !ok {
-		return manager, refused(errForbidden, "not a listed manager")
+		return manager, refused(errManagerRefused, "not a listed manager")
 	}
 	extra := make(map[string]authorizationv1.ExtraValue, len(review.Status.User.Extra))
 	for key, values := range review.Status.User.Extra {
@@ -175,10 +175,10 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (string
 		},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return manager, refused(errForbidden, "access review failed: "+statusReason(err))
+		return manager, refused(errManagerRefused, "access review failed: "+statusReason(err))
 	}
 	if accessReview == nil || accessReview.Status.EvaluationError != "" || !accessReview.Status.Allowed || accessReview.Status.Denied {
-		return manager, refused(errForbidden, "access review denied create on operations")
+		return manager, refused(errManagerRefused, "access review denied create on operations")
 	}
 	return manager, nil
 }
@@ -186,17 +186,17 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (string
 func (s *Service) target(ctx context.Context, request Create) (string, error) {
 	if !s.configuration.Tenancy {
 		if request.Organization != "" || request.Namespace != s.configuration.PlatformNamespace {
-			return "", errInvalid
+			return "", errMalformedRequest
 		}
 	} else if request.Organization == "" {
-		return "", errInvalid
+		return "", errMalformedRequest
 	}
 	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, request.Namespace, metav1.GetOptions{})
 	if err != nil || namespace.DeletionTimestamp != nil {
-		return "", errNotFound
+		return "", errOperationGone
 	}
 	if s.configuration.Tenancy && (namespace.Labels["agent-platform.giantswarm.io/organization"] != request.Organization || namespace.Labels["agent-platform.giantswarm.io/organization-uid"] == "") {
-		return "", errInvalid
+		return "", errMalformedRequest
 	}
 	return string(namespace.UID) + ":" + namespace.Labels["agent-platform.giantswarm.io/organization-uid"], nil
 }
@@ -212,33 +212,33 @@ func (s *Service) Open(ctx context.Context, manager string, request Create) (*St
 func (s *Service) open(ctx context.Context, manager string, request Create) (*Status, error) {
 	prefixes, ok := s.configuration.Managers[manager]
 	if !ok {
-		return nil, refused(errForbidden, "not a listed manager")
+		return nil, refused(errManagerRefused, "not a listed manager")
 	}
 	if request.Mode != "apply" {
-		return nil, errMode
+		return nil, errUnsupportedMode
 	}
 	if request.RequestID == "" || len(request.RequestID) > 256 || !validIssuer(request.Person.Issuer) || request.Person.Subject == "" || len(request.Person.Subject) > 512 || len(request.Description) > 2048 || len(request.Consumers) == 0 || len(request.Consumers) > 64 || len(validation.IsDNS1123Subdomain(request.Secret)) > 0 || len(validation.IsDNS1123Label(request.Namespace)) > 0 {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	if request.Actor != nil && (!validIssuer(request.Actor.Issuer) || request.Actor.Subject == "" || len(request.Actor.Subject) > 512) {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	if !slices.ContainsFunc(prefixes, func(prefix string) bool {
 		return strings.HasPrefix(request.Secret, prefix) && len(request.Secret) > len(prefix)
 	}) {
-		return nil, refused(errForbidden, "Secret name outside the manager's prefixes")
+		return nil, refused(errManagerRefused, "Secret name outside the manager's prefixes")
 	}
 	if err := validateFields(request.Fields); err != nil {
 		return nil, err
 	}
 	for _, consumer := range request.Consumers {
 		if consumer.Kind == "" || len(consumer.Kind) > 128 || consumer.Name == "" || len(consumer.Name) > 253 || len(consumer.Destinations) == 0 || len(consumer.Destinations) > 64 {
-			return nil, errInvalid
+			return nil, errMalformedRequest
 		}
 		for _, destination := range consumer.Destinations {
 			parsed, err := url.Parse(destination)
 			if err != nil || parsed.Scheme != httpsScheme || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-				return nil, errInvalid
+				return nil, errMalformedRequest
 			}
 		}
 	}
@@ -269,7 +269,7 @@ func (s *Service) ManagerStatus(ctx context.Context, manager, id string) (*Statu
 		return nil, err
 	}
 	if operation.Manager != manager || !visible(operation, time.Now()) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	return s.status(operation), nil
 }
@@ -292,14 +292,14 @@ func (s *Service) Withdraw(ctx context.Context, manager, id string) (*Status, er
 		return nil, err
 	}
 	if operation.Manager != manager || !visible(operation, time.Now()) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	switch operation.State {
 	case complete, cancelled:
 		return s.status(operation), nil
 	case pending:
 	default:
-		return nil, errUncertain
+		return nil, errOutcomeUncertain
 	}
 	operation.State = cancelled
 	if err := s.store.put(ctx, operation); err != nil {
@@ -315,23 +315,23 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 		return nil, err
 	}
 	if operation.Person != person {
-		return nil, errOtherPerson
+		return nil, errSignInMismatch
 	}
 	prefixes, listed := s.configuration.Managers[operation.Manager]
 	if !listed || !slices.ContainsFunc(prefixes, func(prefix string) bool {
 		return strings.HasPrefix(operation.Secret, prefix) && len(operation.Secret) > len(prefix)
 	}) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	if !time.Now().Before(operation.ExpiresAt) {
-		return nil, errNotFound
+		return nil, errOperationGone
 	}
 	uid, err := s.target(ctx, operation.Create)
 	if err != nil {
 		return nil, err
 	}
 	if uid != operation.NamespaceUID {
-		return nil, errConflict
+		return nil, errOperationChanged
 	}
 	return operation, nil
 }
@@ -353,7 +353,7 @@ func (s *Service) confirm(ctx context.Context, token string, operation *Operatio
 	if operation.State == pending {
 		caller, err := s.users.ForToken(token)
 		if err != nil {
-			return nil, refused(errSignIn, "no Kubernetes client for the person's token")
+			return nil, refused(errTokenRejected, "no Kubernetes client for the person's token")
 		}
 		verb := "create"
 		if operation.Replace {
@@ -361,13 +361,13 @@ func (s *Service) confirm(ctx context.Context, token string, operation *Operatio
 		}
 		allowed, err := sharedk8s.ReviewAccess(ctx, caller.Clientset, authorizationv1.ResourceAttributes{Verb: verb, Resource: "secrets", Namespace: operation.Namespace, Name: operation.Secret})
 		if apierrors.IsUnauthorized(err) {
-			return nil, refused(errSignIn, "access review: "+statusReason(err))
+			return nil, refused(errTokenRejected, "access review: "+statusReason(err))
 		}
 		if err != nil {
-			return nil, refused(errUnavailable, "access review failed: "+statusReason(err))
+			return nil, refused(errDependencyUnavailable, "access review failed: "+statusReason(err))
 		}
 		if !allowed {
-			return nil, refused(errAskAdmin, "access review denied "+verb+" on the Secret")
+			return nil, refused(errSecretWriteDenied, "access review denied "+verb+" on the Secret")
 		}
 		if operation.Replace && operation.ExpectedVersion == "" {
 			secrets := caller.Clientset.CoreV1().Secrets(operation.Namespace)
@@ -376,14 +376,14 @@ func (s *Service) confirm(ctx context.Context, token string, operation *Operatio
 				if err != nil {
 					return nil, writeError(err)
 				}
-				return nil, errConflict
+				return nil, errOperationChanged
 			}
 			prepared, err := secrets.Update(ctx, secretFor(operation, nil), metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 			if err != nil {
 				return nil, writeError(err)
 			}
 			if prepared.ResourceVersion == "" {
-				return nil, errConflict
+				return nil, errOperationChanged
 			}
 			operation.ExpectedVersion = prepared.ResourceVersion
 			if err := s.store.put(ctx, operation); err != nil {
@@ -407,7 +407,7 @@ func (s *Service) Cancel(ctx context.Context, person Person, id, version string)
 
 func (s *Service) cancel(ctx context.Context, person Person, operation *Operation, version string) error {
 	if version == "" || operation.Version != version || operation.State != pending {
-		return errConflict
+		return errOperationChanged
 	}
 	operation.State = cancelled
 	if err := s.store.put(ctx, operation); err != nil {
@@ -455,7 +455,7 @@ func (s *Service) refuse(ctx context.Context, operation *Operation, id string, p
 	if operation != nil {
 		entry = s.entry(operation, person, entry.Outcome)
 	}
-	if errors.Is(err, errOtherPerson) {
+	if errors.Is(err, errSignInMismatch) {
 		entry.Outcome = "refused-owner"
 	}
 	entry.Step = step
@@ -491,7 +491,7 @@ func (s *Service) record(ctx context.Context, operation *Operation, person Perso
 	body, _ := json.Marshal(entry)
 	_, err := s.store.maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "audit-", Labels: map[string]string{auditLabel: labelEnabled, auditOperationLabel: operation.ID}}, Immutable: new(true), Data: map[string]string{"audit": string(body)}}, metav1.CreateOptions{})
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	return nil
 }
@@ -512,15 +512,15 @@ func writeError(err error) error {
 	reason := "Secret write: " + statusReason(err)
 	switch {
 	case apierrors.IsUnauthorized(err):
-		return refused(errSignIn, reason)
+		return refused(errTokenRejected, reason)
 	case apierrors.IsForbidden(err):
-		return refused(errAskAdmin, reason)
+		return refused(errSecretWriteDenied, reason)
 	case apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err):
-		return refused(errConflict, reason)
+		return refused(errOperationChanged, reason)
 	case apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
-		return refused(errInvalid, reason)
+		return refused(errMalformedRequest, reason)
 	}
-	return refused(errUncertain, reason)
+	return refused(errOutcomeUncertain, reason)
 }
 
 func (s *Service) Save(ctx context.Context, person Person, token, id string, request Save) (*Status, error) {
@@ -531,7 +531,7 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 	if err == nil {
 		status, err = s.save(ctx, person, token, operation, request)
 	}
-	if err != nil && !errors.Is(err, errUncertain) {
+	if err != nil && !errors.Is(err, errOutcomeUncertain) {
 		s.refuse(ctx, operation, id, person, "save", err)
 	}
 	return status, err
@@ -548,25 +548,25 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 		return s.status(operation), nil
 	case saving, uncertain:
 		if operation.AppliedVersion == "" {
-			return nil, errUncertain
+			return nil, errOutcomeUncertain
 		}
 		if err := s.record(recordCtx, operation, person, complete); err != nil {
-			return nil, errUncertain
+			return nil, errOutcomeUncertain
 		}
 		operation.State = complete
 		if err := s.store.put(recordCtx, operation); err != nil {
-			return nil, errUncertain
+			return nil, errOutcomeUncertain
 		}
 		return s.status(operation), nil
 	case pending:
 	default:
-		return nil, errConflict
+		return nil, errOperationChanged
 	}
 	if request.Version == "" || request.Version != operation.Version || request.Confirmation != operation.Confirmation {
-		return nil, errConflict
+		return nil, errOperationChanged
 	}
 	if time.Until(operation.ExpiresAt) < 45*time.Second {
-		return nil, errConflict
+		return nil, errOperationChanged
 	}
 	data, err := fieldValues(operation.Fields, request.Values)
 	if err != nil {
@@ -574,13 +574,13 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	}
 	caller, err := s.users.ForToken(token)
 	if err != nil {
-		return nil, refused(errSignIn, "no Kubernetes client for the person's token")
+		return nil, refused(errTokenRejected, "no Kubernetes client for the person's token")
 	}
 	secrets := caller.Clientset.CoreV1().Secrets(operation.Namespace)
 	secret := secretFor(operation, data)
 	if operation.Replace {
 		if operation.ExpectedVersion == "" {
-			return nil, errConflict
+			return nil, errOperationChanged
 		}
 		secret.ResourceVersion = operation.ExpectedVersion
 		if _, err := secrets.Update(ctx, secret, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}}); err != nil {
@@ -590,14 +590,14 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 		return nil, writeError(err)
 	}
 	if time.Until(operation.ExpiresAt) < 45*time.Second {
-		return nil, errConflict
+		return nil, errOperationChanged
 	}
 	uid, err := s.target(ctx, operation.Create)
 	if err != nil {
 		return nil, err
 	}
 	if uid != operation.NamespaceUID {
-		return nil, errConflict
+		return nil, errOperationChanged
 	}
 	operation.State, operation.SavingSince = saving, time.Now()
 	if err := s.store.put(ctx, operation); err != nil {
@@ -606,12 +606,12 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	release := func(answer error) (*Status, error) {
 		operation.State, operation.SavingSince = pending, time.Time{}
 		if s.store.put(recordCtx, operation) != nil {
-			return nil, errUncertain
+			return nil, errOutcomeUncertain
 		}
 		return nil, answer
 	}
 	if err := s.record(recordCtx, operation, person, "attempt"); err != nil {
-		return release(errUnavailable)
+		return release(errDependencyUnavailable)
 	}
 	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), writeBudget)
 	defer cancelWrite()
@@ -622,24 +622,24 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 		written, err = secrets.Create(writeCtx, secret, metav1.CreateOptions{})
 	}
 	if err != nil {
-		if answer := writeError(err); !errors.Is(answer, errUncertain) {
+		if answer := writeError(err); !errors.Is(answer, errOutcomeUncertain) {
 			return release(answer)
 		}
 		operation.State = uncertain
 		_ = s.store.put(recordCtx, operation)
 		_ = s.record(recordCtx, operation, person, uncertain)
-		return nil, errUncertain
+		return nil, errOutcomeUncertain
 	}
 	operation.AppliedVersion = written.ResourceVersion
 	if err := s.store.put(recordCtx, operation); err != nil {
-		return nil, errUncertain
+		return nil, errOutcomeUncertain
 	}
 	if err := s.record(recordCtx, operation, person, complete); err != nil {
-		return nil, errUncertain
+		return nil, errOutcomeUncertain
 	}
 	operation.State = complete
 	if err := s.store.put(recordCtx, operation); err != nil {
-		return nil, errUncertain
+		return nil, errOutcomeUncertain
 	}
 	return s.status(operation), nil
 }

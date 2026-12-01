@@ -86,15 +86,15 @@ type browserSession struct {
 
 func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error) {
 	if configuration.ClientID == "" || configuration.ClientSecret == "" || configuration.KubernetesAudience == "" || configuration.ValkeyURL == "" {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	sealer, err := security.NewEncryptor(configuration.EncryptionKey)
 	if err != nil || !sealer.IsEnabled() {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	options, err := valkey.ParseURL(configuration.ValkeyURL)
 	if err != nil {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	options.DisableCache = true
 	if configuration.ValkeyURLFile != "" {
@@ -102,12 +102,12 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 	}
 	if configuration.ValkeyRootCAs != nil {
 		if options.TLSConfig == nil {
-			return nil, errInvalid
+			return nil, errMalformedRequest
 		}
 		options.TLSConfig.RootCAs = configuration.ValkeyRootCAs
 	}
 	if configuration.SignInRate <= 0 || configuration.SignInBurst < 1 {
-		return nil, errInvalid
+		return nil, errMalformedRequest
 	}
 	cache, err := valkey.NewClient(options)
 	if err != nil {
@@ -218,18 +218,18 @@ func cacheKey(kind, origin, value string) string {
 func (b *Browser) keep(ctx context.Context, key string, value any, ttl time.Duration) error {
 	body, err := json.Marshal(value)
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	bound, err := json.Marshal(sealedRecord{Key: key, Value: body})
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	encrypted, err := b.sealer.Encrypt(string(bound))
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	if b.cache.Do(ctx, b.cache.B().Set().Key(key).Value(encrypted).ExSeconds(int64(ttl/time.Second)).Build()).Error() != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	return nil
 }
@@ -243,15 +243,15 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 		encrypted, err = b.cache.Do(ctx, b.cache.B().Get().Key(key).Build()).ToString()
 	}
 	if valkey.IsValkeyNil(err) {
-		return errOwner
+		return errNoSession
 	}
 	if err != nil {
-		return errUnavailable
+		return errDependencyUnavailable
 	}
 	body, err := b.sealer.Decrypt(encrypted)
 	var record sealedRecord
 	if err != nil || json.Unmarshal([]byte(body), &record) != nil || record.Key != key || json.Unmarshal(record.Value, value) != nil {
-		return errOwner
+		return errNoSession
 	}
 	return nil
 }
@@ -259,14 +259,14 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 func (b *Browser) session(request *http.Request, origin string) (*browserSession, error) {
 	value, ok := b.readCookie(request, origin, sessionCookie)
 	if !ok {
-		return nil, errOwner
+		return nil, errNoSession
 	}
 	var session browserSession
 	if err := b.load(request.Context(), cacheKey("session", origin, value), &session, false); err != nil {
 		return nil, err
 	}
 	if session.Origin != origin || session.Person.Issuer != b.configuration.Issuer || !time.Now().Before(session.Expires) || session.Token == "" {
-		return nil, errOwner
+		return nil, errNoSession
 	}
 	return &session, nil
 }
@@ -274,19 +274,19 @@ func (b *Browser) session(request *http.Request, origin string) (*browserSession
 func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, origin string) {
 	operation := request.URL.Query().Get("operation")
 	if !validOperationID(operation) {
-		writeNotice(writer, errInvalid, noticeFor(errInvalid))
+		writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
 		return
 	}
 	// The shared bucket guards the API server, so an operation the watch does not know never
 	// spends it: random identifiers cannot lock people out.
 	if !b.service.store.known(request.Context(), operation) {
-		writeNotice(writer, errNotFound, noticeFor(errNotFound))
+		writeNotice(writer, errOperationGone, noticeFor(errOperationGone))
 		return
 	}
 	if !b.signIns.Allow() {
 		// The bucket refills at signIn.rate per second (RFC 6585, RFC 9110 section 10.2.3).
 		writer.Header().Set("Retry-After", "1")
-		writeNotice(writer, errLimited, noticeFor(errLimited))
+		writeNotice(writer, errRateLimited, noticeFor(errRateLimited))
 		return
 	}
 	if _, err := b.service.store.read(request.Context(), operation); err != nil {
@@ -296,7 +296,7 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 	flow := browserFlow{Origin: origin, State: randomToken(), Verifier: oauth2.GenerateVerifier(), Nonce: randomToken(), Operation: operation, Expires: time.Now().Add(5 * time.Minute)}
 	key := randomToken()
 	if b.keep(request.Context(), cacheKey("flow", origin, key), flow, 5*time.Minute) != nil {
-		writeNotice(writer, errUnavailable, noticeFor(errUnavailable))
+		writeNotice(writer, errDependencyUnavailable, noticeFor(errDependencyUnavailable))
 		return
 	}
 	b.cookie(writer, origin, flowCookie, key, 300)
@@ -308,7 +308,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	flowBinding, ok := b.readCookie(request, origin, flowCookie)
 	if !ok {
 		signIns.WithLabelValues("refused").Inc()
-		writeNotice(writer, errOwner, noticeFor(errOwner))
+		writeNotice(writer, errNoSession, noticeFor(errNoSession))
 		return
 	}
 	var flow browserFlow
@@ -325,28 +325,28 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	if flow.Origin != origin || !time.Now().Before(flow.Expires) || subtle.ConstantTimeCompare([]byte(flow.State), []byte(request.URL.Query().Get("state"))) != 1 || request.URL.Query().Get("code") == "" || request.URL.Query().Has("error") {
 		signIns.WithLabelValues("refused").Inc()
-		retry(errOwner)
+		retry(errNoSession)
 		return
 	}
 	b.cookie(writer, origin, flowCookie, "", -1)
 	provider := b.providers[origin]
 	token, err := provider.ExchangeCode(request.Context(), request.URL.Query().Get("code"), flow.Verifier)
 	if err != nil {
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errOwner, "sign-in code exchange failed"))
-		retry(errOwner)
+		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errNoSession, "sign-in code exchange failed"))
+		retry(errNoSession)
 		return
 	}
 	idToken, _ := token.Extra("id_token").(string)
 	uri, err := provider.JWKSURI(request.Context())
 	if err != nil {
-		retry(errOwner)
+		retry(errNoSession)
 		return
 	}
 	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID, b.configuration.KubernetesAudience})
 	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, b.configuration.KubernetesAudience, flow.Nonce) {
 		signIns.WithLabelValues("refused").Inc()
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errOwner, "ID token failed validation"))
-		retry(errOwner)
+		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errNoSession, "ID token failed validation"))
+		retry(errNoSession)
 		return
 	}
 	expires := time.Now().Add(lifetime)
@@ -354,13 +354,13 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		expires = claims.Expiry.Time()
 	}
 	if !time.Now().Add(time.Second).Before(expires) {
-		retry(errOwner)
+		retry(errNoSession)
 		return
 	}
 	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
 	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
 		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, "signin", err)
-		if errors.Is(err, errOtherPerson) {
+		if errors.Is(err, errSignInMismatch) {
 			writeNotice(writer, err, otherLoginNotice(flow.Operation))
 			return
 		}
@@ -369,7 +369,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	key := randomToken()
 	if b.keep(request.Context(), cacheKey("session", origin, key), session, time.Until(expires)) != nil {
-		retry(errUnavailable)
+		retry(errDependencyUnavailable)
 		return
 	}
 	b.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))

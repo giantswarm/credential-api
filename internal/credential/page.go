@@ -8,7 +8,7 @@ import (
 	"net/url"
 )
 
-// otherLoginMarker is set on the page's body when the session belongs to another person than the
+// otherLoginMarker is set on the page's body when the session is another sign-in than the
 // operation's, so the script offers a sign-in with another login instead of reading the request.
 const otherLoginMarker = "data-other-login"
 
@@ -253,26 +253,27 @@ func signInAgain(operation string) string {
 // noticeFor says what err means to the person on a browser route.
 func noticeFor(err error) notice {
 	switch {
-	case errors.Is(err, errOtherPerson):
+	case errors.Is(err, errSignInMismatch):
 		return otherLoginNotice("")
-	case errors.Is(err, errSignIn):
+	case errors.Is(err, errTokenRejected):
 		return notice{Title: "The cluster did not accept this sign-in", Description: "Sign in again. If it happens again, ask an admin."}
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, errOperationGone):
 		return notice{Title: "This request is gone", Description: "It was saved, cancelled or has expired. " + startAgain}
-	case errors.Is(err, errLimited):
+	case errors.Is(err, errRateLimited):
 		return notice{Title: "Too many sign-ins right now", Description: "Wait a minute, then open the link again."}
-	case errors.Is(err, errInvalid):
+	case errors.Is(err, errMalformedRequest):
 		return notice{Title: "This link does not work", Description: "Open the link you were sent again, without changing it."}
-	case errors.Is(err, errConflict):
+	case errors.Is(err, errOperationChanged):
 		return notice{Title: "This request changed", Description: "Its namespace changed after the request was made. " + startAgain}
-	case errors.Is(err, errOwner):
+	case errors.Is(err, errNoSession):
 		return notice{Title: "Sign-in did not finish", Description: "Open the link you were sent again to start over."}
 	default:
 		return notice{Title: "The credential service is unavailable", Description: "Try again in a few minutes."}
 	}
 }
 
-// otherLoginNotice answers a sign-in by another person than the operation's.
+// otherLoginNotice answers a sign-in other than the operation's, which can be the same person's
+// other login.
 func otherLoginNotice(operation string) notice {
 	return notice{Title: "This request was started with another login", Description: "Sign in the same way as when the request was started: the same sign-in option and account.", SignIn: signInAgain(operation)}
 }
@@ -282,7 +283,7 @@ func writeNotice(writer http.ResponseWriter, err error, n notice) {
 	status, _ := problem(err)
 	var body bytes.Buffer
 	if noticeTemplate.Execute(&body, n) != nil {
-		respondError(writer, errUnavailable)
+		respondError(writer, errDependencyUnavailable)
 		return
 	}
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
