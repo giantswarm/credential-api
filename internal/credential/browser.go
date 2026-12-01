@@ -326,6 +326,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	provider := b.providers[origin]
 	token, err := provider.ExchangeCode(request.Context(), request.URL.Query().Get("code"), flow.Verifier)
 	if err != nil {
+		b.service.refuse(nil, flow.Operation, Person{}, refused(errOwner, "sign-in code exchange failed"))
 		respondError(writer, errOwner)
 		return
 	}
@@ -338,6 +339,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID, b.configuration.KubernetesAudience})
 	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, b.configuration.KubernetesAudience, flow.Nonce) {
 		signIns.WithLabelValues("refused").Inc()
+		b.service.refuse(nil, flow.Operation, Person{}, refused(errOwner, "ID token failed validation"))
 		respondError(writer, errOwner)
 		return
 	}
@@ -351,6 +353,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
 	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
+		b.service.refuse(nil, flow.Operation, session.Person, err)
 		respondError(writer, err)
 		return
 	}

@@ -2,8 +2,10 @@ package credential
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,23 +35,26 @@ type browserCall struct {
 
 func problem(err error) (int, string) {
 	status := http.StatusServiceUnavailable
-	switch err {
-	case errInvalid, errMode:
+	is := func(targets ...error) bool {
+		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
+	}
+	switch {
+	case is(errInvalid, errMode):
 		status = http.StatusBadRequest
-	case errOwner, errForbidden:
+	case is(errOwner, errOtherPerson, errSignIn, errForbidden, errAskAdmin):
 		status = http.StatusForbidden
-	case errNotFound:
+	case is(errNotFound):
 		status = http.StatusNotFound
-	case errConflict, errUncertain:
+	case is(errConflict, errUncertain):
 		status = http.StatusConflict
-	case errLimited:
+	case is(errLimited):
 		status = http.StatusTooManyRequests
 	default:
 		err = errUnavailable
 	}
 	requestErrors.WithLabelValues(strconv.Itoa(status)).Inc()
-	if err == errForbidden {
-		return status, "Ask an admin: an admin must start setup with their own sign-in"
+	if is(errAskAdmin) {
+		return status, "Ask an admin: your sign-in cannot write this Secret, so an admin must start setup with their own sign-in"
 	}
 	return status, err.Error()
 }
@@ -63,6 +68,15 @@ func respondError(writer http.ResponseWriter, err error) {
 func apiError(err error) error {
 	status, detail := problem(err)
 	return huma.NewError(status, detail)
+}
+
+// browserError ends the session when signing in again is the way forward, so a reload offers
+// the sign-in instead of repeating the refusal until the session expires.
+func (b *Browser) browserError(call *browserCall, err error) error {
+	if errors.Is(err, errOtherPerson) || errors.Is(err, errSignIn) {
+		call.huma.AppendHeader("Set-Cookie", b.endSession(call.request.Context(), call.request, call.origin).String())
+	}
+	return apiError(err)
 }
 
 type operationPath struct {
@@ -270,7 +284,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		call := ctx.Value(browserKey).(*browserCall)
 		confirmation, err := b.service.Confirm(ctx, call.session.Person, call.session.Token, input.ID)
 		if err != nil {
-			return nil, apiError(err)
+			return nil, b.browserError(call, err)
 		}
 		output := &confirmationOutput{}
 		output.Body.Operation, output.Body.CSRF = confirmation, call.session.CSRF
@@ -285,7 +299,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		call := ctx.Value(browserKey).(*browserCall)
 		status, err := b.service.Save(ctx, call.session.Person, call.session.Token, input.ID, input.Body)
 		if err != nil {
-			return nil, apiError(err)
+			return nil, b.browserError(call, err)
 		}
 		if status.State == complete {
 			call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
@@ -300,7 +314,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	}, func(ctx context.Context, input *cancelInput) (*cancelOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
 		if err := b.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version); err != nil {
-			return nil, apiError(err)
+			return nil, b.browserError(call, err)
 		}
 		call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
 		output := &cancelOutput{}

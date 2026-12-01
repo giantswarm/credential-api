@@ -3,6 +3,8 @@ package credential
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -131,22 +133,36 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 }
 
 func (s *Service) AuthenticateManager(ctx context.Context, token string) (string, error) {
+	manager, err := s.authenticateManager(ctx, token)
+	if err != nil {
+		logAudit(audit{At: time.Now(), Manager: manager, Outcome: "refused-manager"}, reasonOf(err))
+		return "", err
+	}
+	return manager, nil
+}
+
+// authenticateManager returns the manager's name as soon as TokenReview establishes it, also
+// with a refusal, so the log names who was refused.
+func (s *Service) authenticateManager(ctx context.Context, token string) (string, error) {
 	if token == "" {
-		return "", errForbidden
+		return "", refused(errForbidden, "no bearer token")
 	}
 	review, err := s.admin.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{s.configuration.Audience}}}, metav1.CreateOptions{})
-	if err != nil || !review.Status.Authenticated || review.Status.Error != "" || !slices.Contains(review.Status.Audiences, s.configuration.Audience) {
-		return "", errForbidden
+	if err != nil {
+		return "", refused(errForbidden, "token review failed: "+statusReason(err))
+	}
+	if !review.Status.Authenticated || review.Status.Error != "" || !slices.Contains(review.Status.Audiences, s.configuration.Audience) {
+		return "", refused(errForbidden, "token not authenticated for the audience")
 	}
 	manager := review.Status.User.Username
 	claims, parseErr := oidc.ParseUnverifiedClaims(token)
 	issuedAt, issuedOK := claims["iat"].(float64)
 	expires, expiresOK := claims["exp"].(float64)
 	if parseErr != nil || !issuedOK || !expiresOK || expires-issuedAt > 3600 || expires <= issuedAt {
-		return "", errForbidden
+		return manager, refused(errForbidden, "token lifetime above one hour or unreadable")
 	}
 	if _, ok := s.configuration.Managers[manager]; !ok {
-		return "", errForbidden
+		return manager, refused(errForbidden, "not a listed manager")
 	}
 	extra := make(map[string]authorizationv1.ExtraValue, len(review.Status.User.Extra))
 	for key, values := range review.Status.User.Extra {
@@ -158,8 +174,11 @@ func (s *Service) AuthenticateManager(ctx context.Context, token string) (string
 			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: s.configuration.Namespace, Verb: "create", Group: "credential.giantswarm.io", Version: "v1", Resource: "operations"},
 		},
 	}, metav1.CreateOptions{})
-	if err != nil || accessReview == nil || accessReview.Status.EvaluationError != "" || !accessReview.Status.Allowed || accessReview.Status.Denied {
-		return "", errForbidden
+	if err != nil {
+		return manager, refused(errForbidden, "access review failed: "+statusReason(err))
+	}
+	if accessReview == nil || accessReview.Status.EvaluationError != "" || !accessReview.Status.Allowed || accessReview.Status.Denied {
+		return manager, refused(errForbidden, "access review denied create on operations")
 	}
 	return manager, nil
 }
@@ -183,9 +202,17 @@ func (s *Service) target(ctx context.Context, request Create) (string, error) {
 }
 
 func (s *Service) Open(ctx context.Context, manager string, request Create) (*Status, error) {
+	status, err := s.open(ctx, manager, request)
+	if err != nil {
+		logAudit(audit{At: time.Now(), Person: request.Person, Manager: manager, Namespace: request.Namespace, Name: request.Secret, Mode: request.Mode, Outcome: "refused-manager"}, reasonOf(err))
+	}
+	return status, err
+}
+
+func (s *Service) open(ctx context.Context, manager string, request Create) (*Status, error) {
 	prefixes, ok := s.configuration.Managers[manager]
 	if !ok {
-		return nil, errForbidden
+		return nil, refused(errForbidden, "not a listed manager")
 	}
 	if request.Mode != "apply" {
 		return nil, errMode
@@ -199,7 +226,7 @@ func (s *Service) Open(ctx context.Context, manager string, request Create) (*St
 	if !slices.ContainsFunc(prefixes, func(prefix string) bool {
 		return strings.HasPrefix(request.Secret, prefix) && len(request.Secret) > len(prefix)
 	}) {
-		return nil, errForbidden
+		return nil, refused(errForbidden, "Secret name outside the manager's prefixes")
 	}
 	if err := validateFields(request.Fields); err != nil {
 		return nil, err
@@ -288,7 +315,7 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 		return nil, err
 	}
 	if operation.Person != person {
-		return nil, errOwner
+		return nil, errOtherPerson
 	}
 	prefixes, listed := s.configuration.Managers[operation.Manager]
 	if !listed || !slices.ContainsFunc(prefixes, func(prefix string) bool {
@@ -311,21 +338,36 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 
 func (s *Service) Confirm(ctx context.Context, person Person, token, id string) (*Confirmation, error) {
 	operation, err := s.owned(ctx, person, id)
+	var confirmation *Confirmation
+	if err == nil {
+		confirmation, err = s.confirm(ctx, token, operation)
+	}
 	if err != nil {
+		s.refuse(operation, id, person, err)
 		return nil, err
 	}
+	return confirmation, nil
+}
+
+func (s *Service) confirm(ctx context.Context, token string, operation *Operation) (*Confirmation, error) {
 	if operation.State == pending {
 		caller, err := s.users.ForToken(token)
 		if err != nil {
-			return nil, errForbidden
+			return nil, refused(errSignIn, "no Kubernetes client for the person's token")
 		}
 		verb := "create"
 		if operation.Replace {
 			verb = "update"
 		}
 		allowed, err := sharedk8s.ReviewAccess(ctx, caller.Clientset, authorizationv1.ResourceAttributes{Verb: verb, Resource: "secrets", Namespace: operation.Namespace, Name: operation.Secret})
-		if err != nil || !allowed {
-			return nil, errForbidden
+		if apierrors.IsUnauthorized(err) {
+			return nil, refused(errSignIn, "access review: "+statusReason(err))
+		}
+		if err != nil {
+			return nil, refused(errUnavailable, "access review failed: "+statusReason(err))
+		}
+		if !allowed {
+			return nil, refused(errAskAdmin, "access review denied "+verb+" on the Secret")
 		}
 		if operation.Replace && operation.ExpectedVersion == "" {
 			secrets := caller.Clientset.CoreV1().Secrets(operation.Namespace)
@@ -354,9 +396,16 @@ func (s *Service) Confirm(ctx context.Context, person Person, token, id string) 
 
 func (s *Service) Cancel(ctx context.Context, person Person, id, version string) error {
 	operation, err := s.owned(ctx, person, id)
-	if err != nil {
-		return err
+	if err == nil {
+		err = s.cancel(ctx, person, operation, version)
 	}
+	if err != nil {
+		s.refuse(operation, id, person, err)
+	}
+	return err
+}
+
+func (s *Service) cancel(ctx context.Context, person Person, operation *Operation, version string) error {
 	if version == "" || operation.Version != version || operation.State != pending {
 		return errConflict
 	}
@@ -394,9 +443,37 @@ func (s *Service) audit(operation *Operation, person Person, outcome string) {
 	logAudit(s.entry(operation, person, outcome))
 }
 
-func logAudit(entry audit) {
-	slog.Info("credential audit", "operation", entry.Operation, "outcome", entry.Outcome, "person_issuer", entry.Person.Issuer, "person_subject", entry.Person.Subject, "manager", entry.Manager, "namespace", entry.Namespace, "secret", entry.Name, "mode", entry.Mode)
+// refuse logs a refused browser call with its reason. Refusals keep no audit record, so an
+// unauthenticated caller cannot fill the audit quota.
+func (s *Service) refuse(operation *Operation, id string, person Person, err error) {
+	entry := audit{Operation: id, At: time.Now(), Person: person, Outcome: "refused"}
+	if operation != nil {
+		entry = s.entry(operation, person, entry.Outcome)
+	}
+	if errors.Is(err, errOtherPerson) {
+		entry.Outcome = "refused-owner"
+	}
+	logAudit(entry, reasonOf(err))
+}
+
+// logAudit writes the event; reason is set only for refusals.
+func logAudit(entry audit, reason ...string) {
+	attributes := []any{"operation", entry.Operation, "outcome", entry.Outcome, "person_issuer", entry.Person.Issuer, "person_subject", entry.Person.Subject, "manager", entry.Manager, "namespace", entry.Namespace, "secret", entry.Name, "mode", entry.Mode}
+	if len(reason) > 0 {
+		attributes = append(attributes, "reason", strings.Join(reason, "; "))
+	}
+	slog.Info("credential audit", attributes...)
 	auditEvents.WithLabelValues(entry.Outcome).Inc()
+}
+
+// statusReason names a Kubernetes API error by its status reason and code, never its message,
+// which may repeat request content.
+func statusReason(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return fmt.Sprintf("%s (%d)", status.Status().Reason, status.Status().Code)
+	}
+	return "no API status"
 }
 
 func (s *Service) record(ctx context.Context, operation *Operation, person Person, outcome string) error {
@@ -423,31 +500,30 @@ func secretFor(operation *Operation, data map[string][]byte) *corev1.Secret {
 }
 
 func writeError(err error) error {
-	if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-		return errForbidden
+	reason := "Secret write: " + statusReason(err)
+	switch {
+	case apierrors.IsUnauthorized(err):
+		return refused(errSignIn, reason)
+	case apierrors.IsForbidden(err):
+		return refused(errAskAdmin, reason)
+	case apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err):
+		return refused(errConflict, reason)
+	case apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
+		return refused(errInvalid, reason)
 	}
-	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err) {
-		return errConflict
-	}
-	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-		return errInvalid
-	}
-	return errUncertain
+	return refused(errUncertain, reason)
 }
 
 func (s *Service) Save(ctx context.Context, person Person, token, id string, request Save) (*Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, saveBudget)
 	defer cancel()
 	operation, err := s.owned(ctx, person, id)
-	if err != nil {
-		if err == errOwner {
-			logAudit(audit{Operation: id, At: time.Now(), Person: person, Outcome: "refused-owner"})
-		}
-		return nil, err
+	var status *Status
+	if err == nil {
+		status, err = s.save(ctx, person, token, operation, request)
 	}
-	status, err := s.save(ctx, person, token, operation, request)
-	if err != nil && err != errUncertain {
-		s.audit(operation, person, "refused")
+	if err != nil && !errors.Is(err, errUncertain) {
+		s.refuse(operation, id, person, err)
 	}
 	return status, err
 }
@@ -489,7 +565,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	}
 	caller, err := s.users.ForToken(token)
 	if err != nil {
-		return nil, errForbidden
+		return nil, refused(errSignIn, "no Kubernetes client for the person's token")
 	}
 	secrets := caller.Clientset.CoreV1().Secrets(operation.Namespace)
 	secret := secretFor(operation, data)
@@ -537,7 +613,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 		written, err = secrets.Create(writeCtx, secret, metav1.CreateOptions{})
 	}
 	if err != nil {
-		if answer := writeError(err); answer != errUncertain {
+		if answer := writeError(err); !errors.Is(answer, errUncertain) {
 			return release(answer)
 		}
 		operation.State = uncertain
