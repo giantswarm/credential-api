@@ -61,25 +61,6 @@ var (
 	errRateLimited       = errors.New("too many requests; try again shortly")
 )
 
-// refusal keeps why a call was refused for the log. Callers and people see only answer, so the
-// reason may name Kubernetes status reasons and checks but never a value or token.
-type refusal struct {
-	answer error
-	reason string
-}
-
-func (r *refusal) Error() string { return r.answer.Error() }
-func (r *refusal) Unwrap() error { return r.answer }
-
-func refused(answer error, reason string) error { return &refusal{answer: answer, reason: reason} }
-
-func reasonOf(err error) string {
-	if r, ok := errors.AsType[*refusal](err); ok {
-		return r.reason
-	}
-	return err.Error()
-}
-
 type Person struct {
 	Issuer  string `json:"issuer" doc:"HTTPS issuer URL of the person's sign-in."`
 	Subject string `json:"subject" doc:"Subject of the person at that issuer, at most 512 characters."`

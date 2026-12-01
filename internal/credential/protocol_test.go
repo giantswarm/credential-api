@@ -191,7 +191,7 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	t.Cleanup(f.browser.Close)
 	watching, stopWatching := context.WithCancel(context.Background())
 	t.Cleanup(stopWatching)
-	go f.service.Watch(watching)
+	go f.service.Run(watching, time.Hour)
 	require.Eventually(t, f.service.store.operations.HasSynced, 10*time.Second, 50*time.Millisecond)
 	require.Eventually(t, func() bool { _, err := f.service.AuthenticateManager(t.Context(), f.managerToken); return err == nil }, 10*time.Second, 50*time.Millisecond)
 	f.installAdmission(t)
@@ -692,7 +692,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			for _, item := range items.Items {
 				var entry audit
 				require.NoError(t, json.Unmarshal([]byte(item.Data["audit"]), &entry))
-				outcomes = append(outcomes, entry.Outcome)
+				outcomes = append(outcomes, string(entry.Outcome))
 			}
 			return outcomes
 		}
@@ -855,7 +855,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored.NamespaceUID = previous + ":organization-uid"
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		input.Version = stored.Version
-		secret := secretFor(stored, map[string][]byte{"client_id": []byte("id")})
+		secret := (&secretWrite{operation: stored}).secret(map[string][]byte{"client_id": []byte("id")})
 		_, err = f.admin.CoreV1().Secrets("tenant").Create(t.Context(), secret, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 		require.True(t, refused(err), "the write itself is refused, independent of the service's early check")
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, input)

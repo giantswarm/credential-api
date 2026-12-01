@@ -279,7 +279,7 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 	}
 	// The shared bucket guards the API server, so an operation the watch does not know never
 	// spends it: random identifiers cannot lock people out.
-	if !b.service.store.known(request.Context(), operation) {
+	if !b.service.known(request.Context(), operation) {
 		writeNotice(writer, errOperationGone, noticeFor(errOperationGone))
 		return
 	}
@@ -289,7 +289,7 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 		writeNotice(writer, errRateLimited, noticeFor(errRateLimited))
 		return
 	}
-	if _, err := b.service.store.read(request.Context(), operation); err != nil {
+	if err := b.service.exists(request.Context(), operation); err != nil {
 		writeNotice(writer, err, noticeFor(err))
 		return
 	}
@@ -332,7 +332,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	provider := b.providers[origin]
 	token, err := provider.ExchangeCode(request.Context(), request.URL.Query().Get("code"), flow.Verifier)
 	if err != nil {
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errNoSession, "sign-in code exchange failed"))
+		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, stepSignIn, refused(errNoSession, "sign-in code exchange failed"))
 		retry(errNoSession)
 		return
 	}
@@ -345,7 +345,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID, b.configuration.KubernetesAudience})
 	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, b.configuration.KubernetesAudience, flow.Nonce) {
 		signIns.WithLabelValues("refused").Inc()
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, "signin", refused(errNoSession, "ID token failed validation"))
+		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, stepSignIn, refused(errNoSession, "ID token failed validation"))
 		retry(errNoSession)
 		return
 	}
@@ -359,7 +359,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
 	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
-		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, "signin", err)
+		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, stepSignIn, err)
 		if errors.Is(err, errSignInMismatch) {
 			writeNotice(writer, err, otherLoginNotice(flow.Operation))
 			return

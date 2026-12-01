@@ -311,7 +311,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			_, err = b.service.owned(request.Context(), session.Person, id)
 			switch {
 			case errors.Is(err, errSignInMismatch):
-				b.service.refuse(request.Context(), nil, id, session.Person, "page", err)
+				b.service.refuse(request.Context(), nil, id, session.Person, stepPage, err)
 				body, status = strings.Replace(page, "<body>", "<body "+otherLoginMarker+">", 1), http.StatusForbidden
 			case errors.Is(err, errOperationGone):
 				writeNotice(writer, err, noticeFor(err))

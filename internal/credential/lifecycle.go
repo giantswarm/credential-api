@@ -1,0 +1,80 @@
+package credential
+
+import "time"
+
+// saveCutoff is how long before expiry an operation stops accepting a new write, so a write that
+// starts always finishes inside the operation's lifetime.
+const saveCutoff = 45 * time.Second
+
+// The operation lifecycle: every state change and every time rule goes through these methods,
+// which take the current time instead of reading the clock.
+//
+//	pending ──claim──▶ saving ──complete──▶ complete
+//	   │  ▲              │  │
+//	   │  └───release────┘  └─markUncertain─▶ uncertain ──complete──▶ complete
+//	   └──cancel──▶ cancelled
+//
+// A saving operation whose write budget has passed reads as uncertain without being stored so.
+
+// stateAt is the state a manager or person sees.
+func (o *Operation) stateAt(now time.Time) string {
+	if o.State == saving && now.Sub(o.SavingSince) > writeBudget {
+		return uncertain
+	}
+	return o.State
+}
+
+// expired reports whether the person may no longer act on the operation.
+func (o *Operation) expired(now time.Time) bool { return !now.Before(o.ExpiresAt) }
+
+// savable reports whether a new write may still start.
+func (o *Operation) savable(now time.Time) bool {
+	return o.State == pending && o.ExpiresAt.Sub(now) >= saveCutoff
+}
+
+// active reports whether the operation holds a place in the capacity: pending and not expired.
+func (o *Operation) active(now time.Time) bool { return o.State == pending && !o.expired(now) }
+
+// visible reports whether the manager may still read the operation: a pending one until it
+// expires, any other state for the retention period after expiry, so a late poll or a retry
+// still learns the outcome.
+func (o *Operation) visible(now time.Time) bool {
+	if o.State == pending {
+		return !o.expired(now)
+	}
+	return now.Before(o.ExpiresAt.Add(retention))
+}
+
+// removable reports whether the stored operation may be deleted.
+func (o *Operation) removable(now time.Time) bool { return !o.visible(now) }
+
+// guarded reports whether the record must outlive any trimming: a saving or uncertain record is
+// what stops its link from writing a second time.
+func (o *Operation) guarded() bool { return o.State == saving || o.State == uncertain }
+
+// recoverable reports whether a claimed write recorded its receipt, so completing it needs no
+// second write.
+func (o *Operation) recoverable() bool { return o.guarded() && o.AppliedVersion != "" }
+
+func (o *Operation) claim(now time.Time) { o.State, o.SavingSince = saving, now }
+
+func (o *Operation) release() { o.State, o.SavingSince = pending, time.Time{} }
+
+func (o *Operation) markUncertain() { o.State = uncertain }
+
+func (o *Operation) receipt(version string) { o.AppliedVersion = version }
+
+func (o *Operation) complete() { o.State = complete }
+
+// cancel ends a pending operation. A finished one keeps its outcome and reports done; a saving or
+// uncertain one cannot be cancelled.
+func (o *Operation) cancel() (changed bool, err error) {
+	switch o.State {
+	case pending:
+		o.State = cancelled
+		return true, nil
+	case complete, cancelled:
+		return false, nil
+	}
+	return false, errOutcomeUncertain
+}
