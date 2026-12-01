@@ -186,12 +186,12 @@ window.addEventListener('pagehide', clear);
 start().catch(error => { clear(); report(error, false); });
 `
 
-// style uses the Backstage UI design tokens of the Dev Portal, light and dark. In the dark theme
-// the content sits on the app background, where secondary text keeps 4.5:1.
 // style repeats the Dev Portal agent shell's light tokens (backstage
 // packages/app/src/modules/agentShell, theme.ts agentShellLightColors), so the
-// page reads as part of the shell. The shell renders light only.
-const style = `:root{color-scheme:light;--bg-app:#f0f4f6;--bg-surface:#ffffff;--fg-primary:#002645;--fg-body:#1b3850;--fg-secondary:#5b6c79;--border-1:#e3ebef;--border-2:#d6e1e7;--bg-solid:#002645;--bg-solid-hover:#001b31;--bg-solid-pressed:#00111f;--fg-solid:#ffffff;--ring:#00609c;--link:#00609c;--link-hover:#002645;--input-border:#c4d3dc;--input-border-hover:#b9c8d2;--input-focus-border:#0088db;--input-focus-halo:rgba(0,159,255,.15);--input-radius:10px;--radius:.5rem;--shadow:0 12px 32px rgba(0,38,69,.14);--fg-danger:#c6283a;--bg-success:#ddf5e3;--fg-success:#14612a;--bg-info:#dff1ff;--fg-info:#004a7a}
+// page reads as part of the shell. The shell renders light only. A field's edge
+// is darker than the shell's #c4d3dc and #b9c8d2, which reach 1.5:1 on white:
+// WCAG 1.4.11 asks 3:1 for the boundary that shows where to type.
+const style = `:root{color-scheme:light;--bg-app:#f0f4f6;--bg-surface:#ffffff;--fg-primary:#002645;--fg-body:#1b3850;--fg-secondary:#5b6c79;--border-1:#e3ebef;--border-2:#d6e1e7;--bg-solid:#002645;--bg-solid-hover:#001b31;--bg-solid-pressed:#00111f;--fg-solid:#ffffff;--ring:#00609c;--link:#00609c;--link-hover:#002645;--input-border:#7799ae;--input-border-hover:#5f8297;--input-focus-border:#0088db;--input-focus-halo:rgba(0,159,255,.15);--input-radius:10px;--radius:.5rem;--shadow:0 12px 32px rgba(0,38,69,.14);--fg-danger:#c6283a;--bg-success:#ddf5e3;--fg-success:#14612a;--bg-info:#dff1ff;--fg-info:#004a7a}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg-app);color:var(--fg-body);font:400 1rem/1.5 'Roboto','Helvetica Neue',Helvetica,Arial,sans-serif}
 main{max-width:40rem;margin:2rem auto;padding:1.5rem;background:var(--bg-surface);border:1px solid var(--border-1);border-radius:var(--radius)}
