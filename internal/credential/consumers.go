@@ -192,6 +192,24 @@ func (l *lists) ensure(ctx context.Context, namespace string) error {
 	if !apierrors.IsNotFound(err) {
 		return refused(errDependencyUnavailable, "destination list read: "+statusReason(err))
 	}
+	consumers, err := l.consumersOf(ctx, namespace)
+	if err != nil {
+		return err
+	}
+	list := seededList(namespace, consumers)
+	_, err = maps.Create(ctx, list, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		return nil
+	}
+	if err != nil {
+		return refused(errDependencyUnavailable, "destination list create: "+statusReason(err))
+	}
+	slog.Info("credential destination list created", "namespace", namespace, "credentials", len(list.Data))
+	return nil
+}
+
+// consumersOf lists the namespace's objects of every served consumer kind, as credential-api.
+func (l *lists) consumersOf(ctx context.Context, namespace string) ([]unstructured.Unstructured, error) {
 	var consumers []unstructured.Unstructured
 	for _, kind := range consumerKinds {
 		mapping, err := l.mapper.RESTMappingWithContext(ctx, kind)
@@ -204,27 +222,18 @@ func (l *lists) ensure(ctx context.Context, namespace string) error {
 			continue
 		}
 		if err != nil {
-			return refused(errDependencyUnavailable, "consumer kind "+kind.String()+" not mapped")
+			return nil, refused(errDependencyUnavailable, "consumer kind "+kind.String()+" not mapped")
 		}
 		items, err := l.consumers.Resource(mapping.Resource).Namespace(namespace).List(ctx, metav1.ListOptions{})
 		if apierrors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			return refused(errDependencyUnavailable, "consumer list "+kind.String()+": "+statusReason(err))
+			return nil, refused(errDependencyUnavailable, "consumer list "+kind.String()+": "+statusReason(err))
 		}
 		consumers = append(consumers, items.Items...)
 	}
-	list := seededList(namespace, consumers)
-	_, err = maps.Create(ctx, list, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		return nil
-	}
-	if err != nil {
-		return refused(errDependencyUnavailable, "destination list create: "+statusReason(err))
-	}
-	slog.Info("credential destination list created", "namespace", namespace, "credentials", len(list.Data))
-	return nil
+	return consumers, nil
 }
 
 // run seeds at start and every interval until ctx ends.

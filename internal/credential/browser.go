@@ -25,6 +25,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 	"golang.org/x/oauth2"
 	"golang.org/x/time/rate"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const browserPrefix = "/credentials"
@@ -59,16 +60,37 @@ type Browser struct {
 	sealer        *security.Encryptor
 	configuration BrowserConfig
 	signIns       *rate.Limiter
-	health        *health.Health
+	// listSignIns admits sign-ins that no operation binds. Anyone can start one, so they have a
+	// bucket of their own and cannot drain the one operation sign-ins need.
+	listSignIns *rate.Limiter
+	health      *health.Health
 }
 
 type browserFlow struct {
-	Origin    string    `json:"origin"`
-	State     string    `json:"state"`
-	Verifier  string    `json:"verifier"`
-	Nonce     string    `json:"nonce"`
-	Operation string    `json:"operation"`
+	Origin    string `json:"origin"`
+	State     string `json:"state"`
+	Verifier  string `json:"verifier"`
+	Nonce     string `json:"nonce"`
+	Operation string `json:"operation"`
+	// Namespace is set instead of Operation for a sign-in to list the namespace's credentials.
+	Namespace string    `json:"namespace,omitempty"`
 	Expires   time.Time `json:"expires"`
+}
+
+// signInAgain is the address that starts this flow's sign-in again.
+func (f browserFlow) signInAgain() string {
+	if f.Namespace != "" {
+		return listSignIn(f.Namespace)
+	}
+	return signInAgain(f.Operation)
+}
+
+// next is where the browser goes once signed in.
+func (f browserFlow) next() string {
+	if f.Namespace != "" {
+		return listPath(f.Namespace)
+	}
+	return browserPrefix + "/" + f.Operation
 }
 
 type sealedRecord struct {
@@ -113,7 +135,7 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 	if err != nil {
 		return nil, fmt.Errorf("initialize browser session cache: %w", err)
 	}
-	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
+	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), listSignIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
 	for _, origin := range []string{service.configuration.Origin} {
 		provider, err := dex.NewProvider(&dex.Config{IssuerURL: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: configuration.ClientSecret, RedirectURL: origin + browserPrefix + "/callback", Scopes: []string{"openid", "profile", "email", "groups", "audience:server:client_id:" + configuration.KubernetesAudience}, RootCAs: configuration.RootCAs})
 		if err != nil {
@@ -272,7 +294,12 @@ func (b *Browser) session(request *http.Request, origin string) (*browserSession
 }
 
 func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, origin string) {
-	operation := request.URL.Query().Get("operation")
+	query := request.URL.Query()
+	if query.Has(namespaceParameter) && !query.Has(operationKey) {
+		b.listSignIn(writer, request, origin, query.Get(namespaceParameter))
+		return
+	}
+	operation := query.Get(operationKey)
 	if !validOperationID(operation) {
 		writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
 		return
@@ -284,16 +311,42 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 		return
 	}
 	if !b.signIns.Allow() {
-		// The bucket refills at signIn.rate per second (RFC 6585, RFC 9110 section 10.2.3).
-		writer.Header().Set("Retry-After", "1")
-		writeNotice(writer, errRateLimited, noticeFor(errRateLimited))
+		rateLimited(writer)
 		return
 	}
 	if err := b.service.exists(request.Context(), operation); err != nil {
 		writeNotice(writer, err, noticeFor(err))
 		return
 	}
-	flow := browserFlow{Origin: origin, State: randomToken(), Verifier: oauth2.GenerateVerifier(), Nonce: randomToken(), Operation: operation, Expires: time.Now().Add(5 * time.Minute)}
+	b.startFlow(writer, request, browserFlow{Origin: origin, Operation: operation})
+}
+
+// listSignIn starts a sign-in to list a namespace's credentials. It makes no API call; whether the
+// person may see the namespace is reviewed when the list is read. Its bucket bounds the flows
+// kept in Valkey per replica to signIn.burst plus five minutes at signIn.rate.
+func (b *Browser) listSignIn(writer http.ResponseWriter, request *http.Request, origin, namespace string) {
+	if len(validation.IsDNS1123Label(namespace)) > 0 {
+		writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
+		return
+	}
+	if !b.listSignIns.Allow() {
+		rateLimited(writer)
+		return
+	}
+	b.startFlow(writer, request, browserFlow{Origin: origin, Namespace: namespace})
+}
+
+// rateLimited answers a sign-in over its bucket, which refills at signIn.rate per second (RFC 6585,
+// RFC 9110 section 10.2.3).
+func rateLimited(writer http.ResponseWriter) {
+	writer.Header().Set("Retry-After", "1")
+	writeNotice(writer, errRateLimited, noticeFor(errRateLimited))
+}
+
+// startFlow keeps the flow for five minutes and sends the browser to the identity provider.
+func (b *Browser) startFlow(writer http.ResponseWriter, request *http.Request, flow browserFlow) {
+	origin := flow.Origin
+	flow.State, flow.Verifier, flow.Nonce, flow.Expires = randomToken(), oauth2.GenerateVerifier(), randomToken(), time.Now().Add(5*time.Minute)
 	key := randomToken()
 	if b.keep(request.Context(), cacheKey("flow", origin, key), flow, 5*time.Minute) != nil {
 		writeNotice(writer, errDependencyUnavailable, noticeFor(errDependencyUnavailable))
@@ -317,10 +370,10 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		writeNotice(writer, err, noticeFor(err))
 		return
 	}
-	// Past this point the operation is known, so every refusal offers a new sign-in for it.
+	// Past this point the flow is known, so every refusal offers a new sign-in for it.
 	retry := func(err error) {
 		n := noticeFor(err)
-		n.SignIn = signInAgain(flow.Operation)
+		n.SignIn = flow.signInAgain()
 		writeNotice(writer, err, n)
 	}
 	if flow.Origin != origin || !time.Now().Before(flow.Expires) || subtle.ConstantTimeCompare([]byte(flow.State), []byte(request.URL.Query().Get("state"))) != 1 || request.URL.Query().Get("code") == "" || request.URL.Query().Has("error") {
@@ -358,14 +411,17 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		return
 	}
 	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
-	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
-		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, stepSignIn, err)
-		if errors.Is(err, errSignInMismatch) {
-			writeNotice(writer, err, otherLoginNotice(flow.Operation))
+	// A list sign-in is bound to no operation: listing reviews the person's access instead.
+	if flow.Namespace == "" {
+		if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
+			b.service.refuse(request.Context(), nil, flow.Operation, session.Person, stepSignIn, err)
+			if errors.Is(err, errSignInMismatch) {
+				writeNotice(writer, err, otherLoginNotice(flow.Operation))
+				return
+			}
+			writeNotice(writer, err, noticeFor(err))
 			return
 		}
-		writeNotice(writer, err, noticeFor(err))
-		return
 	}
 	key := randomToken()
 	if b.keep(request.Context(), cacheKey("session", origin, key), session, time.Until(expires)) != nil {
@@ -374,7 +430,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	b.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))
 	signIns.WithLabelValues("accepted").Inc()
-	http.Redirect(writer, request, origin+browserPrefix+"/"+flow.Operation, http.StatusSeeOther)
+	http.Redirect(writer, request, origin+flow.next(), http.StatusSeeOther)
 }
 
 func (b *Browser) origin(request *http.Request) (string, bool) {

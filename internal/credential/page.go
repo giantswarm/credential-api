@@ -274,6 +274,72 @@ button:disabled{opacity:.6;cursor:progress}
 [hidden]{display:none !important}
 `
 
+// namespaceParameter names the namespace a sign-in lists the credentials of.
+const namespaceParameter = "namespace"
+
+// listPath is the page listing a namespace's credentials.
+func listPath(namespace string) string { return browserPrefix + "/namespaces/" + namespace }
+
+// listSignIn is the sign-in address for listing a namespace's credentials.
+func listSignIn(namespace string) string {
+	return browserPrefix + "/signin?" + url.Values{namespaceParameter: {namespace}}.Encode()
+}
+
+const listPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Organization credentials</title><link rel="stylesheet" href="/credentials/app.css"><script defer src="/credentials/list.js"></script></head>
+<body><main>
+<p class="eyebrow" id="namespace">Giant Swarm</p>
+<h1>Organization credentials</h1>
+<div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the credentials…</strong></div>
+<div id="credentials"></div>
+<div class="actions" id="after" hidden><a id="signin" class="button primary" href="">Sign in again</a></div>
+</main></body></html>`
+
+const listScript = `'use strict';
+const namespace = decodeURIComponent(location.pathname.split('/').pop());
+const message = document.getElementById('message');
+const credentials = document.getElementById('credentials');
+const kinds = {MCPServer:'Connector', EgressPolicy:'Egress policy', ModelConfig:'Model'};
+document.getElementById('namespace').textContent = 'Namespace ' + namespace;
+function show(tone, title, text) {
+  message.className = 'alert ' + tone; message.replaceChildren();
+  const heading = document.createElement('strong'); heading.textContent = title; message.append(heading);
+  if (text) { const p = document.createElement('p'); p.textContent = text; message.append(p); }
+}
+function fact(list, label, values) {
+  const term = document.createElement('dt'); term.textContent = label; list.append(term);
+  for (const value of values) { const item = document.createElement('dd'); item.textContent = value; list.append(item); }
+}
+function render(body) {
+  if (body.credentials.length === 0) { show('neutral', 'No credentials yet', 'Credentials appear here once someone saves one for a connector, model or egress policy of this organization.'); return; }
+  message.className = ''; message.replaceChildren();
+  for (const credential of body.credentials) {
+    const section = document.createElement('section');
+    const title = document.createElement('h2'); title.textContent = credential.secret; section.append(title);
+    const facts = document.createElement('dl');
+    fact(facts, 'May be sent to', credential.destinations.length ? credential.destinations : ['Nowhere']);
+    fact(facts, 'Used by', credential.users.length ? credential.users.map(user => (kinds[user.kind] || user.kind) + ' ' + user.name) : ['Nothing uses it']);
+    section.append(facts); credentials.append(section);
+  }
+}
+async function load() {
+  let response;
+  try { response = await fetch('/credentials/api/v1/namespaces/' + encodeURIComponent(namespace) + '/credentials', {headers: {'X-Credential-Request': '1'}}); }
+  catch (error) { show('danger', 'The credential service is unavailable', 'Check your connection, then reload the page.'); return; }
+  let body = {};
+  try { body = await response.json(); } catch (error) { body = {}; }
+  if (response.ok) { render(body); return; }
+  if (response.status === 403) {
+    show('danger', 'You cannot see these credentials', body.detail || '');
+    const signin = document.getElementById('signin'); signin.href = '/credentials/signin?namespace=' + encodeURIComponent(namespace);
+    document.getElementById('after').hidden = false; return;
+  }
+  if (response.status === 404) { show('danger', 'This organization was not found', 'Check the namespace in the address.'); return; }
+  show('danger', 'The credential service is unavailable', 'Try again in a few minutes.');
+}
+load();
+`
+
 // notice is a page for a browser route that cannot show the form: what happened and, where the
 // person can do something, the way forward.
 type notice struct {

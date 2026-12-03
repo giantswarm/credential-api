@@ -214,6 +214,43 @@ components:
         - mode
         - consumers
       type: object
+    CredentialUser:
+      additionalProperties: false
+      properties:
+        destination:
+          description: Where the object sends the credential, in stored form; empty when its address has no host.
+          type: string
+        kind:
+          description: Kind of the object that uses the credential.
+          enum:
+            - MCPServer
+            - EgressPolicy
+            - ModelConfig
+          type: string
+        name:
+          description: Name of that object in the namespace.
+          type: string
+      required:
+        - kind
+        - name
+      type: object
+    Credentials:
+      additionalProperties: false
+      properties:
+        credentials:
+          description: The namespace's credentials, by Secret name. Never a value.
+          items:
+            $ref: "#/components/schemas/ListedCredential"
+          type:
+            - array
+            - "null"
+        namespace:
+          description: The organization namespace.
+          type: string
+      required:
+        - namespace
+        - credentials
+      type: object
     ErrorDetail:
       additionalProperties: false
       properties:
@@ -337,6 +374,31 @@ components:
         - properties
         - additionalProperties
       type: object
+    ListedCredential:
+      additionalProperties: false
+      properties:
+        destinations:
+          description: "Where the credential may be sent: its entry in the namespace's credential-destinations list."
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        secret:
+          description: Name of the credential's Secret.
+          type: string
+        users:
+          description: Every MCPServer, EgressPolicy and ModelConfig of the namespace that names the credential, read now.
+          items:
+            $ref: "#/components/schemas/CredentialUser"
+          type:
+            - array
+            - "null"
+      required:
+        - secret
+        - destinations
+        - users
+      type: object
     Person:
       additionalProperties: false
       properties:
@@ -443,6 +505,75 @@ info:
   version: v1
 openapi: 3.1.0
 paths:
+  /credentials/api/v1/namespaces/{namespace}/credentials:
+    get:
+      description: Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Credentials are the keys of the namespace's credential-destinations list; their users come from the namespace's MCPServer, EgressPolicy and ModelConfig objects. No Secret is read.
+      operationId: listCredentials
+      parameters:
+        - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
+          in: header
+          name: X-Credential-Request
+          required: true
+          schema:
+            enum:
+              - "1"
+            type: string
+        - description: Organization namespace.
+          in: path
+          name: namespace
+          required: true
+          schema:
+            description: Organization namespace.
+            maxLength: 63
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Credentials"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - browserSession: []
+      summary: A namespace's credentials and what uses each, never a value.
+      tags:
+        - browser
   /credentials/api/v1/operations/{id}:
     get:
       operationId: getConfirmation
@@ -737,15 +868,70 @@ paths:
       summary: OAuth redirect URI. Creates the session for the operation's own person.
       tags:
         - browser
-  /credentials/signin:
+  /credentials/list.js:
     get:
-      operationId: signIn
+      operationId: listScript
+      responses:
+        "200":
+          content:
+            text/javascript: {}
+          description: Script.
+          headers:
+            Content-Type:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: The credentials page's script.
+      tags:
+        - browser
+  /credentials/namespaces/{namespace}:
+    get:
+      operationId: credentialsPage
       parameters:
-        - in: query
-          name: operation
+        - in: path
+          name: namespace
           required: true
           schema:
+            type: string
+      responses:
+        "200":
+          content:
+            text/html: {}
+          description: Page.
+        "303":
+          description: No session; redirect to sign-in for the namespace.
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          content:
+            text/html: {}
+          description: Not a namespace name.
+      summary: The page that lists a namespace's credentials.
+      tags:
+        - browser
+  /credentials/signin:
+    get:
+      description: Name either an operation or a namespace. A namespace sign-in is bound to no operation and has a rate limit of its own, so it cannot drain the one operation sign-ins spend.
+      operationId: signIn
+      parameters:
+        - description: The operation to sign in for.
+          in: query
+          name: operation
+          schema:
             pattern: ^[0-9a-f]{48}$
+            type: string
+        - description: The namespace whose credentials to list, without an operation.
+          in: query
+          name: namespace
+          schema:
+            maxLength: 63
             type: string
       responses:
         "200":
@@ -762,7 +948,7 @@ paths:
           description: Unknown operation.
         "429":
           description: Too many sign-ins.
-      summary: Start sign-in for an operation (authorization code with S256 PKCE).
+      summary: Start sign-in for an operation, or to list a namespace's credentials (authorization code with S256 PKCE).
       tags:
         - browser
   /credentials/signout:
