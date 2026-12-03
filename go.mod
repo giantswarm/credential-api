@@ -12,7 +12,7 @@ require (
 	github.com/giantswarm/gitops-commit v0.13.0
 	github.com/giantswarm/mcp-oauth v1.25.0
 	github.com/giantswarm/mcp-toolkit v0.17.1
-	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
+	github.com/giantswarm/mcp-toolkit/k8s v0.2.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/prometheus/client_golang v1.25.0
@@ -22,6 +22,7 @@ require (
 	golang.org/x/time v0.16.0
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
+	k8s.io/apiserver v0.37.3
 	k8s.io/client-go v0.37.3
 	sigs.k8s.io/controller-runtime v0.25.3
 	sigs.k8s.io/yaml v1.6.0
