@@ -4,12 +4,10 @@ import (
 	"context"
 	"strings"
 
-	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
@@ -21,7 +19,7 @@ import (
 // so the Secret never exists with a destination the list does not hold.
 type secretWrite struct {
 	operation *Operation
-	person    kubernetes.Interface
+	authz     authorizer.Authorizer
 	secrets   typedcore.SecretInterface
 	lists     *lists
 }
@@ -33,7 +31,7 @@ func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite,
 	}
 	return &secretWrite{
 		operation: operation,
-		person:    caller.Clientset,
+		authz:     caller.Authorizer(),
 		secrets:   caller.Clientset.CoreV1().Secrets(operation.Namespace),
 		lists:     s.lists,
 	}, nil
@@ -62,17 +60,17 @@ func (w *secretWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 
 // review checks that the person may write the Secret at all.
 func (w *secretWrite) review(ctx context.Context, verb string) error {
-	allowed, err := sharedk8s.ReviewAccess(ctx, w.person, authorizationv1.ResourceAttributes{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, Name: w.operation.name()})
+	decision, _, err := w.authz.Authorize(ctx, authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, Name: w.operation.name(), ResourceRequest: true})
+	if decision == authorizer.DecisionAllow {
+		return nil
+	}
 	if apierrors.IsUnauthorized(err) {
 		return refused(errTokenRejected, "access review: "+statusReason(err))
 	}
 	if err != nil {
 		return refused(errDependencyUnavailable, "access review failed: "+statusReason(err))
 	}
-	if !allowed {
-		return refused(errSecretWriteDenied, "access review denied "+verb+" on the Secret")
-	}
-	return nil
+	return refused(errSecretWriteDenied, "access review denied "+verb+" on the Secret")
 }
 
 // pin returns the resource version a replacement must write over. A create dry run proves the

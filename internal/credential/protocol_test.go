@@ -36,7 +36,6 @@ import (
 	"golang.org/x/time/rate"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,6 +43,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -466,9 +466,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		caller, err := users.ForToken(f.idp.token(t, "alice", ""))
 		require.NoError(t, err)
 		for _, verb := range []string{"get", "list", "watch", "patch"} {
-			allowed, err := sharedk8s.ReviewAccess(t.Context(), caller.Clientset, authorizationv1.ResourceAttributes{Verb: verb, Resource: "secrets", Namespace: "tenant"})
+			decision, _, err := caller.Authorizer().Authorize(t.Context(), authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Namespace: "tenant", ResourceRequest: true})
 			require.NoError(t, err)
-			require.False(t, allowed)
+			require.NotEqual(t, authorizer.DecisionAllow, decision)
 		}
 	})
 	t.Run("browser host and OAuth state rejection", func(t *testing.T) {
