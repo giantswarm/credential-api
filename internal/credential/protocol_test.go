@@ -275,6 +275,14 @@ func (f *protocolFixture) open(t *testing.T, creation Create) Status {
 	return operation
 }
 
+// name is the Secret an operation writes, chosen when it was opened.
+func (f *protocolFixture) name(t *testing.T, id string) string {
+	t.Helper()
+	stored, err := f.service.store.read(t.Context(), id)
+	require.NoError(t, err)
+	return stored.Name
+}
+
 func (f *protocolFixture) login(t *testing.T, client *http.Client, origin, id, subject string) {
 	t.Helper()
 	f.idp.mu.Lock()
@@ -426,7 +434,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Len(t, denied, 1)
 		require.Equal(t, "access review denied create on the Secret", denied[0]["reason"])
 		require.Equal(t, "editor", denied[0]["person_subject"])
-		require.Equal(t, "tenant-credential-model-editor", denied[0]["secret"])
+		require.Equal(t, f.name(t, operation.ID), denied[0]["secret"])
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		confirmation := Confirmation{Version: stored.Version, Confirmation: stored.Confirmation}
@@ -588,7 +596,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: values})
 		require.NoError(t, err)
 		creation.RequestID = "replace-first"
-		creation.Replace = true
+		creation.Replace, creation.Secret = true, stored.Name
 		first := f.open(t, creation)
 		creation.RequestID = "replace-second"
 		second := f.open(t, creation)
@@ -893,10 +901,12 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		input.Version, input.Confirmation = stored.Version, stored.Confirmation
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, input)
 		require.NoError(t, err)
-		written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.Secret, metav1.GetOptions{})
+		written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.Name, metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Equal(t, "organization-uid", written.Annotations[organizationUIDAnnotation])
 		require.Equal(t, current, written.Annotations[namespaceUIDAnnotation])
+		require.Empty(t, written.Labels, "where a credential goes is on the list, not the Secret")
+		require.Equal(t, []string{"https://provider.example.test"}, stored.Consumers[0].Destinations, "the operation keeps the stored form the page shows")
 	})
 	t.Run("errors never repeat values and Valkey outages stay local", func(t *testing.T) {
 		operation := f.open(t, f.request("echo", "alice"))

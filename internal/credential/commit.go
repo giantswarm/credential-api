@@ -22,10 +22,17 @@ type writer interface {
 
 func (s *Service) writer(token string, operation *Operation) (writer, error) {
 	apply, err := s.secretWrite(token, operation)
-	if err != nil || operation.Mode != modeCommit {
-		return apply, err
+	switch {
+	case err != nil:
+		return nil, err
+	case operation.Mode == modeCommit && operation.DestinationsOnly:
+		return &commitDestinations{secretWrite: apply}, nil
+	case operation.Mode == modeCommit:
+		return &commitWrite{secretWrite: apply, store: s.store}, nil
+	case operation.DestinationsOnly:
+		return &destinationWrite{secretWrite: apply}, nil
 	}
-	return &commitWrite{secretWrite: apply, store: s.store}, nil
+	return apply, nil
 }
 
 // commitWrite encrypts one operation's values for a pull request and keeps the file in the
@@ -46,7 +53,8 @@ func (w *commitWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	return false, w.review(ctx, "update")
 }
 
-// check proves the person's rights with the values, then encrypts them and checks the file.
+// check proves the person's rights with the values, then encrypts them and checks the file. The
+// credential's list entry goes to the manager with the file, so the pull request carries both.
 func (w *commitWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err := w.rights(ctx, data); err != nil {
 		return err
@@ -56,6 +64,7 @@ func (w *commitWrite) check(ctx context.Context, data map[string][]byte) error {
 		return err
 	}
 	w.file = file
+	w.operation.Destinations = nextEntry(w.operation, nil)
 	return nil
 }
 
@@ -91,7 +100,7 @@ func (w *commitWrite) rights(ctx context.Context, data map[string][]byte) error 
 // without decrypting it: every value encrypted, for exactly the operation's recipients, with
 // exactly the values' keys, and small enough to be kept as one Secret.
 func seal(operation *Operation, data map[string][]byte) ([]byte, error) {
-	file, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.Secret, Namespace: operation.Namespace, Data: data}, operation.Recipients)
+	file, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.name(), Namespace: operation.Namespace, Data: data}, operation.Recipients)
 	if err != nil {
 		return nil, refused(errDependencyUnavailable, "encryption failed")
 	}
@@ -115,7 +124,7 @@ func inspect(operation *Operation, data map[string][]byte, file []byte) error {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	if found.Name != operation.Secret || found.Namespace != operation.Namespace || !slices.Equal(found.Keys, keys) || !sameRecipients(found.Recipients, operation.Recipients) {
+	if found.Name != operation.name() || found.Namespace != operation.Namespace || !slices.Equal(found.Keys, keys) || !sameRecipients(found.Recipients, operation.Recipients) {
 		return refused(errDependencyUnavailable, "encrypted file does not match the operation")
 	}
 	return nil
@@ -126,4 +135,32 @@ func sameRecipients(a, b []string) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+// commitDestinations only allows new destinations in commit mode: the person's save checks they
+// may update the Secret, and the manager commits the entry, joined with the one the cluster's list
+// holds, for the organization's Flux to apply. Nothing is written or kept.
+type commitDestinations struct {
+	*secretWrite
+}
+
+func (w *commitDestinations) prepareConfirmation(ctx context.Context) (bool, error) {
+	return false, w.review(ctx, "update")
+}
+
+func (w *commitDestinations) check(ctx context.Context, _ map[string][]byte) error {
+	if err := w.review(ctx, "update"); err != nil {
+		return err
+	}
+	current, err := w.lists.current(ctx, w.operation)
+	if err != nil {
+		return err
+	}
+	w.operation.Destinations = nextEntry(w.operation, current)
+	return nil
+}
+
+// write has nothing to write; the receipt names the claim it completes.
+func (w *commitDestinations) write(context.Context, map[string][]byte) (string, error) {
+	return w.operation.attempt(), nil
 }

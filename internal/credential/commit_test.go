@@ -29,6 +29,7 @@ func TestSealEncryptsEveryValueForTheOperationsRecipients(t *testing.T) {
 	file, err := seal(operation, data)
 	require.NoError(t, err)
 	require.NotContains(t, string(file), sentinel)
+	require.NotContains(t, string(file), "credential.giantswarm.io/allowed-destinations", "the destinations go to the manager beside the file")
 	found, err := sopsenc.InspectSecret(file)
 	require.NoError(t, err)
 	require.Equal(t, []string{"client_id", "client_secret"}, found.Keys)
