@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 
-const [modulePath, origin, operationId, mode] = process.argv.slice(2);
+const [modulePath, origin, operationId, mode, operationName] = process.argv.slice(2);
 const { chromium } = await import(pathToFileURL(modulePath));
 const sentinel = 'synthetic-SENTINEL-39473-secret-value';
 const browser = await chromium.launch({headless:true});
@@ -26,6 +26,12 @@ try {
   page.on('pageerror', error => { if (error.message.includes(sentinel)) unsafeLog = true; });
   if (mode !== 'popup') await page.goto(origin + '/credentials/' + operationId);
   await page.locator('#form').waitFor({state:'visible'});
+  const title = await page.locator('h1').textContent();
+  const purpose = await page.locator('#purpose').textContent();
+  const approve = await page.getByLabel('Send it to provider.example.test.').count();
+  const deadline = await page.locator('#deadline').textContent();
+  const banner = await page.getByRole('status').textContent();
+  if (title !== 'Credential for Model ' + operationName || await page.title() !== title || !purpose.includes('will use it to reach provider.example.test.') || approve !== 1 || !/^Save before .+ \(\d+ minutes? left\)\.$/.test(deadline) || banner !== '') throw new Error('Confirmation copy: ' + JSON.stringify({title, purpose, approve, deadline, banner}));
   const session = (await context.cookies()).find(cookie => cookie.name.endsWith('credential-session'));
   const scoped = session?.name === '__Host-credential-session' && session?.path === '/';
   await page.locator('input[name="client_id"]').fill('synthetic-client');
@@ -33,7 +39,7 @@ try {
   await page.locator('input[name="file"]').setInputFiles({name:'credential.json',mimeType:'application/json',buffer:Buffer.from('synthetic-file-contents')});
   const region = page.locator('select[name="region"]');
   if (await region.count()) await region.selectOption('eu');
-  await page.locator('#approve').check();
+  await page.getByLabel('Send it to provider.example.test.').check();
   await page.getByRole('button',{name:'Save credential',exact:true}).click();
   await page.getByRole('status').filter({hasText:'Credential saved'}).waitFor();
   const stored = await page.evaluate(() => JSON.stringify({local:localStorage,session:sessionStorage}));

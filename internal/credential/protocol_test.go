@@ -405,7 +405,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			f.idp.subject = "alice"
 			f.idp.mu.Unlock()
 			// #nosec G204 G702 -- The fixed executable receives test fixture addresses as separate arguments.
-			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, origin, operation.ID, []string{"page", "popup"}[index])
+			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, origin, operation.ID, []string{"page", "popup"}[index], fmt.Sprintf("dom-%d", index))
 			output, err := command.CombinedOutput()
 			require.NoError(t, err, string(output))
 			require.Contains(t, string(output), "isolation passed")
