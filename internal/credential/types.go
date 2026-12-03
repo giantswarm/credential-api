@@ -87,7 +87,7 @@ type Actor struct {
 type Consumer struct {
 	Kind         string   `json:"kind" doc:"Kind of the object that uses the Secret, at most 128 characters."`
 	Name         string   `json:"name" doc:"Name of that object, at most 253 characters."`
-	Destinations []string `json:"destinations" doc:"Every exact HTTPS address the object sends the credential to, 1 to 64."`
+	Destinations []string `json:"destinations" doc:"Every destination the object sends the credential to, 1 to 64: an HTTPS address, stored as its origin, provider:<Name> or endpoint:<organization>."`
 }
 
 type Field struct {

@@ -2,6 +2,7 @@ package credential
 
 import (
 	"context"
+	"maps"
 	"strings"
 
 	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
@@ -17,9 +18,11 @@ import (
 // the person; errors come back classified, with errOutcomeUncertain only when the write may have
 // happened.
 type secretWrite struct {
-	operation *Operation
-	person    kubernetes.Interface
-	secrets   typedcore.SecretInterface
+	operation   *Operation
+	person      kubernetes.Interface
+	secrets     typedcore.SecretInterface
+	labels      map[string]string
+	annotations map[string]string
 }
 
 func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite, error) {
@@ -27,10 +30,16 @@ func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite,
 	if err != nil {
 		return nil, refused(errTokenRejected, "no Kubernetes client for the person's token")
 	}
+	labels, annotations, err := credentialMetadata(operation)
+	if err != nil {
+		return nil, err
+	}
 	return &secretWrite{
-		operation: operation,
-		person:    caller.Clientset,
-		secrets:   caller.Clientset.CoreV1().Secrets(operation.Namespace),
+		operation:   operation,
+		person:      caller.Clientset,
+		secrets:     caller.Clientset.CoreV1().Secrets(operation.Namespace),
+		labels:      labels,
+		annotations: annotations,
 	}, nil
 }
 
@@ -138,16 +147,17 @@ func (w *secretWrite) pinned(data map[string][]byte) (*corev1.Secret, error) {
 	return secret, nil
 }
 
-// secret carries the confirmed namespace's identity, which the chart's admission policy compares
-// with the namespace at write time, so a namespace recreated under the same name after the
-// confirmation refuses the write.
+// secret carries the credential metadata and the confirmed namespace's identity, which the chart's
+// admission policy compares with the namespace at write time, so a namespace recreated under the
+// same name after the confirmation refuses the write.
 func (w *secretWrite) secret(data map[string][]byte) *corev1.Secret {
 	namespaceUID, organizationUID, _ := strings.Cut(w.operation.NamespaceUID, ":")
 	annotations := map[string]string{operationAnnotation: w.operation.ID, namespaceUIDAnnotation: namespaceUID}
+	maps.Copy(annotations, w.annotations)
 	if organizationUID != "" {
 		annotations[organizationUIDAnnotation] = organizationUID
 	}
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.Secret, Namespace: w.operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.Secret, Namespace: w.operation.Namespace, Labels: maps.Clone(w.labels), Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
 }
 
 // writeError classifies a refused write. Only an answer that does not say the write was refused

@@ -14,7 +14,8 @@ type Actor struct {
 	Subject string `json:"subject"`
 }
 
-// Consumer is an object that uses the Secret and every exact HTTPS address it sends it to.
+// Consumer is an object that uses the Secret and every destination it sends it to: an HTTPS
+// address, stored as its origin, provider:<Name> or endpoint:<organization>.
 type Consumer struct {
 	Kind         string   `json:"kind"`
 	Name         string   `json:"name"`

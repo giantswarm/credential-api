@@ -1,7 +1,6 @@
 package credential
 
 import (
-	"net/url"
 	"slices"
 	"strings"
 
@@ -59,9 +58,8 @@ func validateCreate(request Create, prefixes []string) error {
 			return errMalformedRequest
 		}
 		for _, destination := range consumer.Destinations {
-			parsed, err := url.Parse(destination)
-			if err != nil || parsed.Scheme != httpsScheme || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-				return errMalformedRequest
+			if _, err := normalizeDestination(destination); err != nil {
+				return err
 			}
 		}
 	}

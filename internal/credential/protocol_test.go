@@ -897,6 +897,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "organization-uid", written.Annotations[organizationUIDAnnotation])
 		require.Equal(t, current, written.Annotations[namespaceUIDAnnotation])
+		require.Equal(t, "true", written.Labels[credentialLabel])
+		require.Equal(t, "https://provider.example.test", written.Annotations[allowedDestinationsAnnotation])
+		require.Equal(t, []string{"https://provider.example.test"}, stored.Consumers[0].Destinations, "the operation keeps the stored form the page shows")
 	})
 	t.Run("errors never repeat values and Valkey outages stay local", func(t *testing.T) {
 		operation := f.open(t, f.request("echo", "alice"))

@@ -51,7 +51,7 @@ func (w *commitWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err := w.rights(ctx, data); err != nil {
 		return err
 	}
-	file, err := seal(w.operation, data)
+	file, err := seal(w.operation, w.annotations, data)
 	if err != nil {
 		return err
 	}
@@ -87,11 +87,12 @@ func (w *commitWrite) rights(ctx context.Context, data map[string][]byte) error 
 	return writeError(err)
 }
 
-// seal encrypts the values as the operation's Secret for its recipients and checks the result
-// without decrypting it: every value encrypted, for exactly the operation's recipients, with
-// exactly the values' keys, and small enough to be kept as one Secret.
-func seal(operation *Operation, data map[string][]byte) ([]byte, error) {
-	file, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.Secret, Namespace: operation.Namespace, Data: data}, operation.Recipients)
+// seal encrypts the values as the operation's Secret for its recipients, with the annotations in
+// plaintext metadata for the pull request's reviewer, and checks the result without decrypting it:
+// every value encrypted, for exactly the operation's recipients, with exactly the values' keys,
+// and small enough to be kept as one Secret.
+func seal(operation *Operation, annotations map[string]string, data map[string][]byte) ([]byte, error) {
+	file, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.Secret, Namespace: operation.Namespace, Annotations: annotations, Data: data}, operation.Recipients)
 	if err != nil {
 		return nil, refused(errDependencyUnavailable, "encryption failed")
 	}

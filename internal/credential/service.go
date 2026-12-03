@@ -225,6 +225,11 @@ func (s *Service) open(ctx context.Context, manager string, request Create) (*St
 	if err := validateCreate(request, prefixes); err != nil {
 		return nil, err
 	}
+	consumers, err := normalizeConsumers(request.Consumers)
+	if err != nil {
+		return nil, err
+	}
+	request.Consumers = consumers
 	namespaceUID, err := s.target(ctx, request)
 	if err != nil {
 		return nil, err

@@ -26,9 +26,10 @@ func TestSealEncryptsEveryValueForTheOperationsRecipients(t *testing.T) {
 	key := commitIdentity(t)
 	operation := commitOperation(t, key.Recipient().String())
 	data := map[string][]byte{"client_id": []byte("synthetic-id"), "client_secret": []byte(sentinel)}
-	file, err := seal(operation, data)
+	file, err := seal(operation, map[string]string{allowedDestinationsAnnotation: "https://api.example.com,provider:Anthropic"}, data)
 	require.NoError(t, err)
 	require.NotContains(t, string(file), sentinel)
+	require.Contains(t, string(file), allowedDestinationsAnnotation+": https://api.example.com,provider:Anthropic")
 	found, err := sopsenc.InspectSecret(file)
 	require.NoError(t, err)
 	require.Equal(t, []string{"client_id", "client_secret"}, found.Keys)
