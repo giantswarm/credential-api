@@ -96,11 +96,11 @@ func (o *Operation) fileAt(now time.Time) string {
 	return o.FileState
 }
 
-// startSave starts a write. A commit claim marks the file as waiting before it can exist, so every
-// file has a record that deletes it.
+// startSave starts a write. A commit claim with values marks the file as waiting before it can
+// exist, so every file has a record that deletes it.
 func (o *Operation) startSave(now time.Time) {
 	o.State, o.SavingSince = saving, now
-	if o.Mode == modeCommit {
+	if o.Mode == modeCommit && !o.DestinationsOnly {
 		o.FileState = fileWaiting
 	}
 }

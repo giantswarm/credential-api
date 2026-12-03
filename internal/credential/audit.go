@@ -79,7 +79,7 @@ func statusReason(err error) string {
 }
 
 func eventFor(operation *Operation, person Person, outcome outcome) audit {
-	return audit{Operation: operation.ID, At: time.Now(), Person: person, Manager: operation.Manager, Namespace: operation.Namespace, Name: operation.Secret, Mode: operation.Mode, Outcome: outcome}
+	return audit{Operation: operation.ID, At: time.Now(), Person: person, Manager: operation.Manager, Namespace: operation.Namespace, Name: operation.name(), Mode: operation.Mode, Outcome: outcome}
 }
 
 // logEvent writes an event that needs no audit record.

@@ -51,12 +51,15 @@ components:
         description:
           description: Shown as plain text, labelled with the manager, at most 2048 characters.
           type: string
+        destinationsOnly:
+          description: "Keep the existing Secret's value and only allow the consumers' destinations for it: no fields, replace implied. The person's save adds the destinations to the namespace's credential-destinations list; the page says the credential will also be sent there."
+          type: boolean
         expiresAt:
           format: date-time
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for.
+          description: The values to ask for; empty with destinationsOnly.
         id:
           description: Operation ID.
           type: string
@@ -92,7 +95,7 @@ components:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret; must start with one of the manager's prefixes.
+          description: Name of the Secret; must start with one of the manager's prefixes. A new credential's name is this stem, at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; a replacement or destinationsOnly names the existing Secret.
           type: string
         state:
           enum:
@@ -118,7 +121,6 @@ components:
         - namespace
         - secret
         - mode
-        - fields
         - consumers
       type: object
     ConfirmationOutputBody:
@@ -170,9 +172,12 @@ components:
         description:
           description: Shown as plain text, labelled with the manager, at most 2048 characters.
           type: string
+        destinationsOnly:
+          description: "Keep the existing Secret's value and only allow the consumers' destinations for it: no fields, replace implied. The person's save adds the destinations to the namespace's credential-destinations list; the page says the credential will also be sent there."
+          type: boolean
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for.
+          description: The values to ask for; empty with destinationsOnly.
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
@@ -199,7 +204,7 @@ components:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret; must start with one of the manager's prefixes.
+          description: Name of the Secret; must start with one of the manager's prefixes. A new credential's name is this stem, at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; a replacement or destinationsOnly names the existing Secret.
           type: string
       required:
         - requestId
@@ -207,7 +212,6 @@ components:
         - namespace
         - secret
         - mode
-        - fields
         - consumers
       type: object
     ErrorDetail:
@@ -367,6 +371,13 @@ components:
     Status:
       additionalProperties: false
       properties:
+        destinations:
+          description: A complete operation's entry in the namespace's credential-destinations list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         expiresAt:
           description: When a pending operation expires.
           format: date-time
@@ -386,6 +397,9 @@ components:
           enum:
             - apply
             - commit
+          type: string
+        secret:
+          description: "A complete operation's Secret: a new credential's name with its random suffix."
           type: string
         state:
           description: saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain.

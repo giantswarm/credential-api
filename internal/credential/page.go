@@ -125,6 +125,7 @@ function input(name, field, required) {
   if (field.maxLength) element.maxLength = field.maxLength;
   return element;
 }
+function properties() { return (operation.fields && operation.fields.properties) || {}; }
 async function start() {
   if (document.body.hasAttribute('` + otherLoginMarker + `')) { otherLogin(); return; }
   const result = await request(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
@@ -134,18 +135,22 @@ async function start() {
   const consumers = operation.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name);
   const destinations = [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))];
   const hosts = [...new Set(destinations.map(host))];
-  const title = 'Credential for ' + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
+  const only = operation.destinationsOnly === true;
+  const title = (only ? 'Allow a credential for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
   document.getElementById('title').textContent = title; document.title = title;
-  document.getElementById('purpose').textContent = list(consumers) + (hosts.length ? ' will use it to reach ' + list(hosts) + '.' : ' will use it.') +
-    (operation.mode === 'commit' ? ' It is put into a pull request and starts working once that pull request is merged.' : ' It starts working as soon as you save it.');
-  if (hosts.length) document.getElementById('approve-text').textContent = 'Send it to ' + list(hosts) + '.';
+  document.getElementById('purpose').textContent = (only ?
+      'The credential ' + operation.secret + ' keeps its value. It will also be sent to ' + list(hosts) + ', for ' + list(consumers) + '.' :
+      list(consumers) + (hosts.length ? ' will use it to reach ' + list(hosts) + '.' : ' will use it.')) +
+    (operation.mode === 'commit' ? ' The change is put into a pull request and takes effect once that pull request is merged.' : ' It takes effect as soon as you save.');
+  if (hosts.length) document.getElementById('approve-text').textContent = (only ? 'Also send it to ' : 'Send it to ') + list(hosts) + '.';
   fact(facts, 'Used by', consumers);
-  if (destinations.length) fact(facts, 'Sent to', destinations);
+  if (destinations.length) fact(facts, only ? 'Also sent to' : 'Sent to', destinations);
   fact(facts, 'Installation', [operation.installation + (operation.organization ? ' · ' + operation.organization : '')]);
-  if (operation.replace) fact(facts, 'Replaces', ['Every value the credential holds now.']);
+  if (operation.replace && !only) fact(facts, 'Replaces', ['Every value the credential holds now.']);
   if (operation.description) fact(facts, 'Note', [operation.description]);
   fact(details, 'Secret', [operation.secret + (where ? ' in ' + where : '')]);
-  fact(details, 'Saved as', [operation.mode === 'commit' ? 'An encrypted file for a pull request' : 'A Secret written to the cluster with your sign-in']);
+  fact(details, 'Saved as', [only ? (operation.mode === 'commit' ? 'A change to the credential-destinations list for a pull request' : 'A change to the namespace\'s credential-destinations list') :
+    operation.mode === 'commit' ? 'An encrypted file for a pull request' : 'A Secret written to the cluster with your sign-in']);
   fact(details, 'Request', [operation.id]);
   fact(details, 'Requested by', [operation.manager]);
   fact(details, 'Your sign-in', [operation.person.issuer + ' · ' + operation.person.subject]);
@@ -155,8 +160,9 @@ async function start() {
   if (operation.state === 'complete') { saved(); show('success', 'This request is already saved', 'The value is not shown again. You can close this window.'); return; }
   if (operation.state === 'cancelled') { confirmation.hidden = true; show('neutral', 'This request was cancelled', 'Nothing was saved. ' + startAgain); return; }
   if (operation.state !== 'pending') { show('danger', 'An earlier save of this request did not finish', startAgain); return; }
-  const required = operation.fields.required || [];
-  for (const [name, field] of Object.entries(operation.fields.properties)) {
+  const required = (operation.fields && operation.fields.required) || [];
+  if (only) { fields.hidden = true; save.textContent = 'Allow destination'; }
+  for (const [name, field] of Object.entries(properties())) {
     const element = input(name, field, required.includes(name));
     const box = document.createElement('div'); box.className = element.type === 'checkbox' ? 'field check' : 'field';
     element.id = 'field-' + Object.keys(operation.fields.properties).indexOf(name);
@@ -176,7 +182,7 @@ async function start() {
 form.addEventListener('submit', async event => {
   event.preventDefault(); const values = Object.create(null);
   try {
-    for (const [name, field] of Object.entries(operation.fields.properties)) {
+    for (const [name, field] of Object.entries(properties())) {
       const element = fields.querySelector('[name="' + CSS.escape(name) + '"]');
       if (field.type === 'file') {
         if (element.files.length) {
@@ -189,11 +195,12 @@ form.addEventListener('submit', async event => {
     fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
+    if (result.state === 'complete' && operation.destinationsOnly) { saved(); show('success', 'Destination allowed', operation.mode === 'commit' ? 'The change is put into a pull request and takes effect once that pull request is merged. You can close this window.' : 'The credential may now be sent there. You can close this window.'); finish(); }
+    else if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
     else if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
-  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
+  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = operation.destinationsOnly ? 'Allow destination' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
   clear();
