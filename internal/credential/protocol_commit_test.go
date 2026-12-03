@@ -91,14 +91,15 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 
 	t.Run("a Secret already in the cluster needs a replacement", func(t *testing.T) {
 		creation := f.commitRequest("commit-exists", "alice")
-		_, err := tenant.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Secret}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
-		require.NoError(t, err)
 		operation := f.open(t, creation)
+		chosen := f.name(t, operation.ID)
+		_, err := tenant.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: chosen}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
+		require.NoError(t, err)
 		_, err = f.commitSave(t, f.service, "alice", operation.ID, values)
 		require.ErrorIs(t, err, errSecretExists)
 		status, _ := problem(err)
 		require.Equal(t, http.StatusConflict, status)
-		creation.RequestID, creation.Replace = "commit-exists-replace", true
+		creation.RequestID, creation.Replace, creation.Secret = "commit-exists-replace", true, chosen
 		operation = f.open(t, creation)
 		saved, err := f.commitSave(t, f.service, "alice", operation.ID, values)
 		require.NoError(t, err)
@@ -150,10 +151,14 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.NoError(t, err)
 		var secret corev1.Secret
 		require.NoError(t, yaml.Unmarshal(plain, &secret))
-		require.Equal(t, "tenant-credential-model-commit-saved", secret.Name)
+		require.Equal(t, stored.Name, secret.Name)
+		require.Equal(t, saved.Secret, secret.Name, "the manager learns the name with the outcome")
+		require.Equal(t, []string{"https://provider.example.test"}, saved.Destinations, "the manager commits the entry with the file")
 		require.Equal(t, "tenant", secret.Namespace)
-		require.Equal(t, "https://provider.example.test", secret.Annotations[allowedDestinationsAnnotation])
-		require.Contains(t, string(file.Data[fileKey]), allowedDestinationsAnnotation+": https://provider.example.test", "the reviewer reads the list without decrypting")
+		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), destinationList, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			require.NoError(t, err)
+			require.NotContains(t, list.Data, secret.Name, "commit mode leaves the list to the pull request")
+		}
 		require.Equal(t, sentinel, string(secret.Data["client_secret"]))
 		_, err = tenant.Get(t.Context(), secret.Name, metav1.GetOptions{})
 		require.True(t, apierrors.IsNotFound(err), "commit mode never writes the Secret in the cluster")
@@ -270,7 +275,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		reader := commit.NewFake()
 		reader.AddBranch(repository, "main", map[string][]byte{layout.SOPSConfigFile: []byte("creation_rules:\n  - path_regex: .*-secret\\.enc\\.yaml$\n    encrypted_regex: ^(data|stringData)$\n    age: " + f.commitKey.Recipient().String() + "\n")})
 		directory := layout.Directory{Location: provenance.Location{Repository: repository, Branch: "main", Directory: "management-clusters/protocol/organizations/example"}, Name: "model-manager"}
-		path := directory.ObjectFile("Secret", creation.Secret)
+		path := directory.ObjectFile("Secret", f.name(t, opened.ID))
 		plan, err := layout.Build(t.Context(), reader, directory, map[string][]byte{path: file.Content}, nil, layout.Encrypted(path))
 		require.NoError(t, err)
 		require.Equal(t, file.Content, plan.Change().Files[path], "the file lands byte for byte")

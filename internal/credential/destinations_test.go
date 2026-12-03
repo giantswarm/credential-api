@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 )
 
 func TestNormalizeDestination(t *testing.T) {
@@ -92,7 +93,7 @@ func TestNormalizeConsumersSortsAndDeduplicatesEachConsumer(t *testing.T) {
 	require.Equal(t, "https://API.example.com/mcp", consumers[0].Destinations[0], "the request is not changed in place")
 }
 
-func TestNormalizeConsumersRefusesAListThatDoesNotFitOnTheSecret(t *testing.T) {
+func TestNormalizeConsumersRefusesAnEntryAboveItsLimit(t *testing.T) {
 	consumers := make([]Consumer, 0, 64)
 	for i := range 64 {
 		destinations := make([]string, 0, 64)
@@ -105,13 +106,21 @@ func TestNormalizeConsumersRefusesAListThatDoesNotFitOnTheSecret(t *testing.T) {
 	require.ErrorIs(t, err, errMalformedRequest)
 }
 
-func TestCredentialMetadataListsEveryConsumersDestinationsOnce(t *testing.T) {
-	operation := &Operation{Create: Create{Consumers: []Consumer{
+func TestNextEntry(t *testing.T) {
+	consumers := []Consumer{
 		{Kind: "MCPServer", Name: "a", Destinations: []string{"https://api.example.com", "provider:Anthropic"}},
-		{Kind: "MCPServer", Name: "b", Destinations: []string{"https://API.example.com/v1", "endpoint:acme"}},
-	}}}
-	labels, annotations, err := credentialMetadata(operation)
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{credentialLabel: "true"}, labels)
-	require.Equal(t, map[string]string{allowedDestinationsAnnotation: "endpoint:acme,https://api.example.com,provider:Anthropic"}, annotations)
+		{Kind: "MCPServer", Name: "b", Destinations: []string{"https://api.example.com", "endpoint:acme"}},
+	}
+	current := []string{"https://old.example.com", "provider:Anthropic"}
+	write := &Operation{Create: Create{Consumers: consumers}}
+	require.Equal(t, []string{"endpoint:acme", "https://api.example.com", "provider:Anthropic"}, nextEntry(write, current), "a value write states every destination and replaces the entry")
+	add := &Operation{Create: Create{Consumers: consumers, DestinationsOnly: true}}
+	require.Equal(t, []string{"endpoint:acme", "https://api.example.com", "https://old.example.com", "provider:Anthropic"}, nextEntry(add, current), "adding destinations keeps the ones allowed before")
+}
+
+func TestEntryOfReadsOneKey(t *testing.T) {
+	list := &corev1.ConfigMap{Data: map[string]string{"a": " https://api.example.com , provider:Anthropic,,", "b": "endpoint:acme"}}
+	require.Equal(t, []string{"https://api.example.com", "provider:Anthropic"}, entryOf(list, "a"))
+	require.Empty(t, entryOf(list, "c"))
+	require.Empty(t, entryOf(nil, "a"))
 }

@@ -55,19 +55,28 @@ const (
 
 // Request opens an operation. Opening the same RequestID again with the same request returns
 // the same operation.
+//
+// Secret is the name of the Secret. For a new credential it is a stem of at most 247 characters:
+// credential-api adds a dash and five random characters and returns the name in Status.Secret
+// once the operation is complete. A replacement and DestinationsOnly name the existing Secret.
+//
+// DestinationsOnly keeps the existing Secret's value and only allows the consumers' destinations
+// for it: Fields stays empty and replacement is implied. The person's save adds the destinations
+// to the credential's entry in the namespace's credential-destinations list.
 type Request struct {
-	RequestID    string     `json:"requestId"`
-	Person       Person     `json:"person"`
-	Actor        *Actor     `json:"actor,omitempty"`
-	Organization string     `json:"organization,omitempty"`
-	Namespace    string     `json:"namespace"`
-	Secret       string     `json:"secret"`
-	Mode         string     `json:"mode"`
-	Recipients   []string   `json:"recipients,omitempty"`
-	Replace      bool       `json:"replace,omitempty"`
-	Fields       Fields     `json:"fields"`
-	Consumers    []Consumer `json:"consumers"`
-	Description  string     `json:"description,omitempty"`
+	RequestID        string     `json:"requestId"`
+	Person           Person     `json:"person"`
+	Actor            *Actor     `json:"actor,omitempty"`
+	Organization     string     `json:"organization,omitempty"`
+	Namespace        string     `json:"namespace"`
+	Secret           string     `json:"secret"`
+	Mode             string     `json:"mode"`
+	Recipients       []string   `json:"recipients,omitempty"`
+	Replace          bool       `json:"replace,omitempty"`
+	DestinationsOnly bool       `json:"destinationsOnly,omitempty"`
+	Fields           Fields     `json:"fields,omitzero"`
+	Consumers        []Consumer `json:"consumers"`
+	Description      string     `json:"description,omitempty"`
 }
 
 // Operation states.
@@ -86,12 +95,17 @@ const (
 	FileExpired      = "expired"
 )
 
-// Status is what a manager sees of an operation; it never holds a value.
+// Status is what a manager sees of an operation; it never holds a value. Secret and Destinations
+// are set once the operation is complete: the Secret's name and the credential's entry in the
+// namespace's credential-destinations list. In commit mode the manager commits that entry, under
+// the key Secret, with the encrypted file.
 type Status struct {
-	ID        string    `json:"id"`
-	State     string    `json:"state"`
-	Mode      string    `json:"mode"`
-	FileState string    `json:"fileState,omitempty"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	URL       string    `json:"url"`
+	ID           string    `json:"id"`
+	State        string    `json:"state"`
+	Mode         string    `json:"mode"`
+	FileState    string    `json:"fileState,omitempty"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	URL          string    `json:"url"`
+	Secret       string    `json:"secret,omitempty"`
+	Destinations []string  `json:"destinations,omitempty"`
 }

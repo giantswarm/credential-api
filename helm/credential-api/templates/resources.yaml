@@ -77,7 +77,25 @@ rules:
   verbs: [create]
 - apiGroups: [""]
   resources: [namespaces]
-  verbs: [get]
+  verbs: [get, list, watch]
+# Where each credential may be sent: the value-less credential-destinations list of every
+# organization namespace, created from the namespace's consumers when missing and changed only by
+# a person's save. RBAC cannot limit create to a name; credential-api creates no other ConfigMap
+# outside its own namespace.
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [create]
+- apiGroups: [""]
+  resources: [configmaps]
+  resourceNames: [credential-destinations]
+  verbs: [get, update]
+# The consumers a missing list is created from, read only.
+- apiGroups: [muster.giantswarm.io]
+  resources: [mcpservers]
+  verbs: [list, watch]
+- apiGroups: [api.kagent.dev]
+  resources: [egresspolicies, modelconfigs]
+  verbs: [list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

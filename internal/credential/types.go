@@ -113,24 +113,28 @@ type Fields struct {
 }
 
 type Create struct {
-	RequestID    string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
-	Person       Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
-	Actor        *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
-	Organization string     `json:"organization,omitempty" doc:"The organization that owns the namespace; empty when tenancy is off."`
-	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
-	Secret       string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes."`
-	Mode         string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
-	Recipients   []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
-	Replace      bool       `json:"replace,omitempty" doc:"Replace an existing Secret instead of creating one."`
-	Fields       Fields     `json:"fields" doc:"The values to ask for."`
-	Consumers    []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
-	Description  string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
+	RequestID        string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
+	Person           Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
+	Actor            *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
+	Organization     string     `json:"organization,omitempty" doc:"The organization that owns the namespace; empty when tenancy is off."`
+	Namespace        string     `json:"namespace" doc:"Namespace of the Secret."`
+	Secret           string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes. A new credential's name is this stem, at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; a replacement or destinationsOnly names the existing Secret."`
+	Mode             string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
+	Recipients       []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
+	Replace          bool       `json:"replace,omitempty" doc:"Replace an existing Secret instead of creating one."`
+	DestinationsOnly bool       `json:"destinationsOnly,omitempty" doc:"Keep the existing Secret's value and only allow the consumers' destinations for it: no fields, replace implied. The person's save adds the destinations to the namespace's credential-destinations list; the page says the credential will also be sent there."`
+	Fields           Fields     `json:"fields,omitzero" doc:"The values to ask for; empty with destinationsOnly."`
+	Consumers        []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
+	Description      string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
 }
 
 type Operation struct {
 	Create
-	ID              string    `json:"id"`
-	Version         string    `json:"-"`
+	ID      string `json:"id"`
+	Version string `json:"-"`
+	// Name is the Secret the operation writes: a new credential's name with its random suffix,
+	// otherwise the request's.
+	Name            string    `json:"name,omitempty"`
 	Manager         string    `json:"manager"`
 	NamespaceUID    string    `json:"namespaceUid"`
 	ExpiresAt       time.Time `json:"expiresAt"`
@@ -142,15 +146,28 @@ type Operation struct {
 	SavingSince          time.Time `json:"savingSince,omitzero"`
 	// FileState tracks a commit operation's encrypted file: waiting from the claim until it is deleted.
 	FileState string `json:"file,omitempty"`
+	// Destinations is the credential's list entry the save leaves, set before its receipt.
+	Destinations []string `json:"destinations,omitempty"`
+}
+
+// name is the Secret the operation writes; an operation without a chosen name writes the
+// request's.
+func (o *Operation) name() string {
+	if o.Name != "" {
+		return o.Name
+	}
+	return o.Secret
 }
 
 type Status struct {
-	ID        string    `json:"id" doc:"Operation ID."`
-	State     string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain."`
-	Mode      string    `json:"mode" enum:"apply,commit" doc:"The operation's mode."`
-	FileState string    `json:"fileState,omitempty" enum:"waiting,acknowledged,expired" doc:"A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."`
-	ExpiresAt time.Time `json:"expiresAt" doc:"When a pending operation expires."`
-	URL       string    `json:"url" doc:"The standalone page to give the person."`
+	ID           string    `json:"id" doc:"Operation ID."`
+	State        string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain."`
+	Mode         string    `json:"mode" enum:"apply,commit" doc:"The operation's mode."`
+	FileState    string    `json:"fileState,omitempty" enum:"waiting,acknowledged,expired" doc:"A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."`
+	ExpiresAt    time.Time `json:"expiresAt" doc:"When a pending operation expires."`
+	URL          string    `json:"url" doc:"The standalone page to give the person."`
+	Secret       string    `json:"secret,omitempty" doc:"A complete operation's Secret: a new credential's name with its random suffix."`
+	Destinations []string  `json:"destinations,omitempty" doc:"A complete operation's entry in the namespace's credential-destinations list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret."`
 }
 
 // File carries ciphertext and its strong HTTP validator.

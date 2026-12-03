@@ -17,9 +17,12 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/discovery/cached/memory"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/restmapper"
 )
 
 type Config struct {
@@ -44,12 +47,22 @@ type Service struct {
 	admin         kubernetes.Interface
 	users         *sharedk8s.UserClients
 	store         *Store
+	lists         *lists
 }
+
+// listInterval is how often credential-api looks for an organization namespace without a
+// destination list.
+const listInterval = time.Minute
 
 // Run keeps the names of stored operations in memory, so sign-in can refuse an unknown operation
 // without an API call, and removes expired operations and audit records every interval, until
-// ctx ends.
-func (s *Service) Run(ctx context.Context, interval time.Duration) { s.store.Run(ctx, interval) }
+// ctx ends. With tenancy it also keeps a destination list in every organization namespace.
+func (s *Service) Run(ctx context.Context, interval time.Duration) {
+	if s.configuration.Tenancy {
+		go s.lists.run(ctx, listInterval)
+	}
+	s.store.Run(ctx, interval)
+}
 
 // known reports whether id names a stored operation, without an API call once the watch synced.
 func (s *Service) known(ctx context.Context, id string) bool { return s.store.known(ctx, id) }
@@ -134,7 +147,13 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{configuration: configuration, admin: admin, users: users, store: store}, nil
+	consumers, err := dynamic.NewForConfig(base)
+	if err != nil {
+		return nil, errDependencyUnavailable
+	}
+	service := &Service{configuration: configuration, admin: admin, users: users, store: store}
+	service.lists = &lists{service: service, consumers: consumers, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(admin.Discovery()))}
+	return service, nil
 }
 
 func (s *Service) AuthenticateManager(ctx context.Context, token string) (string, error) {
@@ -234,7 +253,7 @@ func (s *Service) open(ctx context.Context, manager string, request Create) (*St
 	if err != nil {
 		return nil, err
 	}
-	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager, request), Manager: manager, NamespaceUID: namespaceUID, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
+	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager, request), Name: secretName(request), Manager: manager, NamespaceUID: namespaceUID, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
 	operation, err = s.store.prepare(ctx, operation)
 	if err != nil {
 		return nil, err
@@ -243,9 +262,15 @@ func (s *Service) open(ctx context.Context, manager string, request Create) (*St
 	return s.status(operation), nil
 }
 
+// status names the Secret and its list entry only once the operation is complete, so a manager
+// cannot reference a new credential before the person saved it.
 func (s *Service) status(operation *Operation) *Status {
 	now := time.Now()
-	return &Status{ID: operation.ID, State: operation.stateAt(now), Mode: operation.Mode, FileState: operation.fileAt(now), ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID}
+	status := &Status{ID: operation.ID, State: operation.stateAt(now), Mode: operation.Mode, FileState: operation.fileAt(now), ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID}
+	if status.State == complete {
+		status.Secret, status.Destinations = operation.name(), operation.Destinations
+	}
+	return status
 }
 
 // managed reads an operation its manager may still see.
@@ -266,6 +291,11 @@ func (s *Service) managed(ctx context.Context, manager, id string) (*Operation, 
 // goes back to pending. A failed read leaves it saving for the next read to decide.
 func (s *Service) settle(ctx context.Context, operation *Operation) {
 	if operation.Mode != modeCommit || !operation.abandoned(time.Now()) {
+		return
+	}
+	if !operation.recoverable() && operation.DestinationsOnly {
+		operation.release()
+		_ = s.store.put(ctx, operation)
 		return
 	}
 	if !operation.recoverable() {
@@ -466,7 +496,9 @@ func (s *Service) prepareConfirmation(ctx context.Context, token string, operati
 			}
 		}
 	}
-	return &Confirmation{Create: operation.Create, ID: operation.ID, Version: operation.Version, Manager: operation.Manager, Installation: s.configuration.Installation, State: operation.stateAt(time.Now()), ExpiresAt: operation.ExpiresAt, Confirmation: operation.Confirmation}, nil
+	shown := operation.Create
+	shown.Secret = operation.name()
+	return &Confirmation{Create: shown, ID: operation.ID, Version: operation.Version, Manager: operation.Manager, Installation: s.configuration.Installation, State: operation.stateAt(time.Now()), ExpiresAt: operation.ExpiresAt, Confirmation: operation.Confirmation}, nil
 }
 
 func (s *Service) Cancel(ctx context.Context, person Person, id, version string) error {
@@ -536,7 +568,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if request.Version == "" || request.Version != operation.Version || request.Confirmation != operation.Confirmation || !operation.savable(time.Now()) {
 		return nil, errOperationChanged
 	}
-	data, err := fieldValues(operation.Fields, request.Values)
+	data, err := saveValues(operation, request.Values)
 	if err != nil {
 		return nil, err
 	}
@@ -586,6 +618,18 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 		return nil, errOutcomeUncertain
 	}
 	return s.finish(recordCtx, person, operation)
+}
+
+// saveValues reads the values the person entered; an operation that only adds destinations takes
+// none.
+func saveValues(operation *Operation, values map[string]json.RawMessage) (map[string][]byte, error) {
+	if !operation.DestinationsOnly {
+		return fieldValues(operation.Fields, values)
+	}
+	if len(values) > 0 {
+		return nil, errMalformedRequest
+	}
+	return nil, nil
 }
 
 // finish completes a write whose receipt is stored, also after a restart, without writing again.
