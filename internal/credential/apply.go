@@ -16,10 +16,14 @@ import (
 // secretWrite is the person's write of one operation's Secret in apply mode. Every call runs as
 // the person; errors come back classified, with errOutcomeUncertain only when the write may have
 // happened.
+//
+// The credential's entry in the namespace's destination list is written first, as credential-api,
+// so the Secret never exists with a destination the list does not hold.
 type secretWrite struct {
 	operation *Operation
 	person    kubernetes.Interface
 	secrets   typedcore.SecretInterface
+	lists     *lists
 }
 
 func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite, error) {
@@ -31,6 +35,7 @@ func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite,
 		operation: operation,
 		person:    caller.Clientset,
 		secrets:   caller.Clientset.CoreV1().Secrets(operation.Namespace),
+		lists:     s.lists,
 	}, nil
 }
 
@@ -57,7 +62,7 @@ func (w *secretWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 
 // review checks that the person may write the Secret at all.
 func (w *secretWrite) review(ctx context.Context, verb string) error {
-	allowed, err := sharedk8s.ReviewAccess(ctx, w.person, authorizationv1.ResourceAttributes{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, Name: w.operation.Secret})
+	allowed, err := sharedk8s.ReviewAccess(ctx, w.person, authorizationv1.ResourceAttributes{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, Name: w.operation.name()})
 	if apierrors.IsUnauthorized(err) {
 		return refused(errTokenRejected, "access review: "+statusReason(err))
 	}
@@ -107,12 +112,18 @@ func (w *secretWrite) check(ctx context.Context, data map[string][]byte) error {
 	return nil
 }
 
-// write writes the Secret and returns its resource version as the receipt.
+// write writes the credential's list entry, then the Secret, and returns the Secret's resource
+// version as the receipt. A refused list write leaves the Secret unwritten.
 func (w *secretWrite) write(ctx context.Context, data map[string][]byte) (string, error) {
 	secret, err := w.pinned(data)
 	if err != nil {
 		return "", err
 	}
+	entry, _, err := w.lists.allow(ctx, w.operation)
+	if err != nil {
+		return "", err
+	}
+	w.operation.Destinations = entry
 	var written *corev1.Secret
 	if w.operation.Replace {
 		written, err = w.secrets.Update(ctx, secret, metav1.UpdateOptions{})
@@ -147,7 +158,32 @@ func (w *secretWrite) secret(data map[string][]byte) *corev1.Secret {
 	if organizationUID != "" {
 		annotations[organizationUIDAnnotation] = organizationUID
 	}
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.Secret, Namespace: w.operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.name(), Namespace: w.operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
+}
+
+// destinationWrite only allows new destinations for a Secret the person may update: it keeps the
+// value, reads nothing of the Secret and writes only the credential's list entry, as
+// credential-api, after the person's own save.
+type destinationWrite struct {
+	*secretWrite
+}
+
+func (w *destinationWrite) prepareConfirmation(ctx context.Context) (bool, error) {
+	return false, w.review(ctx, "update")
+}
+
+func (w *destinationWrite) check(ctx context.Context, _ map[string][]byte) error {
+	return w.review(ctx, "update")
+}
+
+// write returns the list's resource version as the receipt.
+func (w *destinationWrite) write(ctx context.Context, _ map[string][]byte) (string, error) {
+	entry, version, err := w.lists.allow(ctx, w.operation)
+	if err != nil {
+		return "", err
+	}
+	w.operation.Destinations = entry
+	return version, nil
 }
 
 // writeError classifies a refused write. Only an answer that does not say the write was refused

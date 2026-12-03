@@ -16,12 +16,13 @@ const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Enter a credential</title><link rel="stylesheet" href="/credentials/app.css"><script defer src="/credentials/app.js"></script></head>
 <body><main>
 <p class="eyebrow" id="installation">Giant Swarm</p>
-<h1>Enter a credential</h1>
+<h1 id="title">Enter a credential</h1>
 <div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the request…</strong></div>
-<section id="confirmation" aria-labelledby="confirmation-title" hidden><h2 id="confirmation-title">What you are about to save</h2><dl id="facts"></dl><details><summary>Technical details</summary><dl id="details"></dl></details></section>
-<form id="form" hidden><fieldset id="fields"><legend>Enter the value</legend></fieldset>
-<label class="check"><input id="approve" type="checkbox" required> I checked the installation and where the value is sent.</label>
-<div class="actions"><button id="save" class="primary" type="submit">Save credential</button><button id="cancel" type="button">Cancel request</button></div></form>
+<section id="confirmation" aria-labelledby="confirmation-title" hidden><h2 id="confirmation-title">What you are about to save</h2><p id="purpose" class="purpose"></p><dl id="facts"></dl><details><summary>Technical details</summary><dl id="details"></dl></details></section>
+<form id="form" hidden><fieldset id="fields" aria-describedby="fields-hint"><legend>Enter the value</legend><p class="hint" id="fields-hint">It is not shown again after you save.</p></fieldset>
+<label class="check"><input id="approve" type="checkbox" required> <span id="approve-text">I checked the installation and where the value is sent.</span></label>
+<div class="actions"><button id="save" class="primary" type="submit">Save credential</button><button id="cancel" type="button">Cancel request</button></div>
+<p id="deadline" class="deadline" aria-live="polite"></p></form>
 <div class="actions" id="after" hidden><button id="signout" class="primary" type="button" hidden>Sign in with another login</button><button id="reload" type="button" hidden>Reload the request</button></div>
 </main></body></html>`
 
@@ -38,7 +39,9 @@ const signout = document.getElementById('signout');
 const reload = document.getElementById('reload');
 const id = location.pathname.split('/').pop();
 const endpoint = '/credentials/api/v1/operations/' + encodeURIComponent(id);
-const kinds = {ModelConfig:'Model', Model:'Model', model:'Model', RemoteMCPServer:'Connector', MCPServer:'Connector', Connector:'Connector', connector:'Connector', EgressPolicy:'Egress policy', egressPolicy:'Egress policy'};
+const kinds = {ModelConfig:'Model', Model:'Model', model:'Model', RemoteMCPServer:'Connector', MCPServer:'Connector', Connector:'Connector', connector:'Connector', EgressPolicy:'Egress policy', egressPolicy:'Egress policy', Job:'Job'};
+const deadline = document.getElementById('deadline');
+let countdown;
 const startAgain = 'Start again from where you were asked for the credential: the Dev Portal, the agent or the command line.';
 let operation, csrf;
 function show(tone, title, text) {
@@ -46,14 +49,24 @@ function show(tone, title, text) {
   const heading = document.createElement('strong'); heading.textContent = title; message.append(heading);
   if (text) { const p = document.createElement('p'); p.textContent = text; message.append(p); }
 }
+function idle() { message.className = ''; message.replaceChildren(); }
 function offer(button) { after.hidden = false; button.hidden = false; }
+function host(destination) { try { return new URL(destination).host || destination; } catch (error) { return destination; } }
+function list(items) { return items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1]; }
+function remaining() {
+  const left = new Date(operation.expiresAt) - Date.now();
+  if (left <= 0) { clearInterval(countdown); deadline.className = 'deadline warning'; deadline.textContent = 'This request has expired. ' + startAgain; save.disabled = true; return; }
+  const minutes = Math.ceil(left / 60000);
+  deadline.className = left <= 120000 ? 'deadline warning' : 'deadline';
+  deadline.textContent = 'Save before ' + new Date(operation.expiresAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) + ' (' + (minutes === 1 ? '1 minute' : minutes + ' minutes') + ' left).';
+}
 function fact(list, label, values) {
   const term = document.createElement('dt'); term.textContent = label; list.append(term);
   for (const value of values) { const item = document.createElement('dd'); item.textContent = value; list.append(item); }
 }
 function account(name) { const parts = name.split(':'); return parts.length === 4 && parts[0] === 'system' ? parts[3] : name; }
 function saved() { document.getElementById('confirmation-title').textContent = 'What was saved'; }
-function finish() { setTimeout(() => { window.close(); }, 1500); }
+function finish() { clearInterval(countdown); setTimeout(() => { window.close(); }, 5000); }
 function clear() { form.reset(); for (const input of fields.querySelectorAll('input,select')) input.value = ''; }
 async function request(path, options) {
   let response;
@@ -112,23 +125,34 @@ function input(name, field, required) {
   if (field.maxLength) element.maxLength = field.maxLength;
   return element;
 }
+function properties() { return (operation.fields && operation.fields.properties) || {}; }
 async function start() {
   if (document.body.hasAttribute('` + otherLoginMarker + `')) { otherLogin(); return; }
   const result = await request(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
   operation = result.operation; csrf = result.csrf;
   document.getElementById('installation').textContent = operation.installation;
   const where = [operation.organization, operation.namespace].filter(Boolean).join(' · ');
-  fact(facts, 'Installation', [operation.installation + (where ? ' · ' + where : '')]);
-  fact(facts, 'Asked by', operation.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name));
-  fact(facts, 'Sent to', [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))]);
-  const effect = operation.replace ? 'It replaces every value the Secret holds now.' : 'It creates the Secret.';
-  fact(facts, 'How it is saved', [operation.mode === 'commit'
-    ? 'Encrypted for a pull request, as Secret ' + operation.secret + ' in namespace ' + operation.namespace + '. It reaches the cluster only after the pull request is merged. ' + effect
-    : 'Live, as Secret ' + operation.secret + ' in namespace ' + operation.namespace + '. ' + effect]);
-  fact(facts, 'Requested by', [account(operation.manager)]);
-  if (operation.description) fact(facts, 'Note from ' + account(operation.manager), [operation.description]);
+  const consumers = operation.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name);
+  const destinations = [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))];
+  const hosts = [...new Set(destinations.map(host))];
+  const only = operation.destinationsOnly === true;
+  const title = (only ? 'Allow a credential for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
+  document.getElementById('title').textContent = title; document.title = title;
+  document.getElementById('purpose').textContent = (only ?
+      'The credential ' + operation.secret + ' keeps its value. It will also be sent to ' + list(hosts) + ', for ' + list(consumers) + '.' :
+      list(consumers) + (hosts.length ? ' will use it to reach ' + list(hosts) + '.' : ' will use it.')) +
+    (operation.mode === 'commit' ? ' The change is put into a pull request and takes effect once that pull request is merged.' : ' It takes effect as soon as you save.');
+  if (hosts.length) document.getElementById('approve-text').textContent = (only ? 'Also send it to ' : 'Send it to ') + list(hosts) + '.';
+  fact(facts, 'Used by', consumers);
+  if (destinations.length) fact(facts, only ? 'Also sent to' : 'Sent to', destinations);
+  fact(facts, 'Installation', [operation.installation + (operation.organization ? ' · ' + operation.organization : '')]);
+  if (operation.replace && !only) fact(facts, 'Replaces', ['Every value the credential holds now.']);
+  if (operation.description) fact(facts, 'Note', [operation.description]);
+  fact(details, 'Secret', [operation.secret + (where ? ' in ' + where : '')]);
+  fact(details, 'Saved as', [only ? (operation.mode === 'commit' ? 'A change to the credential-destinations list for a pull request' : 'A change to the namespace\'s credential-destinations list') :
+    operation.mode === 'commit' ? 'An encrypted file for a pull request' : 'A Secret written to the cluster with your sign-in']);
   fact(details, 'Request', [operation.id]);
-  fact(details, 'Manager', [operation.manager]);
+  fact(details, 'Requested by', [operation.manager]);
   fact(details, 'Your sign-in', [operation.person.issuer + ' · ' + operation.person.subject]);
   if (operation.actor) fact(details, 'Started by', [operation.actor.issuer + ' · ' + operation.actor.subject + ', verified by ' + account(operation.manager)]);
   fact(details, 'Expires', [new Date(operation.expiresAt).toLocaleString()]);
@@ -136,8 +160,9 @@ async function start() {
   if (operation.state === 'complete') { saved(); show('success', 'This request is already saved', 'The value is not shown again. You can close this window.'); return; }
   if (operation.state === 'cancelled') { confirmation.hidden = true; show('neutral', 'This request was cancelled', 'Nothing was saved. ' + startAgain); return; }
   if (operation.state !== 'pending') { show('danger', 'An earlier save of this request did not finish', startAgain); return; }
-  const required = operation.fields.required || [];
-  for (const [name, field] of Object.entries(operation.fields.properties)) {
+  const required = (operation.fields && operation.fields.required) || [];
+  if (only) { fields.hidden = true; save.textContent = 'Allow destination'; }
+  for (const [name, field] of Object.entries(properties())) {
     const element = input(name, field, required.includes(name));
     const box = document.createElement('div'); box.className = element.type === 'checkbox' ? 'field check' : 'field';
     element.id = 'field-' + Object.keys(operation.fields.properties).indexOf(name);
@@ -150,13 +175,14 @@ async function start() {
     }
     fields.append(box);
   }
-  show('neutral', 'Check where the value goes', 'Then enter it below. It is written once and not shown again.');
+  idle();
   form.hidden = false;
+  remaining(); countdown = setInterval(remaining, 15000);
 }
 form.addEventListener('submit', async event => {
   event.preventDefault(); const values = Object.create(null);
   try {
-    for (const [name, field] of Object.entries(operation.fields.properties)) {
+    for (const [name, field] of Object.entries(properties())) {
       const element = fields.querySelector('[name="' + CSS.escape(name) + '"]');
       if (field.type === 'file') {
         if (element.files.length) {
@@ -169,17 +195,18 @@ form.addEventListener('submit', async event => {
     fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'The value is encrypted for a pull request and not shown again. It reaches the cluster only after the pull request is merged. You can close this window.'); finish(); }
+    if (result.state === 'complete' && operation.destinationsOnly) { saved(); show('success', 'Destination allowed', operation.mode === 'commit' ? 'The change is put into a pull request and takes effect once that pull request is merged. You can close this window.' : 'The credential may now be sent there. You can close this window.'); finish(); }
+    else if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
     else if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
-  finally { clear(); fields.disabled = false; save.disabled = false; save.textContent = 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
+  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = operation.destinationsOnly ? 'Allow destination' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
   clear();
   try {
     await request(endpoint + '/cancel', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version})});
-    form.hidden = true; confirmation.hidden = true; show('neutral', 'Request cancelled', 'Nothing was saved. You can close this window.'); finish();
+    clearInterval(countdown); form.hidden = true; confirmation.hidden = true; show('neutral', 'Request cancelled', 'Nothing was saved. You can close this window.'); finish();
   } catch (error) { report(error, false); }
 });
 signout.addEventListener('click', async () => {
@@ -211,6 +238,9 @@ h2{font-size:1.25rem;font-weight:600;margin:1.5rem 0 .5rem}
 .alert p{margin:.25rem 0 0}
 .alert.danger{background:var(--bg-surface);color:var(--fg-danger);box-shadow:inset 0 0 0 1px var(--fg-danger)}
 .alert.success{background:var(--bg-success);color:var(--fg-success)}
+.purpose{margin:0 0 1rem;font-size:1.0625rem;color:var(--fg-primary)}
+.deadline{margin:.75rem 0 0;color:var(--fg-secondary);font-size:.875rem}
+.deadline.warning{color:var(--fg-danger);font-weight:600}
 dl{margin:0;display:grid;grid-template-columns:minmax(8rem,auto) 1fr;gap:.25rem 1rem}
 dt{grid-column:1;color:var(--fg-secondary)}
 dd{grid-column:2;margin:0;overflow-wrap:anywhere;color:var(--fg-primary)}
@@ -234,7 +264,7 @@ label.check{display:flex;gap:.5rem;align-items:flex-start;margin:.5rem 0 1rem}
 a{color:var(--link);text-decoration:underline 1px;text-underline-offset:.15em}
 a:hover{color:var(--link-hover);text-decoration-thickness:2px}
 .actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1rem}
-button,a.button{min-height:2.5rem;padding:.5rem 1rem;font:inherit;font-weight:600;border-radius:var(--radius);border:1px solid var(--border-2);background:var(--bg-surface);color:var(--fg-primary);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+button,a.button{min-height:2.5rem;padding:.5rem 1rem;font:inherit;font-weight:600;border-radius:var(--radius);border:1px solid var(--input-border);background:var(--bg-surface);color:var(--fg-primary);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
 button:hover,a.button:hover{border-color:var(--input-border-hover)}
 button.primary,a.button.primary{background:var(--bg-solid);border-color:var(--bg-solid);color:var(--fg-solid)}
 button.primary:hover,a.button.primary:hover{background:var(--bg-solid-hover);border-color:var(--bg-solid-hover)}
