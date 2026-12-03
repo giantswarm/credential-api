@@ -9,7 +9,7 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/getsops/sops/v3 v3.13.3
-	github.com/giantswarm/gitops-commit v0.12.1
+	github.com/giantswarm/gitops-commit v0.13.0
 	github.com/giantswarm/mcp-oauth v1.25.0
 	github.com/giantswarm/mcp-toolkit v0.17.1
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
