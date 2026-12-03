@@ -152,6 +152,8 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.NoError(t, yaml.Unmarshal(plain, &secret))
 		require.Equal(t, "tenant-credential-model-commit-saved", secret.Name)
 		require.Equal(t, "tenant", secret.Namespace)
+		require.Equal(t, "https://provider.example.test", secret.Annotations[allowedDestinationsAnnotation])
+		require.Contains(t, string(file.Data[fileKey]), allowedDestinationsAnnotation+": https://provider.example.test", "the reviewer reads the list without decrypting")
 		require.Equal(t, sentinel, string(secret.Data["client_secret"]))
 		_, err = tenant.Get(t.Context(), secret.Name, metav1.GetOptions{})
 		require.True(t, apierrors.IsNotFound(err), "commit mode never writes the Secret in the cluster")
