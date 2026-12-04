@@ -35,8 +35,9 @@ oauth:
   caSecretName: ""
   caSecretKey: ca.crt
 valkey:
-  # host:port of Valkey. When set, existingSecret holds valkey-username and valkey-password
-  # instead of valkey-url, and the deployer that names the Valkey Service passes its address here.
+  # host:port of Valkey, passed by the deployer that names the Valkey Service. When set, the
+  # user name and password come from existingSecret's valkey-username and valkey-password, or
+  # from valkey-url (its host unused) while those keys are absent.
   address: ""
   # TLS to address; caSecretName adds the CA that signs Valkey's certificate.
   tls: false

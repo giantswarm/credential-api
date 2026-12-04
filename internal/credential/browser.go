@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -191,15 +192,20 @@ func valkeyOptions(configuration BrowserConfig) (valkey.ClientOption, error) {
 }
 
 // valkeyCredentialFiles reads the user name and password from their files in directory for every
-// new connection, so a rotated password takes effect on reconnect without a restart.
+// new connection, so a rotated password takes effect on reconnect without a restart. Without a
+// valkey-username file it reads them from valkey-url, whose host is not used.
 func valkeyCredentialFiles(directory string) func(valkey.AuthCredentialsContext) (valkey.AuthCredentials, error) {
-	return func(valkey.AuthCredentialsContext) (valkey.AuthCredentials, error) {
+	fromURL := valkeyCredentials(filepath.Join(directory, "valkey-url"))
+	return func(connection valkey.AuthCredentialsContext) (valkey.AuthCredentials, error) {
 		root, err := os.OpenRoot(directory)
 		if err != nil {
 			return valkey.AuthCredentials{}, fmt.Errorf("read Valkey credentials: %w", err)
 		}
 		defer func() { _ = root.Close() }()
 		username, err := root.ReadFile(valkeyUsernameFile)
+		if errors.Is(err, fs.ErrNotExist) {
+			return fromURL(connection)
+		}
 		if err != nil {
 			return valkey.AuthCredentials{}, fmt.Errorf("read Valkey credentials: %w", err)
 		}

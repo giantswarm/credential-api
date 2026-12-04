@@ -254,3 +254,17 @@ func TestValkeyOptionsRefuseAnIncompleteConnection(t *testing.T) {
 	require.Equal(t, "valkey", options.TLSConfig.ServerName)
 	require.Equal(t, []string{"valkey:6379"}, options.InitAddress)
 }
+
+func TestValkeyAddressFallsBackToTheURLCredentials(t *testing.T) {
+	server := miniredis.RunT(t)
+	server.RequireUserAuth("credential-api", "from-url")
+	directory := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "valkey-url"), []byte("redis://credential-api:from-url@muster-valkey.agent-platform.svc:6379\n"), 0o600))
+	options, err := valkeyOptions(BrowserConfig{ValkeyAddress: server.Addr(), ValkeyCredentialsDirectory: directory})
+	require.NoError(t, err)
+	client, err := valkey.NewClient(options)
+	require.NoError(t, err, "the address is dialled, and the URL gives only the user name and password")
+	t.Cleanup(client.Close)
+	require.NoError(t, client.Do(t.Context(), client.B().Ping().Build()).Error())
+}
+
