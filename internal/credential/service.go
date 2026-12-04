@@ -207,22 +207,28 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (string
 	return manager, nil
 }
 
+// target is the identity of the operation's namespace: its UID and its organization's UID. An
+// operation names an organization namespace with that organization, or, without an organization,
+// the platform namespace, which belongs to no organization: the installation's own models and
+// keys, entered by whoever may write Secrets there. Without tenancy only the platform namespace is
+// served.
 func (s *Service) target(ctx context.Context, request Create) (string, error) {
-	if !s.configuration.Tenancy {
-		if request.Organization != "" || request.Namespace != s.configuration.PlatformNamespace {
-			return "", errMalformedRequest
-		}
-	} else if request.Organization == "" {
+	platform := request.Organization == "" && s.configuration.PlatformNamespace != "" && request.Namespace == s.configuration.PlatformNamespace
+	if !platform && (!s.configuration.Tenancy || request.Organization == "") {
 		return "", errMalformedRequest
 	}
 	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, request.Namespace, metav1.GetOptions{})
 	if err != nil || namespace.DeletionTimestamp != nil {
 		return "", errOperationGone
 	}
-	if s.configuration.Tenancy && (namespace.Labels["agent-platform.giantswarm.io/organization"] != request.Organization || namespace.Labels["agent-platform.giantswarm.io/organization-uid"] == "") {
+	organization, organizationUID := namespace.Labels["agent-platform.giantswarm.io/organization"], namespace.Labels["agent-platform.giantswarm.io/organization-uid"]
+	switch {
+	case platform && organization != "":
+		return "", errMalformedRequest
+	case !platform && (organization != request.Organization || organizationUID == ""):
 		return "", errMalformedRequest
 	}
-	return string(namespace.UID) + ":" + namespace.Labels["agent-platform.giantswarm.io/organization-uid"], nil
+	return string(namespace.UID) + ":" + organizationUID, nil
 }
 
 func (s *Service) Open(ctx context.Context, manager string, request Create) (*Status, error) {
