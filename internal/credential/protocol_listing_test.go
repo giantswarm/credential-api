@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -176,4 +177,37 @@ func TestCredentialListing(t *testing.T) {
 			return status == http.StatusForbidden
 		}, 5*time.Second, 50*time.Millisecond)
 	})
+}
+
+func TestThePlatformPublicNamespaceIsListedToWhoeverMayUpdateItsConnectors(t *testing.T) {
+	f := protocolSetup(t)
+	f.installConsumerKinds(t)
+	for name, labels := range map[string]map[string]string{"public-agents": {agentNamespaceLabel: "true"}, "components": nil} {
+		_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		for role, verbs := range map[string][]string{"viewer": {"list"}, "admin": {"list", "update"}} {
+			_, err := f.admin.RbacV1().Roles(name).Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: role}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"muster.giantswarm.io"}, Resources: []string{"mcpservers"}, Verbs: verbs}}}, metav1.CreateOptions{})
+			require.NoError(t, err)
+			_, err = f.admin.RbacV1().RoleBindings(name).Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:" + role}}}, metav1.CreateOptions{})
+			require.NoError(t, err)
+		}
+	}
+	for _, test := range []struct {
+		namespace, subject string
+		status             int
+	}{
+		{"public-agents", "admin", http.StatusOK},
+		{"public-agents", "viewer", http.StatusForbidden},
+		{"components", "admin", http.StatusNotFound},
+	} {
+		t.Run(test.namespace+" as "+test.subject, func(t *testing.T) {
+			client := f.client(t)
+			f.signInForListing(t, client, test.namespace, test.subject)
+			status, listing := f.listCredentials(t, client, test.namespace)
+			require.Equal(t, test.status, status)
+			if status == http.StatusOK {
+				require.Equal(t, test.namespace, listing.Namespace)
+			}
+		})
+	}
 }
