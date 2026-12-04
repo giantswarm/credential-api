@@ -25,7 +25,14 @@ var ErrNotFound = errors.New("credential-api: not found")
 // selector does not select.
 var ErrNamespaceNotServed = errors.New("credential-api: namespace not served")
 
-const namespaceNotServedType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"
+// ErrDestinationListMissing is the refusal of an operation in a served namespace without its
+// destination list, which the platform must create first.
+var ErrDestinationListMissing = errors.New("credential-api: destination list missing")
+
+const (
+	namespaceNotServedType     = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"
+	destinationListMissingType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-missing"
+)
 
 // Error is a refusal, from the API's RFC 9457 problem details. Type is empty for about:blank.
 type Error struct {
@@ -36,14 +43,16 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("credential-api: %d: %s", e.Status, e.Detail) }
 
-// Is makes a 404 match ErrNotFound and the problem type of an unserved namespace match
-// ErrNamespaceNotServed.
+// Is makes a 404 match ErrNotFound, the problem type of an unserved namespace match
+// ErrNamespaceNotServed and that of a missing destination list ErrDestinationListMissing.
 func (e *Error) Is(target error) bool {
 	switch target {
 	case ErrNotFound:
 		return e.Status == http.StatusNotFound
 	case ErrNamespaceNotServed:
 		return e.Type == namespaceNotServedType
+	case ErrDestinationListMissing:
+		return e.Type == destinationListMissingType
 	}
 	return false
 }
