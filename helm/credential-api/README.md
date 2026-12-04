@@ -6,7 +6,7 @@ Person-bound credential submission and write-only Secret provisioning
 
 ## Maintainers
 
-| Name | Email | URL |
+| Name | Email | Url |
 | ---- | ------ | --- |
 | Giant Swarm | <team-bumblebee@giantswarm.io> |  |
 

@@ -38,7 +38,7 @@ valkey:
   # host:port of Valkey, passed by the deployer that names the Valkey Service. When set, the
   # user name and password come from existingSecret's valkey-username and valkey-password, or
   # from valkey-url (its host unused) while those keys are absent.
-  address: ""
+  address: ""  # @schema pattern: ^$|^[^:/\s]+:[0-9]{1,5}$
   # TLS to address; caSecretName adds the CA that signs Valkey's certificate.
   tls: false
   # Secret holding the CA that signs Valkey's certificate, for TLS or a rediss:// URL.

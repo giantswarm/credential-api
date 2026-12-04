@@ -267,4 +267,3 @@ func TestValkeyAddressFallsBackToTheURLCredentials(t *testing.T) {
 	t.Cleanup(client.Close)
 	require.NoError(t, client.Do(t.Context(), client.B().Ping().Build()).Error())
 }
-
