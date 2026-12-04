@@ -35,7 +35,12 @@ oauth:
   caSecretName: ""
   caSecretKey: ca.crt
 valkey:
-  # Secret holding the CA that signs Valkey's certificate, for a rediss:// URL.
+  # host:port of Valkey. When set, existingSecret holds valkey-username and valkey-password
+  # instead of valkey-url, and the deployer that names the Valkey Service passes its address here.
+  address: ""
+  # TLS to address; caSecretName adds the CA that signs Valkey's certificate.
+  tls: false
+  # Secret holding the CA that signs Valkey's certificate, for TLS or a rediss:// URL.
   caSecretName: ""
   caSecretKey: ca.crt
 # Outbound proxy for the identity provider and the Kubernetes API. Empty values fall back to
