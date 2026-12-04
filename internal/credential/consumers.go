@@ -17,8 +17,6 @@ import (
 	"github.com/giantswarm/credential-api/destinations"
 )
 
-const organizationLabel = "agent-platform.giantswarm.io/organization"
-
 // seededList is the list a namespace's consumers need. Deny needs a list even when no consumer
 // sends a credential.
 func seededList(namespace string, consumers []unstructured.Unstructured) *corev1.ConfigMap {
@@ -37,13 +35,14 @@ type lists struct {
 
 // Existing lists contain authorization decisions and must never be expanded by seeding.
 func (l *lists) seed(ctx context.Context) {
-	namespaces, err := l.service.admin.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: organizationLabel})
+	namespaces, err := l.service.admin.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: l.service.namespaces.selector.String()})
 	if err != nil {
-		slog.Warn("list organization namespaces", "error", statusReason(err))
+		slog.Warn("list served namespaces", "error", statusReason(err))
 		return
 	}
-	for _, namespace := range namespaces.Items {
-		if namespace.Name == l.service.configuration.PlatformNamespace || namespace.DeletionTimestamp != nil {
+	for index := range namespaces.Items {
+		namespace := &namespaces.Items[index]
+		if !l.service.namespaces.serves(namespace) {
 			continue
 		}
 		if err := l.ensure(ctx, namespace.Name); err != nil {

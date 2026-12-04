@@ -58,7 +58,7 @@ func (f *protocolFixture) installConsumerKinds(t *testing.T) dynamic.Interface {
 // organization creates an organization namespace where alice may write Secrets.
 func (f *protocolFixture) organization(t *testing.T, name string) {
 	t.Helper()
-	_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{organizationLabel: "example", "agent-platform.giantswarm.io/organization-uid": "organization-uid"}}}, metav1.CreateOptions{})
+	_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"agent-platform.giantswarm.io/organization": "example", "agent-platform.giantswarm.io/organization-uid": "organization-uid"}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	_, err = f.admin.RbacV1().Roles(name).Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create", "update"}}}}, metav1.CreateOptions{})
 	require.NoError(t, err)

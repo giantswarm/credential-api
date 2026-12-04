@@ -54,6 +54,9 @@ var (
 	errFilePreconditionInvalid  = errors.New("If-Match must contain explicit entity-tags; wildcard acknowledgements are unsupported")
 	errFilePreconditionFailed   = errors.New("file does not match the acknowledgement's If-Match")
 	errOperationGone            = errors.New("operation unavailable; restart from the original request")
+	// errNamespaceNotServed answers a creation in a namespace the namespace selector does not
+	// select, or that names another owner than the namespace's.
+	errNamespaceNotServed = errors.New("credential-api does not serve this namespace for the request's organization")
 	// errNoSession answers a browser request without a valid session: none, an expired or
 	// unreadable one, or a sign-in flow that did not complete.
 	errNoSession = errors.New("not signed in; open the link you were sent to sign in")
@@ -116,7 +119,7 @@ type Create struct {
 	RequestID        string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
 	Person           Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
 	Actor            *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
-	Organization     string     `json:"organization,omitempty" doc:"The organization that owns the namespace; empty when tenancy is off."`
+	Organization     string     `json:"organization,omitempty" doc:"The owner of the namespace, as its owner label names it; empty for a namespace without an owner."`
 	Namespace        string     `json:"namespace" doc:"Namespace of the Secret."`
 	Secret           string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes. A new credential's name is this stem, at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; a replacement or destinationsOnly names the existing Secret."`
 	Mode             string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
