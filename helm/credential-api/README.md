@@ -41,6 +41,8 @@ Person-bound credential submission and write-only Secret provisioning
 | oauth.kubernetesAudience | string | `"dex-k8s-authenticator"` |  |
 | oauth.caSecretName | string | `""` |  |
 | oauth.caSecretKey | string | `"ca.crt"` |  |
+| valkey.address | string | `""` |  |
+| valkey.tls | bool | `false` |  |
 | valkey.caSecretName | string | `""` |  |
 | valkey.caSecretKey | string | `"ca.crt"` |  |
 | proxy.http | string | `""` |  |

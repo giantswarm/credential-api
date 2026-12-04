@@ -2,6 +2,7 @@ package credential
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -210,4 +211,59 @@ func TestSignInRequiresOneTarget(t *testing.T) {
 			require.Empty(t, recorder.Result().Cookies())
 		})
 	}
+}
+
+func TestValkeyAddressReadsRotatedCredentialsFromTheirFiles(t *testing.T) {
+	server := miniredis.RunT(t)
+	server.RequireUserAuth("credential-api", "first")
+	directory := t.TempDir()
+	write := func(name, value string) {
+		require.NoError(t, os.WriteFile(filepath.Join(directory, name), []byte(value+"\n"), 0o600))
+	}
+	write(valkeyUsernameFile, "credential-api")
+	write(valkeyPasswordFile, "first")
+	options, err := valkeyOptions(BrowserConfig{ValkeyAddress: server.Addr(), ValkeyCredentialsDirectory: directory})
+	require.NoError(t, err)
+	require.Nil(t, options.TLSConfig, "plain TCP unless ValkeyTLS is set")
+	client, err := valkey.NewClient(options)
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	require.NoError(t, client.Do(t.Context(), client.B().Set().Key("session").Value("kept").Build()).Error())
+
+	server.Close()
+	server.RequireUserAuth("credential-api", "second")
+	write(valkeyPasswordFile, "second")
+	require.NoError(t, server.Restart())
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		return client.Do(ctx, client.B().Get().Key("session").Build()).Error() == nil
+	}, 5*time.Second, 50*time.Millisecond, "the reconnect authenticates with the rotated password file")
+}
+
+func TestValkeyOptionsRefuseAnIncompleteConnection(t *testing.T) {
+	_, err := valkeyOptions(BrowserConfig{ValkeyAddress: "valkey:6379"})
+	require.ErrorIs(t, err, errMalformedRequest, "an address without its credentials directory")
+	_, err = valkeyOptions(BrowserConfig{})
+	require.ErrorIs(t, err, errMalformedRequest, "neither an address nor a URL")
+	_, err = valkeyOptions(BrowserConfig{ValkeyAddress: "valkey:6379", ValkeyCredentialsDirectory: t.TempDir(), ValkeyRootCAs: x509.NewCertPool()})
+	require.ErrorIs(t, err, errMalformedRequest, "a Valkey CA without TLS")
+	options, err := valkeyOptions(BrowserConfig{ValkeyAddress: "valkey:6379", ValkeyCredentialsDirectory: t.TempDir(), ValkeyTLS: true, ValkeyRootCAs: x509.NewCertPool()})
+	require.NoError(t, err)
+	require.NotNil(t, options.TLSConfig.RootCAs)
+	require.Equal(t, "valkey", options.TLSConfig.ServerName)
+	require.Equal(t, []string{"valkey:6379"}, options.InitAddress)
+}
+
+func TestValkeyAddressFallsBackToTheURLCredentials(t *testing.T) {
+	server := miniredis.RunT(t)
+	server.RequireUserAuth("credential-api", "from-url")
+	directory := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "valkey-url"), []byte("redis://credential-api:from-url@muster-valkey.agent-platform.svc:6379\n"), 0o600))
+	options, err := valkeyOptions(BrowserConfig{ValkeyAddress: server.Addr(), ValkeyCredentialsDirectory: directory})
+	require.NoError(t, err)
+	client, err := valkey.NewClient(options)
+	require.NoError(t, err, "the address is dialled, and the URL gives only the user name and password")
+	t.Cleanup(client.Close)
+	require.NoError(t, client.Do(t.Context(), client.B().Ping().Build()).Error())
 }

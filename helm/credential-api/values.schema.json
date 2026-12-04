@@ -306,11 +306,18 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "address": {
+                    "type": "string",
+                    "pattern": "^$|^[^:/\\s]+:[0-9]{1,5}$"
+                },
                 "caSecretKey": {
                     "type": "string"
                 },
                 "caSecretName": {
                     "type": "string"
+                },
+                "tls": {
+                    "type": "boolean"
                 }
             }
         }
