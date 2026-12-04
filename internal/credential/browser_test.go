@@ -177,3 +177,37 @@ func TestSignInLimitAsksToRetry(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
 	require.Equal(t, "1", recorder.Header().Get("Retry-After"))
 }
+
+func TestListingSignInsDoNotConsumeOperationBudget(t *testing.T) {
+	browser := &Browser{service: &Service{store: &Store{}}, signIns: rate.NewLimiter(rate.Limit(1), 1), listingSignIns: rate.NewLimiter(rate.Limit(1), 1)}
+	require.True(t, browser.listingSignIns.Allow())
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?namespace=org-example", nil)
+	browser.signIn(recorder, request, "https://credentials.example.test")
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.Equal(t, "1", recorder.Header().Get("Retry-After"))
+	require.True(t, browser.signIns.Allow(), "list sign-ins never spend the operation bucket")
+
+	recorder = httptest.NewRecorder()
+	request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?namespace=Not_A_Namespace", nil)
+	browser.signIn(recorder, request, "https://credentials.example.test")
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+}
+
+func TestSignInRequiresOneTarget(t *testing.T) {
+	for _, query := range []string{
+		"namespace=org-example&operation=" + strings.Repeat("0", 48),
+		"namespace=org-example&namespace=org-other",
+		"operation=" + strings.Repeat("0", 48) + "&operation=" + strings.Repeat("1", 48),
+		"",
+	} {
+		t.Run(query, func(t *testing.T) {
+			browser := &Browser{}
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?"+query, nil)
+			browser.signIn(recorder, request, "https://credentials.example.test")
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
+			require.Empty(t, recorder.Result().Cookies())
+		})
+	}
+}

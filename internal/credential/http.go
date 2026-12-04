@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/giantswarm/mcp-toolkit/openapi"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // APIVersion is the version of the HTTP contract in the OpenAPI document.
@@ -40,9 +41,9 @@ func problem(err error) (int, string) {
 	switch {
 	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid):
 		status = http.StatusBadRequest
-	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied):
+	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errListingDenied):
 		status = http.StatusForbidden
-	case is(errOperationGone):
+	case is(errOperationGone, errNamespaceNotListed):
 		status = http.StatusNotFound
 	case is(errFilePreconditionRequired):
 		status = http.StatusPreconditionRequired
@@ -84,6 +85,14 @@ func (b *Browser) browserError(call *browserCall, err error) error {
 
 type operationPath struct {
 	ID string `path:"id" doc:"Operation ID."`
+}
+
+type namespacePath struct {
+	Namespace string `path:"namespace" doc:"Organization namespace." maxLength:"63"`
+}
+
+type credentialListingOutput struct {
+	Body *CredentialListing
 }
 
 type statusOutput struct {
@@ -145,6 +154,8 @@ type scriptOutput struct {
 	Body        []byte
 }
 
+const javascriptContent = "text/javascript"
+
 var (
 	inHeader        = "header"
 	managerTags     = []string{"manager"}
@@ -181,7 +192,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	document.Info.Description = description
 	document.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"managerToken":   {Type: "http", Scheme: "bearer", Description: "ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. The account must be listed in the chart's managers and may only name Secrets under its own prefixes."},
-		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session. On the portal host the cookie is __Secure-" + sessionCookie + " with Path=" + browserPrefix + "."},
+		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."},
 	}
 	refuse := func(ctx huma.Context, err error) {
 		status, detail := problem(err)
@@ -284,9 +295,11 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 
 	huma.Register(api, huma.Operation{
 		OperationID: "signIn", Method: http.MethodGet, Path: browserPrefix + "/signin", Tags: browserTags,
-		Summary: "Start sign-in for an operation (authorization code with S256 PKCE).",
+		Summary:     "Start sign-in for an operation, or to list a namespace's credentials (authorization code with S256 PKCE).",
+		Description: "Name either an operation or a namespace. A namespace sign-in is bound to no operation and has a rate limit of its own, so it cannot drain the one operation sign-ins spend.",
 		Parameters: []*huma.Param{
-			{Name: "operation", In: "query", Required: true, Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[0-9a-f]{48}$"}},
+			{Name: "operation", In: "query", Description: "The operation to sign in for.", Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[0-9a-f]{48}$"}},
+			{Name: namespaceParameter, In: "query", Description: "The namespace whose credentials to list, without an operation.", Schema: &huma.Schema{Type: huma.TypeString, MaxLength: new(63)}},
 		},
 		Responses: map[string]*huma.Response{"302": redirect("Redirect to the identity provider."), "400": {Description: "Invalid operation or return path."}, "404": {Description: "Unknown operation."}, "429": {Description: "Too many sign-ins."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
@@ -297,7 +310,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "signInCallback", Method: http.MethodGet, Path: browserPrefix + "/callback", Tags: browserTags,
-		Summary:   "OAuth redirect URI. Creates the session for the operation's own person.",
+		Summary:   "OIDC redirect URI. Creates a browser session after validating the sign-in and, for an operation, its owner.",
 		Responses: map[string]*huma.Response{"303": redirect("Redirect to the page."), "403": {Description: "Sign-in refused."}, "404": {Description: "Unknown operation."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
@@ -308,9 +321,9 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	huma.Register(api, huma.Operation{
 		OperationID: "pageScript", Method: http.MethodGet, Path: browserPrefix + "/app.js", Tags: browserTags,
 		Summary:   "The page's script.",
-		Responses: map[string]*huma.Response{"200": {Description: "Script.", Content: map[string]*huma.MediaType{"text/javascript": {}}}},
+		Responses: map[string]*huma.Response{"200": {Description: "Script.", Content: map[string]*huma.MediaType{javascriptContent: {}}}},
 	}, func(context.Context, *struct{}) (*scriptOutput, error) {
-		return &scriptOutput{ContentType: "text/javascript", Body: []byte(script)}, nil
+		return &scriptOutput{ContentType: javascriptContent, Body: []byte(script)}, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "pageStyle", Method: http.MethodGet, Path: browserPrefix + "/app.css", Tags: browserTags,
@@ -318,6 +331,52 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Responses: map[string]*huma.Response{"200": {Description: "Stylesheet.", Content: map[string]*huma.MediaType{"text/css": {}}}},
 	}, func(context.Context, *struct{}) (*scriptOutput, error) {
 		return &scriptOutput{ContentType: "text/css; charset=utf-8", Body: []byte(style)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "listingScript", Method: http.MethodGet, Path: browserPrefix + "/listing.js", Tags: browserTags,
+		Summary:   "The credentials page's script.",
+		Responses: map[string]*huma.Response{"200": {Description: "Script.", Content: map[string]*huma.MediaType{javascriptContent: {}}}},
+	}, func(context.Context, *struct{}) (*scriptOutput, error) {
+		return &scriptOutput{ContentType: javascriptContent, Body: []byte(listingScript)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "credentialListingPage", Method: http.MethodGet, Path: browserPrefix + "/namespaces/{namespace}", Tags: browserTags,
+		Summary:    "The page that lists a namespace's credentials.",
+		Parameters: []*huma.Param{{Name: namespaceParameter, In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Page.", Content: htmlContent},
+			"303": redirect("No session; redirect to sign-in for the namespace."),
+			"400": {Description: "Not a namespace name.", Content: htmlContent},
+		},
+	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
+		return raw(func(writer http.ResponseWriter, request *http.Request) {
+			origin, _ := b.origin(request)
+			namespace := request.PathValue(namespaceParameter)
+			if len(validation.IsDNS1123Label(namespace)) > 0 {
+				writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
+				return
+			}
+			if _, err := b.session(request, origin); err != nil {
+				http.Redirect(writer, request, listingSignInPath(namespace), http.StatusSeeOther)
+				return
+			}
+			writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = writer.Write([]byte(listingPage))
+		}), nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "listCredentials", Method: http.MethodGet, Path: browserPrefix + "/api/v1/namespaces/{namespace}/credentials", Tags: browserTags,
+		Summary:     "Registered credential entries and their consumers, never values.",
+		Description: "Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
+		Security:    browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
+		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *namespacePath) (*credentialListingOutput, error) {
+		call := ctx.Value(browserKey).(*browserCall)
+		listing, err := b.service.ListCredentials(ctx, call.session.Person, call.session.Token, input.Namespace)
+		if err != nil {
+			return nil, b.browserError(call, err)
+		}
+		return &credentialListingOutput{Body: listing}, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "signOut", Method: http.MethodPost, Path: browserPrefix + "/signout", Tags: browserTags,
@@ -357,7 +416,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			}
 			session, err := b.session(request, origin)
 			if err != nil {
-				http.Redirect(writer, request, signInAgain(id), http.StatusSeeOther)
+				http.Redirect(writer, request, operationSignInPath(id), http.StatusSeeOther)
 				return
 			}
 			body, status := page, http.StatusOK

@@ -25,6 +25,7 @@ const (
 	outcomeRefused          outcome = "refused"
 	outcomeRefusedOwner     outcome = "refused-owner"
 	outcomeRefusedManager   outcome = "refused-manager"
+	outcomeListed           outcome = "listed"
 )
 
 // Browser steps a refusal can answer.
@@ -34,6 +35,7 @@ const (
 	stepConfirm = "confirm"
 	stepSave    = "save"
 	stepCancel  = "cancel"
+	stepList    = "list"
 )
 
 type audit struct {

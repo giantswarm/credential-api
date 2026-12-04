@@ -85,9 +85,9 @@ type Actor struct {
 }
 
 type Consumer struct {
-	Kind         string   `json:"kind" doc:"Kind of the object that uses the Secret, at most 128 characters."`
-	Name         string   `json:"name" doc:"Name of that object, at most 253 characters."`
-	Destinations []string `json:"destinations" doc:"Every destination the object sends the credential to, 1 to 64: an HTTPS address, stored as its origin, provider:<Name> or endpoint:<organization>."`
+	Kind         string   `json:"kind" doc:"Kind of the consumer object referencing the Secret, at most 128 characters."`
+	Name         string   `json:"name" doc:"Name of the consumer object, at most 253 characters."`
+	Destinations []string `json:"destinations" doc:"Destinations declared by the consumer: normalized HTTPS origins, provider:<Name> or endpoint:<organization>. An empty destination means no origin can be derived."`
 }
 
 type Field struct {

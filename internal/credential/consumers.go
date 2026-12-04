@@ -20,24 +20,19 @@ import (
 
 const organizationLabel = "agent-platform.giantswarm.io/organization"
 
-// consumerKinds are the kinds that send a credential Secret of their namespace somewhere. credential-api
-// reads them, never writes them; a kind whose API is not served is skipped.
 var consumerKinds = []schema.GroupKind{
 	{Group: "muster.giantswarm.io", Kind: "MCPServer"},
 	{Group: "api.kagent.dev", Kind: "EgressPolicy"},
 	{Group: "api.kagent.dev", Kind: "ModelConfig"},
 }
 
-// use is one Secret a consumer names and where it sends it.
-type use struct {
+type credentialReference struct {
 	secret      string
 	destination string
 }
 
-// usesOf returns every Secret of its own namespace the consumer names and the destination it
-// sends each to, read as agent-platform's credential-destinations admission policy reads them. A
-// URL without a host has no destination.
-func usesOf(object *unstructured.Unstructured) []use {
+// Derived destinations must use the same normalization as the admission policy.
+func credentialReferencesOf(object *unstructured.Unstructured) []credentialReference {
 	spec, _, _ := unstructured.NestedMap(object.Object, "spec")
 	if spec == nil {
 		return nil
@@ -56,10 +51,10 @@ func usesOf(object *unstructured.Unstructured) []use {
 		_, found, _ := unstructured.NestedFieldNoCopy(fields, path...)
 		return found
 	}
-	var uses []use
+	var references []credentialReference
 	add := func(secret, address string) {
 		if secret != "" {
-			uses = append(uses, use{secret: secret, destination: originOf(address)})
+			references = append(references, credentialReference{secret: secret, destination: originOf(address)})
 		}
 	}
 	// A reference to another namespace is refused at admission; it is not this namespace's.
@@ -114,16 +109,14 @@ func usesOf(object *unstructured.Unstructured) []use {
 			return nil
 		}
 		if organization, _, named := strings.Cut(text(spec, "model"), "/"); named {
-			return []use{{secret: secret, destination: endpointDestinationPrefix + organization}}
+			return []credentialReference{{secret: secret, destination: endpointDestinationPrefix + organization}}
 		}
-		return []use{{secret: secret, destination: providerDestinationPrefix + text(spec, "provider")}}
+		return []credentialReference{{secret: secret, destination: providerDestinationPrefix + text(spec, "provider")}}
 	}
-	return uses
+	return references
 }
 
-// originOf spells a URL's origin as the admission policy compares it: the scheme and host name in
-// lower case, an IPv6 host in brackets, no port when it is absent or 443 on https. A value that
-// does not parse as a URL with a host has none.
+// Admission compares the same normalized origin, including omission of HTTPS's default port.
 func originOf(address string) string {
 	parsed, err := url.ParseRequestURI(address)
 	if err != nil || parsed.Hostname() == "" {
@@ -139,14 +132,12 @@ func originOf(address string) string {
 	return scheme + "://" + host + ":" + port
 }
 
-// seededList is the list a namespace without one starts with: every Secret its consumers name,
-// with the destinations they send it to. A namespace without consumers gets an empty list, which
-// agent-platform's policy needs before it can refuse.
+// Deny requires a ConfigMap even when no consumer references credentials.
 func seededList(namespace string, consumers []unstructured.Unstructured) *corev1.ConfigMap {
 	entries := map[string][]string{}
 	for index := range consumers {
-		for _, use := range usesOf(&consumers[index]) {
-			entries[use.secret] = append(entries[use.secret], use.destination)
+		for _, reference := range credentialReferencesOf(&consumers[index]) {
+			entries[reference.secret] = append(entries[reference.secret], reference.destination)
 		}
 	}
 	data := make(map[string]string, len(entries))
@@ -158,15 +149,13 @@ func seededList(namespace string, consumers []unstructured.Unstructured) *corev1
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinationList, Namespace: namespace}, Data: data}
 }
 
-// lists keeps a destination list in every organization namespace.
 type lists struct {
 	service   *Service
 	consumers dynamic.Interface
 	mapper    *restmapper.DeferredDiscoveryRESTMapper
 }
 
-// seed creates the list of every organization namespace that has none, from that namespace's
-// consumers of the moment, without reading a Secret. An existing list is never changed.
+// Existing lists contain authorization decisions and must never be expanded by seeding.
 func (l *lists) seed(ctx context.Context) {
 	namespaces, err := l.service.admin.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: organizationLabel})
 	if err != nil {
@@ -192,28 +181,9 @@ func (l *lists) ensure(ctx context.Context, namespace string) error {
 	if !apierrors.IsNotFound(err) {
 		return refused(errDependencyUnavailable, "destination list read: "+statusReason(err))
 	}
-	var consumers []unstructured.Unstructured
-	for _, kind := range consumerKinds {
-		mapping, err := l.mapper.RESTMappingWithContext(ctx, kind)
-		if meta.IsNoMatchError(err) {
-			// The cached discovery may predate the kind's CRD.
-			l.mapper.ResetWithContext(ctx)
-			mapping, err = l.mapper.RESTMappingWithContext(ctx, kind)
-		}
-		if meta.IsNoMatchError(err) {
-			continue
-		}
-		if err != nil {
-			return refused(errDependencyUnavailable, "consumer kind "+kind.String()+" not mapped")
-		}
-		items, err := l.consumers.Resource(mapping.Resource).Namespace(namespace).List(ctx, metav1.ListOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return refused(errDependencyUnavailable, "consumer list "+kind.String()+": "+statusReason(err))
-		}
-		consumers = append(consumers, items.Items...)
+	consumers, err := l.listConsumers(ctx, namespace)
+	if err != nil {
+		return err
 	}
 	list := seededList(namespace, consumers)
 	_, err = maps.Create(ctx, list, metav1.CreateOptions{})
@@ -227,7 +197,33 @@ func (l *lists) ensure(ctx context.Context, namespace string) error {
 	return nil
 }
 
-// run seeds at start and every interval until ctx ends.
+func (l *lists) listConsumers(ctx context.Context, namespace string) ([]unstructured.Unstructured, error) {
+	var consumers []unstructured.Unstructured
+	for _, kind := range consumerKinds {
+		mapping, err := l.mapper.RESTMappingWithContext(ctx, kind)
+		if meta.IsNoMatchError(err) {
+			// The cached discovery may predate the kind's CRD.
+			l.mapper.ResetWithContext(ctx)
+			mapping, err = l.mapper.RESTMappingWithContext(ctx, kind)
+		}
+		if meta.IsNoMatchError(err) {
+			continue
+		}
+		if err != nil {
+			return nil, refused(errDependencyUnavailable, "consumer kind "+kind.String()+" not mapped")
+		}
+		items, err := l.consumers.Resource(mapping.Resource).Namespace(namespace).List(ctx, metav1.ListOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, refused(errDependencyUnavailable, "consumer list "+kind.String()+": "+statusReason(err))
+		}
+		consumers = append(consumers, items.Items...)
+	}
+	return consumers, nil
+}
+
 func (l *lists) run(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

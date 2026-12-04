@@ -139,17 +139,17 @@ components:
       additionalProperties: false
       properties:
         destinations:
-          description: "Every destination the object sends the credential to, 1 to 64: an HTTPS address, stored as its origin, provider:<Name> or endpoint:<organization>."
+          description: "Destinations declared by the consumer: normalized HTTPS origins, provider:<Name> or endpoint:<organization>. An empty destination means no origin can be derived."
           items:
             type: string
           type:
             - array
             - "null"
         kind:
-          description: Kind of the object that uses the Secret, at most 128 characters.
+          description: Kind of the consumer object referencing the Secret, at most 128 characters.
           type: string
         name:
-          description: Name of that object, at most 253 characters.
+          description: Name of the consumer object, at most 253 characters.
           type: string
       required:
         - kind
@@ -213,6 +213,48 @@ components:
         - secret
         - mode
         - consumers
+      type: object
+    CredentialEntry:
+      additionalProperties: false
+      properties:
+        consumers:
+          description: Current MCPServer, EgressPolicy and ModelConfig objects referencing the credential, with destinations derived from their specs.
+          items:
+            $ref: "#/components/schemas/Consumer"
+          type:
+            - array
+            - "null"
+        destinations:
+          description: Destinations allowed by the namespace's credential-destinations entry, not OAuth resource indicators or token audiences.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        secret:
+          description: Secret name registered in credential-destinations; the Secret's existence is not checked.
+          type: string
+      required:
+        - secret
+        - destinations
+        - consumers
+      type: object
+    CredentialListing:
+      additionalProperties: false
+      properties:
+        entries:
+          description: Registered credential entries, sorted by Secret name. No values are returned.
+          items:
+            $ref: "#/components/schemas/CredentialEntry"
+          type:
+            - array
+            - "null"
+        namespace:
+          description: The organization namespace.
+          type: string
+      required:
+        - namespace
+        - entries
       type: object
     ErrorDetail:
       additionalProperties: false
@@ -422,7 +464,7 @@ components:
       type: object
   securitySchemes:
     browserSession:
-      description: The service's own sign-in session. On the portal host the cookie is __Secure-credential-session with Path=/credentials.
+      description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."
       in: cookie
       name: __Host-credential-session
       type: apiKey
@@ -443,6 +485,75 @@ info:
   version: v1
 openapi: 3.1.0
 paths:
+  /credentials/api/v1/namespaces/{namespace}/credentials:
+    get:
+      description: Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.
+      operationId: listCredentials
+      parameters:
+        - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
+          in: header
+          name: X-Credential-Request
+          required: true
+          schema:
+            enum:
+              - "1"
+            type: string
+        - description: Organization namespace.
+          in: path
+          name: namespace
+          required: true
+          schema:
+            description: Organization namespace.
+            maxLength: 63
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialListing"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+        - browserSession: []
+      summary: Registered credential entries and their consumers, never values.
+      tags:
+        - browser
   /credentials/api/v1/operations/{id}:
     get:
       operationId: getConfirmation
@@ -734,18 +845,73 @@ paths:
           description: Sign-in refused.
         "404":
           description: Unknown operation.
-      summary: OAuth redirect URI. Creates the session for the operation's own person.
+      summary: OIDC redirect URI. Creates a browser session after validating the sign-in and, for an operation, its owner.
+      tags:
+        - browser
+  /credentials/listing.js:
+    get:
+      operationId: listingScript
+      responses:
+        "200":
+          content:
+            text/javascript: {}
+          description: Script.
+          headers:
+            Content-Type:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: The credentials page's script.
+      tags:
+        - browser
+  /credentials/namespaces/{namespace}:
+    get:
+      operationId: credentialListingPage
+      parameters:
+        - in: path
+          name: namespace
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            text/html: {}
+          description: Page.
+        "303":
+          description: No session; redirect to sign-in for the namespace.
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          content:
+            text/html: {}
+          description: Not a namespace name.
+      summary: The page that lists a namespace's credentials.
       tags:
         - browser
   /credentials/signin:
     get:
+      description: Name either an operation or a namespace. A namespace sign-in is bound to no operation and has a rate limit of its own, so it cannot drain the one operation sign-ins spend.
       operationId: signIn
       parameters:
-        - in: query
+        - description: The operation to sign in for.
+          in: query
           name: operation
-          required: true
           schema:
             pattern: ^[0-9a-f]{48}$
+            type: string
+        - description: The namespace whose credentials to list, without an operation.
+          in: query
+          name: namespace
+          schema:
+            maxLength: 63
             type: string
       responses:
         "200":
@@ -762,7 +928,7 @@ paths:
           description: Unknown operation.
         "429":
           description: Too many sign-ins.
-      summary: Start sign-in for an operation (authorization code with S256 PKCE).
+      summary: Start sign-in for an operation, or to list a namespace's credentials (authorization code with S256 PKCE).
       tags:
         - browser
   /credentials/signout:
