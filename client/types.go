@@ -37,6 +37,10 @@ type Field struct {
 	Format      string   `json:"format,omitempty"`
 }
 
+// FormatGoogleServiceAccount is the Format of a file Field that must be a Google service account
+// key.
+const FormatGoogleServiceAccount = "google-service-account"
+
 // Fields are the values to ask for, one property per Secret key.
 type Fields struct {
 	Type                 string           `json:"type"`
