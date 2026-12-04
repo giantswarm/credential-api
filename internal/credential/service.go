@@ -207,26 +207,30 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (string
 	return manager, nil
 }
 
-// target is the identity of the operation's namespace: its UID and its organization's UID. An
-// operation names an organization namespace with that organization, or, without an organization,
-// the platform namespace, which belongs to no organization: the installation's own models and
-// keys, entered by whoever may write Secrets there. Without tenancy only the platform namespace is
-// served.
+// agentNamespaceLabel marks an Agent namespace: an organization's namespaces and the Platform public namespace, where
+// people's agents run with the models, connectors and credentials they use. Only cluster-admins and
+// agent-platform-operator can set a Namespace label.
+const agentNamespaceLabel = "agent-platform.giantswarm.io/agents"
+
+// target is the identity of the operation's namespace: its UID and its organization's UID. Without tenancy only the
+// platform namespace is served. With tenancy, an organization's namespace needs that organization in the request,
+// and a namespace without an organization is served only as an Agent namespace and without an organization.
 func (s *Service) target(ctx context.Context, request Create) (string, error) {
-	platform := request.Organization == "" && s.configuration.PlatformNamespace != "" && request.Namespace == s.configuration.PlatformNamespace
-	if !platform && (!s.configuration.Tenancy || request.Organization == "") {
+	if !s.configuration.Tenancy && (request.Organization != "" || request.Namespace != s.configuration.PlatformNamespace) {
 		return "", errMalformedRequest
 	}
 	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, request.Namespace, metav1.GetOptions{})
 	if err != nil || namespace.DeletionTimestamp != nil {
 		return "", errOperationGone
 	}
-	organization, organizationUID := namespace.Labels["agent-platform.giantswarm.io/organization"], namespace.Labels["agent-platform.giantswarm.io/organization-uid"]
-	switch {
-	case platform && organization != "":
-		return "", errMalformedRequest
-	case !platform && (organization != request.Organization || organizationUID == ""):
-		return "", errMalformedRequest
+	organization, organizationUID := namespace.Labels[organizationLabel], namespace.Labels["agent-platform.giantswarm.io/organization-uid"]
+	if s.configuration.Tenancy {
+		switch {
+		case organization != "" && (organization != request.Organization || organizationUID == ""):
+			return "", errMalformedRequest
+		case organization == "" && (request.Organization != "" || namespace.Labels[agentNamespaceLabel] != "true"):
+			return "", errMalformedRequest
+		}
 	}
 	return string(namespace.UID) + ":" + organizationUID, nil
 }

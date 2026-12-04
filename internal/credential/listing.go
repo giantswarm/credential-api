@@ -20,8 +20,12 @@ var (
 	errNamespaceNotListed = errors.New("credentials are not listed in this namespace")
 )
 
-// Organization membership is represented by permission to list MCPServers.
-var listingAccess = authorizer.AttributesRecord{Verb: "list", APIGroup: "muster.giantswarm.io", Resource: "mcpservers", ResourceRequest: true}
+// Organization membership is represented by permission to list MCPServers. An Agent namespace without an
+// organization, which every person may list, is listed only to whoever may update its MCPServers.
+var (
+	listingAccess       = authorizer.AttributesRecord{Verb: "list", APIGroup: "muster.giantswarm.io", Resource: "mcpservers", ResourceRequest: true}
+	publicListingAccess = authorizer.AttributesRecord{Verb: "update", APIGroup: "muster.giantswarm.io", Resource: "mcpservers", ResourceRequest: true}
+)
 
 type CredentialEntry struct {
 	Secret       string     `json:"secret" doc:"Secret name registered in credential-destinations; the Secret's existence is not checked."`
@@ -54,20 +58,17 @@ func (s *Service) listCredentials(ctx context.Context, token, namespace string) 
 	if err != nil {
 		return nil, refused(errTokenRejected, "no Kubernetes client for the person's token")
 	}
-	access := listingAccess
-	access.Namespace = namespace
-	decision, _, err := caller.Authorizer().Authorize(ctx, access)
-	switch {
-	case decision == authorizer.DecisionAllow:
-	case apierrors.IsUnauthorized(err):
-		return nil, refused(errTokenRejected, "access review: "+statusReason(err))
-	case err != nil:
-		return nil, refused(errDependencyUnavailable, "access review failed: "+statusReason(err))
-	default:
-		return nil, refused(errListingDenied, "access review denied list on mcpservers")
-	}
-	if err := s.validateListingNamespace(ctx, namespace); err != nil {
+	if err := review(ctx, caller.Authorizer(), listingAccess, namespace); err != nil {
 		return nil, err
+	}
+	public, err := s.validateListingNamespace(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	if public {
+		if err := review(ctx, caller.Authorizer(), publicListingAccess, namespace); err != nil {
+			return nil, err
+		}
 	}
 	list, err := s.admin.CoreV1().ConfigMaps(namespace).Get(ctx, destinations.ConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -116,22 +117,45 @@ func (s *Service) listCredentials(ctx context.Context, token, namespace string) 
 	return result, nil
 }
 
-func (s *Service) validateListingNamespace(ctx context.Context, name string) error {
+// validateListingNamespace refuses a namespace whose credentials are not listed, and reports whether it is an Agent
+// namespace without an organization.
+func (s *Service) validateListingNamespace(ctx context.Context, name string) (bool, error) {
 	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return errNamespaceNotListed
+		return false, errNamespaceNotListed
 	}
 	if err != nil {
-		return refused(errDependencyUnavailable, "namespace read: "+statusReason(err))
+		return false, refused(errDependencyUnavailable, "namespace read: "+statusReason(err))
 	}
 	if namespace.DeletionTimestamp != nil {
-		return errNamespaceNotListed
+		return false, errNamespaceNotListed
 	}
-	if s.configuration.Tenancy && (namespace.Labels[organizationLabel] == "" || name == s.configuration.PlatformNamespace) {
-		return errNamespaceNotListed
+	if !s.configuration.Tenancy {
+		if name != s.configuration.PlatformNamespace {
+			return false, errNamespaceNotListed
+		}
+		return false, nil
 	}
-	if !s.configuration.Tenancy && name != s.configuration.PlatformNamespace {
-		return errNamespaceNotListed
+	if namespace.Labels[organizationLabel] != "" {
+		return false, nil
 	}
-	return nil
+	if namespace.Labels[agentNamespaceLabel] != "true" {
+		return false, errNamespaceNotListed
+	}
+	return true, nil
+}
+
+// review asks the API server whether the person may do access in namespace.
+func review(ctx context.Context, authorize authorizer.Authorizer, access authorizer.AttributesRecord, namespace string) error {
+	access.Namespace = namespace
+	decision, _, err := authorize.Authorize(ctx, access)
+	switch {
+	case decision == authorizer.DecisionAllow:
+		return nil
+	case apierrors.IsUnauthorized(err):
+		return refused(errTokenRejected, "access review: "+statusReason(err))
+	case err != nil:
+		return refused(errDependencyUnavailable, "access review failed: "+statusReason(err))
+	}
+	return refused(errListingDenied, "access review denied "+access.Verb+" on mcpservers")
 }
