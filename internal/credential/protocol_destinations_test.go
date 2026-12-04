@@ -15,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 var (
@@ -66,7 +68,7 @@ func (f *protocolFixture) organization(t *testing.T, name string) {
 
 func (f *protocolFixture) list(t *testing.T, namespace string) map[string]string {
 	t.Helper()
-	list, err := f.admin.CoreV1().ConfigMaps(namespace).Get(t.Context(), destinationList, metav1.GetOptions{})
+	list, err := f.admin.CoreV1().ConfigMaps(namespace).Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{})
 	require.NoError(t, err)
 	return list.Data
 }
@@ -103,7 +105,7 @@ func TestCredentialDestinationList(t *testing.T) {
 
 		f.service.lists.seed(t.Context())
 		require.Equal(t, map[string]string{"tenant-credential-claude-sonnet": "provider:Anthropic", "tenant-credential-connector-jira": "https://mcp.example.test"}, f.list(t, "seeded")) // #nosec G101 -- Secret names, not credentials.
-		_, err = f.admin.CoreV1().ConfigMaps("not-an-organization").Get(t.Context(), destinationList, metav1.GetOptions{})
+		_, err = f.admin.CoreV1().ConfigMaps("not-an-organization").Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{})
 		require.True(t, apierrors.IsNotFound(err), "only organization namespaces get a list")
 
 		model("seeded", "later", map[string]any{"provider": "OpenAI", "apiKeySecret": "tenant-credential-claude-sonnet"}) // #nosec G101 -- Secret names, not credentials.
@@ -212,7 +214,7 @@ func TestCredentialDestinationList(t *testing.T) {
 			_ = f.admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Delete(t.Context(), "frozen-list", metav1.DeleteOptions{})
 		})
 		require.Eventually(t, func() bool {
-			list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), destinationList, metav1.GetOptions{})
+			list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{})
 			if err != nil {
 				return false
 			}
