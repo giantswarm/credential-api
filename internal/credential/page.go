@@ -289,15 +289,15 @@ const listingPage = `<!doctype html>
 <h1>Organization credentials</h1>
 <p>Registered credential entries and their configured consumers. Credential existence and runtime use are not checked.</p>
 <div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the credentials…</strong></div>
-<div id="credentials"></div>
+<div id="entries"></div>
 <div class="actions" id="after" hidden><a id="signin" class="button primary" href="">Sign in again</a></div>
 </main></body></html>`
 
 const listingScript = `'use strict';
 const namespace = decodeURIComponent(location.pathname.split('/').pop());
 const message = document.getElementById('message');
-const credentials = document.getElementById('credentials');
-const kinds = {MCPServer:'Connector', EgressPolicy:'Egress policy', ModelConfig:'Model'};
+const entries = document.getElementById('entries');
+const kinds = {MCPServer:'Connector', EgressPolicy:'Egress policy', ModelConfig:'Model configuration'};
 document.getElementById('namespace').textContent = 'Namespace ' + namespace;
 function show(tone, title, text) {
   message.className = 'alert ' + tone; message.replaceChildren();
@@ -311,13 +311,13 @@ function fact(list, label, values) {
 function render(body) {
   if (body.entries.length === 0) { show('neutral', 'No credential entries yet', 'Credential entries appear after a save is applied or an existing credential is registered.'); return; }
   message.className = ''; message.replaceChildren();
-  for (const credential of body.entries) {
+  for (const entry of body.entries) {
     const section = document.createElement('section');
-    const title = document.createElement('h2'); title.textContent = credential.secret; section.append(title);
+    const title = document.createElement('h2'); title.textContent = entry.secret; section.append(title);
     const facts = document.createElement('dl');
-    fact(facts, 'May be sent to', credential.destinations.length ? credential.destinations : ['Nowhere']);
-    fact(facts, 'Referenced by', credential.consumers.length ? credential.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name) : ['No current references']);
-    section.append(facts); credentials.append(section);
+    fact(facts, 'May be sent to', entry.destinations.length ? entry.destinations : ['Nowhere']);
+    fact(facts, 'Referenced by', entry.consumers.length ? entry.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name) : ['No current references']);
+    section.append(facts); entries.append(section);
   }
 }
 async function load() {
@@ -352,7 +352,6 @@ var noticeTemplate = template.Must(template.New("notice").Parse(`<!doctype html>
 
 const startAgain = "Start again from where you were asked for the credential: the Dev Portal, the agent or the command line."
 
-// operationSignInPath is the sign-in address for operation, or empty when the operation is unknown.
 func operationSignInPath(operation string) string {
 	if !validOperationID(operation) {
 		return ""

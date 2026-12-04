@@ -46,7 +46,7 @@ func TestCredentialListing(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.admin.RbacV1().RoleBindings("listing").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "viewer"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "viewer"}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:viewer"}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
-	model("legacy", map[string]any{"provider": "Anthropic", "apiKeySecret": "tenant-credential-legacy"}) // #nosec G101 -- Secret names, not listing.
+	model("legacy", map[string]any{"provider": "Anthropic", "apiKeySecret": "tenant-credential-legacy"}) // #nosec G101 -- Secret names, not values.
 	f.service.lists.seed(t.Context())
 
 	creation := f.request("listed", "alice")
@@ -69,7 +69,7 @@ func TestCredentialListing(t *testing.T) {
 		require.Equal(t, "listing", listing.Namespace)
 		require.Len(t, listing.Entries, 2)
 		require.Equal(t, []CredentialEntry{
-			{Secret: "tenant-credential-legacy", Destinations: []string{"provider:Anthropic"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "legacy", Destinations: []string{"provider:Anthropic"}}}}, // #nosec G101 -- Secret names, not listing.
+			{Secret: "tenant-credential-legacy", Destinations: []string{"provider:Anthropic"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "legacy", Destinations: []string{"provider:Anthropic"}}}}, // #nosec G101 -- Secret names, not values.
 			{Secret: name, Destinations: []string{"https://provider.example.test"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}}}},
 		}, listing.Entries)
 		entries := auditEntries("", string(outcomeListed))
