@@ -84,7 +84,7 @@ func TestCredentialListing(t *testing.T) {
 		}
 	})
 
-	t.Run("one consumer groups all of its credential destinations", func(t *testing.T) {
+	t.Run("all consumer kinds group and sort their credential destinations", func(t *testing.T) {
 		_, err := consumers.Resource(mcpServers).Namespace("listing").Create(t.Context(), &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "muster.giantswarm.io/v1alpha1", "kind": "MCPServer", "metadata": map[string]any{"name": "connector"},
 			// #nosec G101 -- Synthetic endpoints and a Secret name, never credential values.
@@ -94,14 +94,33 @@ func TestCredentialListing(t *testing.T) {
 			}}},
 		}}, metav1.CreateOptions{})
 		require.NoError(t, err)
+		for _, policyName := range []string{"z-last", "a-first"} {
+			destinations := make([]any, 0, 3)
+			for _, origin := range []string{"https://zeta.example.test", "https://alpha.example.test", "https://zeta.example.test"} {
+				destinations = append(destinations, map[string]any{
+					"origin":         origin,
+					"authentication": map[string]any{"secretKeyRef": map[string]any{"name": name, "key": "api-key"}},
+				})
+			}
+			_, err := consumers.Resource(egressPolicies).Namespace("listing").Create(t.Context(), &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "api.kagent.dev/v1alpha2", "kind": "EgressPolicy", "metadata": map[string]any{"name": policyName},
+				"spec": map[string]any{"destinations": destinations},
+			}}, metav1.CreateOptions{})
+			require.NoError(t, err)
+		}
 		client := f.client(t)
 		f.signInForListing(t, client, "listing", "viewer")
 		status, listing := f.listCredentials(t, client, "listing")
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, []Consumer{
+			{Kind: "EgressPolicy", Name: "a-first", Destinations: []string{"https://alpha.example.test", "https://zeta.example.test"}},
+			{Kind: "EgressPolicy", Name: "z-last", Destinations: []string{"https://alpha.example.test", "https://zeta.example.test"}},
 			{Kind: "MCPServer", Name: "connector", Destinations: []string{"https://issuer.example.test", "https://token.example.test"}},
 			{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}},
 		}, listing.Entries[1].Consumers)
+		status, repeated := f.listCredentials(t, client, "listing")
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, listing, repeated)
 	})
 
 	t.Run("someone who may not list the organization's connectors is refused", func(t *testing.T) {
