@@ -51,7 +51,11 @@ import (
 )
 
 const managerIdentity = "system:serviceaccount:managers:models"
-const otherManagerIdentity = "system:serviceaccount:managers:connectors"
+
+// modelsManager is the fixture's manager as TokenReview names it; RBAC binds a ServiceAccount by
+// its user name.
+var modelsManager = Manager{Name: managerIdentity}
+
 const sentinel = "synthetic-SENTINEL-39473-secret-value"
 
 type identityProvider struct {
@@ -139,7 +143,8 @@ type protocolFixture struct {
 	requests     []string
 }
 
-// protocolSetup starts the fixture with the deprecated tenancy, unless configure changes the
+// protocolSetup starts the fixture: the namespace tenant is served, has its destination list, lets
+// alice and admin write Secrets and both managers open operations; configure changes the
 // service's configuration.
 func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	t.Helper()
@@ -165,18 +170,18 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	}
 	f.admin, err = kubernetes.NewForConfig(base)
 	require.NoError(t, err)
-	for name, labels := range map[string]map[string]string{"agent-platform-credential-api": nil, "managers": nil, "tenant": {"agent-platform.giantswarm.io/organization": "example", "agent-platform.giantswarm.io/organization-uid": "organization-uid"}} {
+	for name, labels := range map[string]map[string]string{"agent-platform-credential-api": nil, "managers": nil} {
 		_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 	}
-	_, err = f.admin.RbacV1().Roles("agent-platform-credential-api").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "managers"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}}}}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = f.admin.RbacV1().RoleBindings("agent-platform-credential-api").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "managers"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "managers"}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: managerIdentity}, {Kind: "User", APIGroup: rbacv1.GroupName, Name: otherManagerIdentity}}}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = f.admin.RbacV1().Roles("tenant").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create", "update"}}}}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = f.admin.RbacV1().RoleBindings("tenant").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "credential-writer"}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:alice"}, {Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:admin"}}}, metav1.CreateOptions{})
-	require.NoError(t, err)
+	for name, rule := range map[string]rbacv1.PolicyRule{
+		managerRole: {APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}},
+		viewerRole:  {APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"credentials"}, Verbs: []string{"list"}},
+	} {
+		_, err = f.admin.RbacV1().ClusterRoles().Create(t.Context(), &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{rule}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	f.servedNamespace(t, "tenant", true, "models", "connectors")
 	f.managerToken = f.manager(t, "models", "credential-api")
 	f.otherToken = f.manager(t, "connectors", "credential-api")
 	f.standalone = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -185,7 +190,7 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	t.Cleanup(f.standalone.Close)
 	f.commitKey = commitIdentity(t)
 	f.foreignKey = commitIdentity(t)
-	configuration := Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	configuration := Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", NamespaceSelector: testSelector, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
 	for _, change := range configure {
 		change(&configuration)
 	}
@@ -208,6 +213,48 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	require.Eventually(t, func() bool { _, err := f.service.AuthenticateManager(t.Context(), f.managerToken); return err == nil }, 10*time.Second, 50*time.Millisecond)
 	f.installAdmission(t)
 	return f
+}
+
+const (
+	managerRole = "test-credential-manager"
+	viewerRole  = "test-credential-viewer"
+)
+
+// servedNamespace creates a namespace the fixture's selector selects, where alice and admin may
+// write Secrets, the named managers (ServiceAccounts in managers) may open operations through a
+// RoleBinding of the manager role, and, with list, the platform created the destination list.
+func (f *protocolFixture) servedNamespace(t *testing.T, name string, list bool, managers ...string) {
+	t.Helper()
+	_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testServedLabel: "true"}}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = f.admin.RbacV1().Roles(name).Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create", "update"}}}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = f.admin.RbacV1().RoleBindings(name).Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "credential-writer"}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:alice"}, {Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:admin"}}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	if len(managers) > 0 {
+		f.bindManagers(t, name, managers...)
+	}
+	if list {
+		f.createList(t, name)
+	}
+}
+
+// bindManagers lets the managers' ServiceAccounts open operations in namespace.
+func (f *protocolFixture) bindManagers(t *testing.T, namespace string, managers ...string) {
+	t.Helper()
+	subjects := make([]rbacv1.Subject, 0, len(managers))
+	for _, manager := range managers {
+		subjects = append(subjects, rbacv1.Subject{Kind: "ServiceAccount", Name: manager, Namespace: "managers"})
+	}
+	_, err := f.admin.RbacV1().RoleBindings(namespace).Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "credential-managers"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: managerRole}, Subjects: subjects}, metav1.CreateOptions{})
+	require.NoError(t, err)
+}
+
+// createList creates namespace's destination list, as the platform does.
+func (f *protocolFixture) createList(t *testing.T, namespace string) {
+	t.Helper()
+	_, err := f.admin.CoreV1().ConfigMaps(namespace).Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: defaultDestinationList}}, metav1.CreateOptions{})
+	require.NoError(t, err)
 }
 
 func (f *protocolFixture) installAdmission(t *testing.T) {
@@ -269,7 +316,7 @@ func protocolRequest(t *testing.T, client *http.Client, method, address string, 
 }
 
 func (f *protocolFixture) request(name, subject string) Create {
-	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Organization: "example", Namespace: "tenant", Secret: "tenant-credential-model-" + name, Mode: "apply", Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "file", WriteOnly: true}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name, Destinations: []string{"https://provider.example.test/v1"}}}}
+	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Namespace: "tenant", Secret: "tenant-credential-model-" + name, Mode: "apply", Action: actionEnter, Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "file", WriteOnly: true}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name, Destinations: []string{"https://provider.example.test"}}}}
 }
 
 func (f *protocolFixture) open(t *testing.T, creation Create) Status {
@@ -320,25 +367,20 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			status, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", f.request("manager-check", "alice"), map[string]string{"Authorization": "Bearer " + token})
 			require.Equal(t, http.StatusForbidden, status)
 		}
-		require.Equal(t, "not a listed manager", logged("", "refused-manager")[0]["reason"])
-		creation := f.request("foreign", "alice")
-		creation.Secret = "tenant-credential-connector-foreign"
-		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
-		require.Equal(t, http.StatusForbidden, status)
-		require.Contains(t, string(body), "manager refused")
-		require.NotContains(t, string(body), "Ask an admin")
-		foreign := logged("", "refused-manager")
-		require.Equal(t, "Secret name outside the manager's prefixes", foreign[len(foreign)-1]["reason"])
-		require.Equal(t, "tenant-credential-connector-foreign", foreign[len(foreign)-1]["secret"])
-		creation = f.request("commit-without-recipients", "alice")
+		reasons := logged("", "refused-manager")
+		require.Equal(t, "access review denied create on operations", reasons[0]["reason"], "a ServiceAccount without the role in the namespace")
+		require.Equal(t, "tenant", reasons[0]["namespace"])
+		require.Equal(t, "token not authenticated for the audience", reasons[1]["reason"])
+		creation := f.request("commit-without-recipients", "alice")
 		creation.Mode = "commit"
-		status, _, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusBadRequest, status)
 		creation = f.request("commit-foreign-key", "alice")
 		creation.Mode, creation.Recipients = "commit", []string{f.commitKey.Recipient().String(), f.foreignKey.Recipient().String()}
-		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusForbidden, status)
 		require.NotContains(t, string(body), f.foreignKey.Recipient().String())
+		require.NotContains(t, string(body), "Ask an admin")
 		foreignKey := logged("", "refused-manager")
 		require.Equal(t, "recipient not on the installation's list", foreignKey[len(foreignKey)-1]["reason"])
 		require.Equal(t, "commit", foreignKey[len(foreignKey)-1]["mode"])
@@ -350,21 +392,17 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		applyOnly.CommitRecipients = nil
 		withoutKeys, err := New(applyOnly, f.base)
 		require.NoError(t, err)
-		_, err = withoutKeys.Open(t.Context(), managerIdentity, creation)
+		_, err = withoutKeys.Open(t.Context(), modelsManager, creation)
 		require.ErrorIs(t, err, errUnsupportedMode)
-		operation := f.open(t, f.request("cross-manager", "alice"))
-		status, _, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
-		require.Equal(t, http.StatusNotFound, status)
-		creation = f.request("missing-org", "alice")
-		creation.Organization = ""
-		status, _, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
-		require.Equal(t, http.StatusBadRequest, status)
-		revokedConfiguration := f.service.configuration
-		revokedConfiguration.Managers = map[string][]string{otherManagerIdentity: {"tenant-credential-connector-"}}
-		revoked, err := New(revokedConfiguration, f.base)
-		require.NoError(t, err)
-		_, err = revoked.Confirmation(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID)
-		require.ErrorIs(t, err, errOperationGone)
+		for _, field := range []string{"organization", "replace", "destinationsOnly"} {
+			raw, err := json.Marshal(f.request("removed-"+strings.ToLower(field), "alice")) // #nosec G117 -- The secret field is the Secret's name, not a value.
+			require.NoError(t, err)
+			var withField map[string]any
+			require.NoError(t, json.Unmarshal(raw, &withField))
+			withField[field] = true
+			status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", withField, map[string]string{"Authorization": "Bearer " + f.managerToken})
+			require.Equal(t, http.StatusUnprocessableEntity, status, "%s is not part of the request: %s", field, body)
+		}
 	})
 	t.Run("browser apply", func(t *testing.T) {
 		origin := f.standalone.URL
@@ -423,7 +461,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			output, err := command.CombinedOutput()
 			require.NoError(t, err, string(output))
 			require.Contains(t, string(output), "isolation passed")
-			status, err := f.service.ManagerStatus(t.Context(), managerIdentity, operation.ID)
+			status, err := f.service.ManagerStatus(t.Context(), modelsManager, operation.ID)
 			require.NoError(t, err)
 			require.Equal(t, complete, status.State)
 		}
@@ -588,7 +626,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = restarted.Save(t.Context(), stored.Person, token, stored.ID, input)
 		require.ErrorIs(t, err, errOutcomeUncertain)
 		require.EqualValues(t, 1, writes.Load())
-		status, err := restarted.ManagerStatus(t.Context(), managerIdentity, stored.ID)
+		status, err := restarted.ManagerStatus(t.Context(), modelsManager, stored.ID)
 		require.NoError(t, err)
 		require.Equal(t, uncertain, status.State)
 	})
@@ -602,7 +640,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: values})
 		require.NoError(t, err)
 		creation.RequestID = "replace-first"
-		creation.Replace, creation.Secret = true, stored.Name
+		creation.Action, creation.Secret = actionReplace, stored.Name
 		first := f.open(t, creation)
 		creation.RequestID = "replace-second"
 		second := f.open(t, creation)
@@ -666,7 +704,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		for index, service := range []*Service{first, second, first} {
 			go func() {
 				<-start
-				_, err := service.Open(t.Context(), managerIdentity, f.request(fmt.Sprintf("quota-%d", index), "alice"))
+				_, err := service.Open(t.Context(), modelsManager, f.request(fmt.Sprintf("quota-%d", index), "alice"))
 				results <- err
 			}()
 		}
@@ -696,7 +734,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.ErrorIs(t, err, errOperationChanged)
 		stored.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		retained, err := f.service.ManagerStatus(t.Context(), managerIdentity, stored.ID)
+		retained, err := f.service.ManagerStatus(t.Context(), modelsManager, stored.ID)
 		require.NoError(t, err)
 		require.Equal(t, cancelled, retained.State)
 		reopened := f.open(t, creation)
@@ -718,7 +756,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Contains(t, string(body), `"state":"complete"`)
 		stored.ExpiresAt = time.Now().Add(-retention - time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		_, err = f.service.ManagerStatus(t.Context(), managerIdentity, stored.ID)
+		_, err = f.service.ManagerStatus(t.Context(), modelsManager, stored.ID)
 		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("audit records only follow a claimed write", func(t *testing.T) {
@@ -868,14 +906,13 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		current := string(namespace.UID)
 		previous := "00000000-0000-0000-0000-000000000000"
-		probe := func(namespaceUID, organizationUID string) error {
-			_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-credential-model-probe", Annotations: map[string]string{namespaceUIDAnnotation: namespaceUID, organizationUIDAnnotation: organizationUID}}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+		probe := func(namespaceUID string) error {
+			_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-credential-model-probe", Annotations: map[string]string{namespaceUIDAnnotation: namespaceUID}}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 			return err
 		}
 		refused := func(err error) bool { return apierrors.IsInvalid(err) || apierrors.IsForbidden(err) }
-		require.Eventually(t, func() bool { return refused(probe(previous, "organization-uid")) }, 10*time.Second, 50*time.Millisecond)
-		require.True(t, refused(probe(current, "previous-organization")))
-		require.NoError(t, probe(current, "organization-uid"))
+		require.Eventually(t, func() bool { return refused(probe(previous)) }, 10*time.Second, 50*time.Millisecond)
+		require.NoError(t, probe(current))
 		_, err = f.admin.RbacV1().RoleBindings("tenant").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "restore"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "credential-writer"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "restore", Namespace: "managers"}}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		restorer := rest.CopyConfig(f.base)
@@ -884,7 +921,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		restore, err := kubernetes.NewForConfig(restorer)
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
-			_, err := restore.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-credential-model-restored", Annotations: map[string]string{namespaceUIDAnnotation: previous, organizationUIDAnnotation: "organization-uid"}}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+			_, err := restore.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-credential-model-restored", Annotations: map[string]string{namespaceUIDAnnotation: previous}}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 			return err == nil
 		}, 10*time.Second, 50*time.Millisecond, "a ServiceAccount restoring a Secret into a recreated namespace is not refused")
 
@@ -892,7 +929,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}}
-		stored.NamespaceUID = previous + ":organization-uid"
+		stored.NamespaceUID = previous
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		input.Version = stored.Version
 		secret := (&secretWrite{operation: stored}).secret(map[string][]byte{"client_id": []byte("id")})
@@ -909,10 +946,8 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.Name, metav1.GetOptions{})
 		require.NoError(t, err)
-		require.Equal(t, "organization-uid", written.Annotations[organizationUIDAnnotation])
-		require.Equal(t, current, written.Annotations[namespaceUIDAnnotation])
+		require.Equal(t, map[string]string{operationAnnotation: stored.ID, namespaceUIDAnnotation: current}, written.Annotations, "the namespace UID is the only identity bound")
 		require.Empty(t, written.Labels, "where a credential goes is on the list, not the Secret")
-		require.Equal(t, []string{"https://provider.example.test"}, stored.Consumers[0].Destinations, "the operation keeps the stored form the page shows")
 	})
 	t.Run("errors never repeat values and Valkey outages stay local", func(t *testing.T) {
 		operation := f.open(t, f.request("echo", "alice"))

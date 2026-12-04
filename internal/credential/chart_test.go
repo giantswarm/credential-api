@@ -6,7 +6,6 @@ import (
 	"io"
 	"os/exec"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -151,43 +150,67 @@ func chartService(t *testing.T, objects map[string]*unstructured.Unstructured) C
 	return rendered.Service
 }
 
-// ownerUIDValidation is the admission policy's expression that compares the owner UID, if any.
-func ownerUIDValidation(t *testing.T, objects map[string]*unstructured.Unstructured) string {
-	t.Helper()
-	validations, _, err := unstructured.NestedSlice(objects["ValidatingAdmissionPolicy/agent-platform-credential-api-credential-target"].Object, "spec", "validations")
-	require.NoError(t, err)
-	for _, validation := range validations {
-		if expression := validation.(map[string]any)["expression"].(string); strings.Contains(expression, organizationUIDAnnotation) {
-			return expression
-		}
-	}
-	return ""
-}
-
-func TestChartRendersTheServedNamespaces(t *testing.T) {
-	objects, output, err := renderChart(t, "--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`, "--set", "ownerLabels.name=owners.example.test/name", "--set", "ownerLabels.uid=owners.example.test/uid", "--set", "listingAccess.group=example.test", "--set", "listingAccess.resource=widgets", "--set", "listingAccess.verb=list", "--set", "listingAccess.unownedVerb=update")
+func TestChartRendersTheServedNamespacesAndTheDestinationList(t *testing.T) {
+	objects, output, err := renderChart(t, "--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`, "--set", "destinationList=allowed-destinations")
 	require.NoError(t, err, output)
 	configuration := chartService(t, objects)
-	namespaces, err := newServedNamespaces(configuration)
+	namespaces, err := newServedNamespaces(configuration.NamespaceSelector)
 	require.NoError(t, err)
 	require.Equal(t, "served.example.test/credentials=true", namespaces.selector.String())
-	require.Equal(t, OwnerLabels{Name: "owners.example.test/name", UID: "owners.example.test/uid"}, namespaces.owner)
-	require.Equal(t, ListingAccess{Group: "example.test", Resource: "widgets", Verb: "list", UnownedVerb: "update"}, namespaces.access)
-	require.Contains(t, ownerUIDValidation(t, objects), "namespaceObject.metadata.labels['owners.example.test/uid']")
+	require.Equal(t, "allowed-destinations", configuration.DestinationList)
+	rules, _, err := unstructured.NestedSlice(objects["ClusterRole/agent-platform-credential-api-credential-api"].Object, "rules")
+	require.NoError(t, err)
+	var lists []any
+	for _, rule := range rules {
+		if resources, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources"); slices.Contains(resources, "configmaps") {
+			require.Nil(t, lists, "one ConfigMap rule")
+			lists = []any{rule}
+			names, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resourceNames")
+			require.Equal(t, []string{"allowed-destinations"}, names)
+			verbs, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "verbs")
+			require.ElementsMatch(t, []string{"get", "update"}, verbs, "credential-api never creates a list")
+		}
+	}
+	require.NotNil(t, lists)
 
-	objects, output, err = renderChart(t)
+	for name, arguments := range map[string][]string{
+		"without a selector":   {"--set", "namespaceSelector=null"},
+		"with an empty one":    {"--set-json", "namespaceSelector={}"},
+		"with a string":        {"--set-json", `namespaceSelector="served"`},
+		"with an invalid list": {"--set", "destinationList=Not_A_Name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, output, err := renderChart(t, arguments...)
+			require.Error(t, err, output)
+		})
+	}
+}
+
+func TestChartShipsTheRBACRolesAndNoPlatformKnowledge(t *testing.T) {
+	objects, output, err := renderChart(t)
 	require.NoError(t, err, output)
-	configuration = chartService(t, objects)
-	require.Nil(t, configuration.NamespaceSelector)
-	require.True(t, configuration.Tenancy)
-	_, err = newServedNamespaces(configuration)
-	require.NoError(t, err, "the default values keep the deprecated tenancy")
-	require.Contains(t, ownerUIDValidation(t, objects), "namespaceObject.metadata.labels['agent-platform.giantswarm.io/organization-uid']")
-
-	objects, output, err = renderChart(t, "--set", "tenancy=false")
-	require.NoError(t, err, output)
-	require.Empty(t, ownerUIDValidation(t, objects), "a namespace without owner labels has no owner UID to compare")
-
-	_, output, err = renderChart(t, "--set-json", `namespaceSelector="served"`)
-	require.Error(t, err, output)
+	for name, want := range map[string]map[string]any{
+		"ClusterRole/credential-api:manager": {"apiGroups": []any{"credential.giantswarm.io"}, "resources": []any{"operations"}, "verbs": []any{"create"}},
+		"ClusterRole/credential-api:viewer":  {"apiGroups": []any{"credential.giantswarm.io"}, "resources": []any{"credentials"}, "verbs": []any{"list"}},
+	} {
+		role, found := objects[name]
+		require.True(t, found, name)
+		rules, _, err := unstructured.NestedSlice(role.Object, "rules")
+		require.NoError(t, err)
+		require.Equal(t, []any{want}, rules, name)
+	}
+	for key, object := range objects {
+		if object.GetKind() == "RoleBinding" || object.GetKind() == "ClusterRoleBinding" {
+			roleName, _, _ := unstructured.NestedString(object.Object, "roleRef", "name")
+			require.NotContains(t, roleName, "credential-api:", "%s: whoever deploys a manager or a viewer binds the role", key)
+		}
+	}
+	_, found := objects["Role/credential-managers"]
+	require.False(t, found)
+	for _, platform := range []string{"agent-platform.giantswarm.io", "muster.giantswarm.io", "kagent", "organization"} {
+		require.NotContains(t, output, platform)
+	}
+	validations, _, err := unstructured.NestedSlice(objects["ValidatingAdmissionPolicy/agent-platform-credential-api-credential-target"].Object, "spec", "validations")
+	require.NoError(t, err)
+	require.Len(t, validations, 1, "the namespace UID is the only identity compared")
 }

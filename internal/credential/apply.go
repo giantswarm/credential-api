@@ -2,7 +2,6 @@ package credential
 
 import (
 	"context"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,13 +40,13 @@ func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite,
 // over.
 func (w *secretWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	verb := "create"
-	if w.operation.Replace {
+	if w.operation.replaces() {
 		verb = "update"
 	}
 	if err := w.review(ctx, verb); err != nil {
 		return false, err
 	}
-	if !w.operation.Replace || w.operation.ExpectedVersion != "" {
+	if !w.operation.replaces() || w.operation.ExpectedVersion != "" {
 		return false, nil
 	}
 	version, err := w.pin(ctx)
@@ -99,7 +98,7 @@ func (w *secretWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	if w.operation.Replace {
+	if w.operation.replaces() {
 		_, err = w.secrets.Update(ctx, secret, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 	} else {
 		_, err = w.secrets.Create(ctx, secret, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
@@ -123,7 +122,7 @@ func (w *secretWrite) write(ctx context.Context, data map[string][]byte) (string
 	}
 	w.operation.Destinations = entry
 	var written *corev1.Secret
-	if w.operation.Replace {
+	if w.operation.replaces() {
 		written, err = w.secrets.Update(ctx, secret, metav1.UpdateOptions{})
 	} else {
 		written, err = w.secrets.Create(ctx, secret, metav1.CreateOptions{})
@@ -138,7 +137,7 @@ func (w *secretWrite) write(ctx context.Context, data map[string][]byte) (string
 // Secret since the confirmation conflicts.
 func (w *secretWrite) pinned(data map[string][]byte) (*corev1.Secret, error) {
 	secret := w.secret(data)
-	if w.operation.Replace {
+	if w.operation.replaces() {
 		if w.operation.ExpectedVersion == "" {
 			return nil, errOperationChanged
 		}
@@ -147,15 +146,11 @@ func (w *secretWrite) pinned(data map[string][]byte) (*corev1.Secret, error) {
 	return secret, nil
 }
 
-// secret carries the confirmed namespace's identity, which the chart's admission policy compares
-// with the namespace at write time, so a namespace recreated under the same name after the
+// secret carries the confirmed namespace's UID, which the chart's admission policy compares with
+// the namespace at write time, so a namespace recreated under the same name after the
 // confirmation refuses the write.
 func (w *secretWrite) secret(data map[string][]byte) *corev1.Secret {
-	namespaceUID, organizationUID, _ := strings.Cut(w.operation.NamespaceUID, ":")
-	annotations := map[string]string{operationAnnotation: w.operation.ID, namespaceUIDAnnotation: namespaceUID}
-	if organizationUID != "" {
-		annotations[organizationUIDAnnotation] = organizationUID
-	}
+	annotations := map[string]string{operationAnnotation: w.operation.ID, namespaceUIDAnnotation: w.operation.NamespaceUID}
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.name(), Namespace: w.operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
 }
 

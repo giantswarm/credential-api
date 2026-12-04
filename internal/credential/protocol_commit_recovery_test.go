@@ -65,7 +65,7 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 					require.NoError(t, updateError)
 				}
 				require.NoError(t, f.service.store.put(t.Context(), stored))
-				recovered, err := f.service.ManagerStatus(t.Context(), managerIdentity, operation.ID)
+				recovered, err := f.service.ManagerStatus(t.Context(), modelsManager, operation.ID)
 				require.NoError(t, err)
 				_, fileError := f.admin.CoreV1().Secrets(f.service.configuration.Namespace).Get(t.Context(), fileName(operation.ID), metav1.GetOptions{})
 				if failure == "release" {

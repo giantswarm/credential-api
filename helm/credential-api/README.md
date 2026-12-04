@@ -27,15 +27,7 @@ Person-bound credential submission and write-only Secret provisioning
 | credentialOrigin | string | `""` |  |
 | audience | string | `"credential-api"` |  |
 | namespaceSelector | string | `nil` |  |
-| ownerLabels.name | string | `""` |  |
-| ownerLabels.uid | string | `""` |  |
-| listingAccess.group | string | `""` |  |
-| listingAccess.resource | string | `""` |  |
-| listingAccess.verb | string | `""` |  |
-| listingAccess.unownedVerb | string | `""` |  |
-| tenancy | bool | `true` |  |
-| platformNamespace | string | `"kagent"` |  |
-| managers | object | `{}` |  |
+| destinationList | string | `"credential-destinations"` |  |
 | operationCapacity | int | `256` |  |
 | commit.recipients | list | `[]` |  |
 | auditCapacity | int | `2000` |  |

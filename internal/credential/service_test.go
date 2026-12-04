@@ -14,59 +14,97 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
 
-func TestAuthenticateManagerReviewsVerifiedSubject(t *testing.T) {
-	claims, err := json.Marshal(map[string]int64{"iat": time.Now().Unix(), "exp": time.Now().Add(10 * time.Minute).Unix()})
+func managerToken(t *testing.T, lifetime time.Duration) string {
+	t.Helper()
+	claims, err := json.Marshal(map[string]int64{"iat": time.Now().Unix(), "exp": time.Now().Add(lifetime).Unix()})
 	require.NoError(t, err)
-	token := "synthetic." + base64.RawURLEncoding.EncodeToString(claims) + ".signature"
-	subject := authenticationv1.UserInfo{
-		Username: managerIdentity, UID: "manager-uid", Groups: []string{"system:serviceaccounts", "system:authenticated"},
-		Extra: map[string]authenticationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}},
-	}
+	return "synthetic." + base64.RawURLEncoding.EncodeToString(claims) + ".signature"
+}
+
+var testManagerUser = authenticationv1.UserInfo{
+	Username: managerIdentity, UID: "manager-uid", Groups: []string{"system:serviceaccounts", "system:authenticated"},
+	Extra: map[string]authenticationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}},
+}
+
+func TestAuthenticateManagerEstablishesTheVerifiedSubjectOnly(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		status      authorizationv1.SubjectAccessReviewStatus
-		reviewError error
-		allowed     bool
+		name          string
+		lifetime      time.Duration
+		authenticated bool
+		audiences     []string
+		allowed       bool
 	}{
-		{name: "allowed", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}, allowed: true},
-		{name: "denied", status: authorizationv1.SubjectAccessReviewStatus{Denied: true}},
-		{name: "no decision"},
-		{name: "contradictory", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, Denied: true}},
-		{name: "evaluation error", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "unavailable"}},
-		{name: "API error", reviewError: apierrors.NewServiceUnavailable("authorization unavailable")},
+		{name: "authenticated", lifetime: 10 * time.Minute, authenticated: true, audiences: []string{"credential-api"}, allowed: true},
+		{name: "not authenticated", lifetime: 10 * time.Minute, audiences: []string{"credential-api"}},
+		{name: "another audience", lifetime: 10 * time.Minute, authenticated: true, audiences: []string{"other"}},
+		{name: "longer than an hour", lifetime: 2 * time.Hour, authenticated: true, audiences: []string{"credential-api"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			token := managerToken(t, test.lifetime)
 			client := fake.NewClientset()
 			client.PrependReactor("create", "tokenreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
 				review := action.(clienttesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
 				require.Equal(t, token, review.Spec.Token)
 				require.Equal(t, []string{"credential-api"}, review.Spec.Audiences)
-				return true, &authenticationv1.TokenReview{Status: authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: review.Spec.Audiences, User: subject}}, nil
+				return true, &authenticationv1.TokenReview{Status: authenticationv1.TokenReviewStatus{Authenticated: test.authenticated, Audiences: test.audiences, User: testManagerUser}}, nil
 			})
+			client.PrependReactor("create", "subjectaccessreviews", func(clienttesting.Action) (bool, runtime.Object, error) {
+				t.Error("authentication makes no access review: RBAC decides per namespace")
+				return true, nil, nil
+			})
+			service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials"}}
+			manager, err := service.AuthenticateManager(t.Context(), token)
+			if !test.allowed {
+				require.ErrorIs(t, err, errManagerRefused)
+				require.Empty(t, manager.Name)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, Manager{Name: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}}}, manager)
+		})
+	}
+}
+
+func TestAuthorizeManagerReviewsTheTargetNamespace(t *testing.T) {
+	manager := Manager{Name: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}}}
+	for _, test := range []struct {
+		name        string
+		status      authorizationv1.SubjectAccessReviewStatus
+		reviewError error
+		refused     error
+	}{
+		{name: "allowed", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}},
+		{name: "denied", status: authorizationv1.SubjectAccessReviewStatus{Denied: true}, refused: errManagerRefused},
+		{name: "no decision", refused: errManagerRefused},
+		{name: "contradictory", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, Denied: true}, refused: errManagerRefused},
+		{name: "evaluation error", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "unavailable"}, refused: errManagerRefused},
+		{name: "API error", reviewError: apierrors.NewServiceUnavailable("authorization unavailable"), refused: errDependencyUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := fake.NewClientset()
 			reviews := 0
 			client.PrependReactor("create", "subjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
 				reviews++
 				review := action.(clienttesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
-				require.Equal(t, subject.Username, review.Spec.User)
-				require.Equal(t, subject.UID, review.Spec.UID)
-				require.Equal(t, subject.Groups, review.Spec.Groups)
+				require.Equal(t, manager.Name, review.Spec.User)
+				require.Equal(t, manager.UID, review.Spec.UID)
+				require.Equal(t, manager.Groups, review.Spec.Groups)
 				require.Equal(t, authorizationv1.ExtraValue{"model-manager"}, review.Spec.Extra["authentication.kubernetes.io/pod-name"])
-				require.Equal(t, &authorizationv1.ResourceAttributes{Namespace: "credentials", Verb: "create", Group: "credential.giantswarm.io", Version: "v1", Resource: "operations"}, review.Spec.ResourceAttributes)
+				require.Equal(t, &authorizationv1.ResourceAttributes{Namespace: "tenant", Verb: "create", Group: "credential.giantswarm.io", Version: "v1", Resource: "operations"}, review.Spec.ResourceAttributes, "the target namespace, not credential-api's own")
 				return true, &authorizationv1.SubjectAccessReview{Status: test.status}, test.reviewError
 			})
-			service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}}}}
-			manager, err := service.AuthenticateManager(t.Context(), token)
-			if test.allowed {
+			service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials"}}
+			err := service.authorizeManager(t.Context(), manager, "tenant")
+			if test.refused == nil {
 				require.NoError(t, err)
-				require.Equal(t, managerIdentity, manager)
 			} else {
-				require.ErrorIs(t, err, errManagerRefused)
-				require.Empty(t, manager)
+				require.ErrorIs(t, err, test.refused)
 			}
 			require.Equal(t, 1, reviews)
 		})
@@ -77,7 +115,7 @@ func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
 	key := commitIdentity(t)
 	hybridKey, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
-	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", Tenancy: true, Capacity: 1, AuditCapacity: 1, AuditRetention: time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", NamespaceSelector: testSelector, Capacity: 1, AuditCapacity: 1, AuditRetention: time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
 	for name, test := range map[string]struct {
 		recipients []string
 		valid      bool
@@ -98,6 +136,30 @@ func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
 			} else {
 				require.ErrorIs(t, err, errMalformedRequest)
 			}
+		})
+	}
+}
+
+func TestNewTakesTheNamespaceSelectorAndTheDestinationListName(t *testing.T) {
+	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", NamespaceSelector: testSelector, Capacity: 1, AuditCapacity: 1, AuditRetention: time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	base := &rest.Config{Host: "https://kubernetes.example.test"}
+	service, err := New(configuration, base)
+	require.NoError(t, err)
+	require.Equal(t, "credential-destinations", service.lists.name, "the default list name")
+	configuration.DestinationList = "allowed-destinations"
+	service, err = New(configuration, base)
+	require.NoError(t, err)
+	require.Equal(t, "allowed-destinations", service.lists.name)
+	for name, change := range map[string]func(*Config){
+		"no selector":          func(c *Config) { c.NamespaceSelector = nil },
+		"an empty selector":    func(c *Config) { c.NamespaceSelector = &metav1.LabelSelector{} },
+		"an invalid list name": func(c *Config) { c.DestinationList = "Not_A_Name" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := configuration
+			change(&changed)
+			_, err := New(changed, base)
+			require.ErrorIs(t, err, errMalformedRequest)
 		})
 	}
 }

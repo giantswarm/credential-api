@@ -100,7 +100,7 @@ func (o *Operation) fileAt(now time.Time) string {
 // exist, so every file has a record that deletes it.
 func (o *Operation) startSave(now time.Time) {
 	o.State, o.SavingSince = saving, now
-	if o.Mode == modeCommit && !o.DestinationsOnly {
+	if o.Mode == modeCommit && !o.allows() {
 		o.FileState = fileWaiting
 	}
 }

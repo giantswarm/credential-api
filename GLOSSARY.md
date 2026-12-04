@@ -11,11 +11,13 @@ _Avoid_: User, which denotes a person in authorization protocols.
 
 **Credential reference**: A consumer's namespace-local Secret name and a declared destination for that credential.
 
-**Destination**: A recipient allowed by platform credential policy, expressed as an HTTPS origin, a provider identifier or an organization endpoint identifier. It is distinct from an OAuth resource indicator, token audience or issuer identifier.
+**Destination**: A recipient allowed by the platform's credential policy, an opaque string of printable ASCII whose form the platform chooses; credential-api stores and shows it as given. It is distinct from an OAuth resource indicator, token audience or issuer identifier.
 
-**Credential listing**: The registered credential entries and the current objects referencing each one. It contains no values or runtime usage history.
+**Destination list**: The value-less ConfigMap in a served namespace that holds every credential entry. The platform creates it; credential-api changes only the entry of the Secret a person saves.
 
-**Operation**: One person's request to supply credential values for named consumers.
+**Credential listing**: The destination list's credential entries. It contains no values, consumers or runtime usage history.
+
+**Operation**: One person's request to supply credential values for named consumers (action `enter` or `replace`), or to allow an existing credential new destinations (action `allow`).
 
 **Confirmation**: The step that shows the intended Secret, consumers and destinations for the person's approval. The confirmation response supplies those details; fetching it does not approve or save the operation.
 
