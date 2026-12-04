@@ -26,20 +26,27 @@ import (
 )
 
 type Config struct {
-	Installation      string              `json:"installation"`
-	Origin            string              `json:"origin"`
-	Namespace         string              `json:"namespace"`
-	Audience          string              `json:"audience"`
-	Managers          map[string][]string `json:"managers"`
-	Tenancy           bool                `json:"tenancy"`
-	PlatformNamespace string              `json:"platformNamespace"`
-	Capacity          int64               `json:"capacity"`
-	AuditCapacity     int64               `json:"auditCapacity"`
-	AuditRetention    time.Duration       `json:"-"`
-	IdentifierKey     []byte              `json:"-"`
+	Installation   string              `json:"installation"`
+	Origin         string              `json:"origin"`
+	Namespace      string              `json:"namespace"`
+	Audience       string              `json:"audience"`
+	Managers       map[string][]string `json:"managers"`
+	Capacity       int64               `json:"capacity"`
+	AuditCapacity  int64               `json:"auditCapacity"`
+	AuditRetention time.Duration       `json:"-"`
+	IdentifierKey  []byte              `json:"-"`
 	// CommitRecipients are the age public keys commit mode may encrypt for; empty refuses commit
 	// mode.
 	CommitRecipients []string `json:"commitRecipients"`
+	// NamespaceSelector selects, by their labels, the namespaces credential-api serves operations
+	// in, keeps destination lists in and lists credentials of.
+	NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector"`
+	OwnerLabels       OwnerLabels           `json:"ownerLabels"`
+	ListingAccess     ListingAccess         `json:"listingAccess"`
+	// Deprecated: Tenancy and PlatformNamespace apply only without NamespaceSelector; see
+	// withDeprecatedDefaults.
+	Tenancy           bool   `json:"tenancy"`
+	PlatformNamespace string `json:"platformNamespace"`
 }
 
 type Service struct {
@@ -48,19 +55,18 @@ type Service struct {
 	users         *sharedk8s.UserClients
 	store         *Store
 	lists         *lists
+	namespaces    *servedNamespaces
 }
 
-// listInterval is how often credential-api looks for an organization namespace without a
-// destination list.
+// listInterval is how often credential-api looks for a served namespace without a destination
+// list.
 const listInterval = time.Minute
 
 // Run keeps the names of stored operations in memory, so sign-in can refuse an unknown operation
 // without an API call, and removes expired operations and audit records every interval, until
-// ctx ends. With tenancy it also keeps a destination list in every organization namespace.
+// ctx ends. It also keeps a destination list in every served namespace.
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
-	if s.configuration.Tenancy {
-		go s.lists.run(ctx, listInterval)
-	}
+	go s.lists.run(ctx, listInterval)
 	s.store.Run(ctx, interval)
 }
 
@@ -95,8 +101,12 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if base == nil || base.Host == "" {
 		return nil, errMalformedRequest
 	}
-	if !validOrigin(configuration.Origin) || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || (!configuration.Tenancy && configuration.PlatformNamespace == "") || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
+	if !validOrigin(configuration.Origin) || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || len(configuration.IdentifierKey) < 32 || configuration.AuditCapacity < 1 || configuration.AuditCapacity+configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || configuration.AuditRetention < time.Hour {
 		return nil, errMalformedRequest
+	}
+	namespaces, err := newServedNamespaces(configuration)
+	if err != nil {
+		return nil, err
 	}
 	for _, recipient := range configuration.CommitRecipients {
 		if _, err := age.ParseX25519Recipient(recipient); err != nil { //nolint:staticcheck // Commit recipients must match the chart's X25519-only SOPS key contract.
@@ -151,7 +161,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if err != nil {
 		return nil, errDependencyUnavailable
 	}
-	service := &Service{configuration: configuration, admin: admin, users: users, store: store}
+	service := &Service{configuration: configuration, admin: admin, users: users, store: store, namespaces: namespaces}
 	service.lists = &lists{service: service, consumers: consumers, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(admin.Discovery()))}
 	return service, nil
 }
@@ -207,32 +217,17 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (string
 	return manager, nil
 }
 
-// agentNamespaceLabel marks an Agent namespace: an organization's namespaces and the Platform public namespace, where
-// people's agents run with the models, connectors and credentials they use. Only cluster-admins and
-// agent-platform-operator can set a Namespace label.
-const agentNamespaceLabel = "agent-platform.giantswarm.io/agents"
-
-// target is the identity of the operation's namespace: its UID and its organization's UID. Without tenancy only the
-// platform namespace is served. With tenancy, an organization's namespace needs that organization in the request,
-// and a namespace without an organization is served only as an Agent namespace and without an organization.
+// target is the identity of the operation's namespace: its UID and its owner's UID.
 func (s *Service) target(ctx context.Context, request Create) (string, error) {
-	if !s.configuration.Tenancy && (request.Organization != "" || request.Namespace != s.configuration.PlatformNamespace) {
-		return "", errMalformedRequest
-	}
 	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, request.Namespace, metav1.GetOptions{})
 	if err != nil || namespace.DeletionTimestamp != nil {
 		return "", errOperationGone
 	}
-	organization, organizationUID := namespace.Labels[organizationLabel], namespace.Labels["agent-platform.giantswarm.io/organization-uid"]
-	if s.configuration.Tenancy {
-		switch {
-		case organization != "" && (organization != request.Organization || organizationUID == ""):
-			return "", errMalformedRequest
-		case organization == "" && (request.Organization != "" || namespace.Labels[agentNamespaceLabel] != "true"):
-			return "", errMalformedRequest
-		}
+	ownerUID, err := s.namespaces.ownerUID(namespace, request.Organization)
+	if err != nil {
+		return "", err
 	}
-	return string(namespace.UID) + ":" + organizationUID, nil
+	return string(namespace.UID) + ":" + ownerUID, nil
 }
 
 func (s *Service) Open(ctx context.Context, manager string, request Create) (*Status, error) {

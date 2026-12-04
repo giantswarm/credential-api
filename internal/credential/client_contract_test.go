@@ -2,7 +2,10 @@ package credential
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -46,4 +49,36 @@ func TestClientTypesMatchTheAPI(t *testing.T) {
 	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.FileWaiting, fileWaiting}, {client.FileAcknowledged, fileAcknowledged}, {client.FileExpired, fileExpired}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}} {
 		require.Equal(t, constant[1], constant[0])
 	}
+}
+
+func TestClientRecognizesTheUnservedNamespaceProblem(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		problem := apiError(refused(errNamespaceNotServed, "namespace not selected"))
+		encoded, err := json.Marshal(problem)
+		if err != nil {
+			t.Error(err)
+		}
+		writer.Header().Set("Content-Type", "application/problem+json")
+		writer.WriteHeader(problem.(interface{ GetStatus() int }).GetStatus())
+		_, _ = writer.Write(encoded)
+	}))
+	t.Cleanup(server.Close)
+	managers, err := client.New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())
+	require.NoError(t, err)
+	_, err = managers.Open(t.Context(), client.Request{RequestID: "request"})
+	require.ErrorIs(t, err, client.ErrNamespaceNotServed)
+	var problem *client.Error
+	require.ErrorAs(t, err, &problem)
+	require.Equal(t, http.StatusBadRequest, problem.Status)
+	require.Equal(t, namespaceNotServedType, problem.Type)
+
+	recorder := httptest.NewRecorder()
+	respondError(recorder, errNamespaceNotServed)
+	var written struct {
+		Type   string `json:"type"`
+		Status int    `json:"status"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &written))
+	require.Equal(t, namespaceNotServedType, written.Type)
+	require.Equal(t, http.StatusBadRequest, written.Status)
 }

@@ -21,17 +21,31 @@ import (
 // manager's, expired, or a file that is acknowledged or not waiting.
 var ErrNotFound = errors.New("credential-api: not found")
 
-// Error is a refusal, from the API's RFC 9457 problem details.
+// ErrNamespaceNotServed is the refusal of an operation in a namespace credential-api does not serve,
+// or for another organization than the namespace's.
+var ErrNamespaceNotServed = errors.New("credential-api: namespace not served")
+
+const namespaceNotServedType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"
+
+// Error is a refusal, from the API's RFC 9457 problem details. Type is empty for about:blank.
 type Error struct {
 	Status int
+	Type   string
 	Detail string
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("credential-api: %d: %s", e.Status, e.Detail) }
 
-// Is makes a 404 match ErrNotFound.
+// Is makes a 404 match ErrNotFound and the problem type of an unserved namespace match
+// ErrNamespaceNotServed.
 func (e *Error) Is(target error) bool {
-	return target == ErrNotFound && e.Status == http.StatusNotFound
+	switch target {
+	case ErrNotFound:
+		return e.Status == http.StatusNotFound
+	case ErrNamespaceNotServed:
+		return e.Type == namespaceNotServedType
+	}
+	return false
 }
 
 // TokenSource returns the manager's ServiceAccount token for credential-api's audience.
@@ -156,10 +170,14 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, expec
 	}
 	if response.StatusCode != expectedStatus {
 		var problem struct {
+			Type   string `json:"type"`
 			Detail string `json:"detail"`
 		}
 		_ = json.Unmarshal(raw, &problem)
-		return &Error{Status: response.StatusCode, Detail: problem.Detail}
+		if problem.Type == "about:blank" {
+			problem.Type = ""
+		}
+		return &Error{Status: response.StatusCode, Type: problem.Type, Detail: problem.Detail}
 	}
 	switch target := responseBody.(type) {
 	case nil:

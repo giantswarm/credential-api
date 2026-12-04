@@ -33,13 +33,25 @@ type browserCall struct {
 	huma    huma.Context
 }
 
+// namespaceNotServedType is the RFC 9457 problem type of errNamespaceNotServed, which the client
+// module matches as ErrNamespaceNotServed.
+const namespaceNotServedType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"
+
+// problemType is the RFC 9457 type of err's problem; empty stands for about:blank.
+func problemType(err error) string {
+	if errors.Is(err, errNamespaceNotServed) {
+		return namespaceNotServedType
+	}
+	return ""
+}
+
 func problem(err error) (int, string) {
 	status := http.StatusServiceUnavailable
 	is := func(targets ...error) bool {
 		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
 	}
 	switch {
-	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid):
+	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid, errNamespaceNotServed):
 		status = http.StatusBadRequest
 	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errListingDenied):
 		status = http.StatusForbidden
@@ -66,12 +78,12 @@ func problem(err error) (int, string) {
 // respondError writes err as RFC 9457 problem details, the format the API's own errors use.
 func respondError(writer http.ResponseWriter, err error) {
 	status, detail := problem(err)
-	httpx.WriteProblem(writer, httpx.Problem{Title: http.StatusText(status), Status: status, Detail: detail})
+	httpx.WriteProblem(writer, httpx.Problem{Type: problemType(err), Title: http.StatusText(status), Status: status, Detail: detail})
 }
 
 func apiError(err error) error {
 	status, detail := problem(err)
-	return huma.NewError(status, detail)
+	return &huma.ErrorModel{Type: problemType(err), Title: http.StatusText(status), Status: status, Detail: detail}
 }
 
 // browserError ends the session when signing in again is the way forward, so a reload offers
@@ -367,7 +379,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	huma.Register(api, huma.Operation{
 		OperationID: "listCredentials", Method: http.MethodGet, Path: browserPrefix + "/api/v1/namespaces/{namespace}/credentials", Tags: browserTags,
 		Summary:     "Registered credential entries and their consumers, never values.",
-		Description: "Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
+		Description: "Answers a person whose SelfSubjectAccessReview allows the installation's listing access in a served namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
 		Security:    browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *namespacePath) (*credentialListingOutput, error) {

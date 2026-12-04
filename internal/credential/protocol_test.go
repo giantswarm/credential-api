@@ -139,7 +139,9 @@ type protocolFixture struct {
 	requests     []string
 }
 
-func protocolSetup(t *testing.T) *protocolFixture {
+// protocolSetup starts the fixture with the deprecated tenancy, unless configure changes the
+// service's configuration.
+func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	t.Helper()
 	if testing.Short() || os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("requires KUBEBUILDER_ASSETS and real API server")
@@ -183,7 +185,11 @@ func protocolSetup(t *testing.T) *protocolFixture {
 	t.Cleanup(f.standalone.Close)
 	f.commitKey = commitIdentity(t)
 	f.foreignKey = commitIdentity(t)
-	f.service, err = New(Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}, f.base)
+	configuration := Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Managers: map[string][]string{managerIdentity: {"tenant-credential-model-"}, otherManagerIdentity: {"tenant-credential-connector-"}}, Tenancy: true, Capacity: 256, AuditCapacity: 2000, AuditRetention: 720 * time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	for _, change := range configure {
+		change(&configuration)
+	}
+	f.service, err = New(configuration, f.base)
 	require.NoError(t, err)
 	f.service.users, err = sharedk8s.NewUserClients(f.base, f.base.WrapTransport)
 	require.NoError(t, err)

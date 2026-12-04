@@ -36,3 +36,15 @@ Selector labels
 app.kubernetes.io/name: {{ include "name" . | quote }}
 app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
+
+{{/*
+The Namespace label holding the owner's UID, which the admission policy compares with the
+Secret's organization-uid annotation; the deprecated tenancy names agent-platform's.
+*/}}
+{{- define "credential-api.ownerUIDLabel" -}}
+{{- if .Values.ownerLabels.uid -}}
+{{- .Values.ownerLabels.uid -}}
+{{- else if and (not .Values.namespaceSelector) .Values.tenancy -}}
+agent-platform.giantswarm.io/organization-uid
+{{- end -}}
+{{- end -}}

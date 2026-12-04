@@ -20,13 +20,6 @@ var (
 	errNamespaceNotListed = errors.New("credentials are not listed in this namespace")
 )
 
-// Organization membership is represented by permission to list MCPServers. An Agent namespace without an
-// organization, which every person may list, is listed only to whoever may update its MCPServers.
-var (
-	listingAccess       = authorizer.AttributesRecord{Verb: "list", APIGroup: "muster.giantswarm.io", Resource: "mcpservers", ResourceRequest: true}
-	publicListingAccess = authorizer.AttributesRecord{Verb: "update", APIGroup: "muster.giantswarm.io", Resource: "mcpservers", ResourceRequest: true}
-)
-
 type CredentialEntry struct {
 	Secret       string     `json:"secret" doc:"Secret name registered in credential-destinations; the Secret's existence is not checked."`
 	Destinations []string   `json:"destinations" doc:"Destinations allowed by the namespace's credential-destinations entry, not OAuth resource indicators or token audiences."`
@@ -58,15 +51,15 @@ func (s *Service) listCredentials(ctx context.Context, token, namespace string) 
 	if err != nil {
 		return nil, refused(errTokenRejected, "no Kubernetes client for the person's token")
 	}
-	if err := review(ctx, caller.Authorizer(), listingAccess, namespace); err != nil {
+	if err := review(ctx, caller.Authorizer(), s.namespaces.listingAccess(), namespace); err != nil {
 		return nil, err
 	}
-	public, err := s.validateListingNamespace(ctx, namespace)
+	unowned, err := s.validateListingNamespace(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
-	if public {
-		if err := review(ctx, caller.Authorizer(), publicListingAccess, namespace); err != nil {
+	if access, ok := s.namespaces.unownedListingAccess(); unowned && ok {
+		if err := review(ctx, caller.Authorizer(), access, namespace); err != nil {
 			return nil, err
 		}
 	}
@@ -117,8 +110,8 @@ func (s *Service) listCredentials(ctx context.Context, token, namespace string) 
 	return result, nil
 }
 
-// validateListingNamespace refuses a namespace whose credentials are not listed, and reports whether it is an Agent
-// namespace without an organization.
+// validateListingNamespace refuses a namespace credential-api does not serve, and reports whether
+// it has no owner.
 func (s *Service) validateListingNamespace(ctx context.Context, name string) (bool, error) {
 	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -127,22 +120,11 @@ func (s *Service) validateListingNamespace(ctx context.Context, name string) (bo
 	if err != nil {
 		return false, refused(errDependencyUnavailable, "namespace read: "+statusReason(err))
 	}
-	if namespace.DeletionTimestamp != nil {
+	if !s.namespaces.serves(namespace) {
 		return false, errNamespaceNotListed
 	}
-	if !s.configuration.Tenancy {
-		if name != s.configuration.PlatformNamespace {
-			return false, errNamespaceNotListed
-		}
-		return false, nil
-	}
-	if namespace.Labels[organizationLabel] != "" {
-		return false, nil
-	}
-	if namespace.Labels[agentNamespaceLabel] != "true" {
-		return false, errNamespaceNotListed
-	}
-	return true, nil
+	owner, _ := s.namespaces.ownerOf(namespace)
+	return owner == "", nil
 }
 
 // review asks the API server whether the person may do access in namespace.
@@ -157,5 +139,5 @@ func review(ctx context.Context, authorize authorizer.Authorizer, access authori
 	case err != nil:
 		return refused(errDependencyUnavailable, "access review failed: "+statusReason(err))
 	}
-	return refused(errListingDenied, "access review denied "+access.Verb+" on mcpservers")
+	return refused(errListingDenied, "access review denied "+access.Verb+" on "+access.Resource)
 }

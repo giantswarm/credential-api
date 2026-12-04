@@ -2,9 +2,11 @@ package credential
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -135,4 +137,57 @@ func TestChartLetsTheServiceKeepFilesByNameWithinAQuota(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "264", hard["count/secrets"], "two lifetimes of files at full capacity, and room for the release's own Secrets")
 	require.Equal(t, "4096", hard["count/configmaps"])
+}
+
+// chartService decodes the service configuration the chart renders.
+func chartService(t *testing.T, objects map[string]*unstructured.Unstructured) Config {
+	t.Helper()
+	raw, _, err := unstructured.NestedString(objects["ConfigMap/credential-api-config"].Object, "data", "config.json")
+	require.NoError(t, err)
+	var rendered struct {
+		Service Config `json:"service"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &rendered))
+	return rendered.Service
+}
+
+// ownerUIDValidation is the admission policy's expression that compares the owner UID, if any.
+func ownerUIDValidation(t *testing.T, objects map[string]*unstructured.Unstructured) string {
+	t.Helper()
+	validations, _, err := unstructured.NestedSlice(objects["ValidatingAdmissionPolicy/agent-platform-credential-api-credential-target"].Object, "spec", "validations")
+	require.NoError(t, err)
+	for _, validation := range validations {
+		if expression := validation.(map[string]any)["expression"].(string); strings.Contains(expression, organizationUIDAnnotation) {
+			return expression
+		}
+	}
+	return ""
+}
+
+func TestChartRendersTheServedNamespaces(t *testing.T) {
+	objects, output, err := renderChart(t, "--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`, "--set", "ownerLabels.name=owners.example.test/name", "--set", "ownerLabels.uid=owners.example.test/uid", "--set", "listingAccess.group=example.test", "--set", "listingAccess.resource=widgets", "--set", "listingAccess.verb=list", "--set", "listingAccess.unownedVerb=update")
+	require.NoError(t, err, output)
+	configuration := chartService(t, objects)
+	namespaces, err := newServedNamespaces(configuration)
+	require.NoError(t, err)
+	require.Equal(t, "served.example.test/credentials=true", namespaces.selector.String())
+	require.Equal(t, OwnerLabels{Name: "owners.example.test/name", UID: "owners.example.test/uid"}, namespaces.owner)
+	require.Equal(t, ListingAccess{Group: "example.test", Resource: "widgets", Verb: "list", UnownedVerb: "update"}, namespaces.access)
+	require.Contains(t, ownerUIDValidation(t, objects), "namespaceObject.metadata.labels['owners.example.test/uid']")
+
+	objects, output, err = renderChart(t)
+	require.NoError(t, err, output)
+	configuration = chartService(t, objects)
+	require.Nil(t, configuration.NamespaceSelector)
+	require.True(t, configuration.Tenancy)
+	_, err = newServedNamespaces(configuration)
+	require.NoError(t, err, "the default values keep the deprecated tenancy")
+	require.Contains(t, ownerUIDValidation(t, objects), "namespaceObject.metadata.labels['agent-platform.giantswarm.io/organization-uid']")
+
+	objects, output, err = renderChart(t, "--set", "tenancy=false")
+	require.NoError(t, err, output)
+	require.Empty(t, ownerUIDValidation(t, objects), "a namespace without owner labels has no owner UID to compare")
+
+	_, output, err = renderChart(t, "--set-json", `namespaceSelector="served"`)
+	require.Error(t, err, output)
 }

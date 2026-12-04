@@ -11,6 +11,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 func (f *protocolFixture) signInForListing(t *testing.T, client *http.Client, namespace, subject string) (int, []byte) {
@@ -180,13 +182,21 @@ func TestCredentialListing(t *testing.T) {
 }
 
 func TestThePlatformPublicNamespaceIsListedToWhoeverMayUpdateItsConnectors(t *testing.T) {
-	f := protocolSetup(t)
+	f := protocolSetup(t, func(configuration *Config) {
+		configuration.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{testServedLabel: "true"}}
+		configuration.OwnerLabels = OwnerLabels{Name: testOwnerLabel, UID: testOwnerUIDLabel}
+		configuration.ListingAccess = testListingAccess
+	})
 	f.installConsumerKinds(t)
-	for name, labels := range map[string]map[string]string{"public-agents": {agentNamespaceLabel: "true"}, "components": nil} {
+	for name, labels := range map[string]map[string]string{
+		"public-agents": {testServedLabel: "true"},
+		"owned":         {testServedLabel: "true", testOwnerLabel: "example", testOwnerUIDLabel: "owner-uid"},
+		"components":    {testOwnerLabel: "example", testOwnerUIDLabel: "owner-uid"},
+	} {
 		_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		for role, verbs := range map[string][]string{"viewer": {"list"}, "admin": {"list", "update"}} {
-			_, err := f.admin.RbacV1().Roles(name).Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: role}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"muster.giantswarm.io"}, Resources: []string{"mcpservers"}, Verbs: verbs}}}, metav1.CreateOptions{})
+			_, err := f.admin.RbacV1().Roles(name).Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: role}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{testListingAccess.Group}, Resources: []string{testListingAccess.Resource}, Verbs: verbs}}}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			_, err = f.admin.RbacV1().RoleBindings(name).Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:" + role}}}, metav1.CreateOptions{})
 			require.NoError(t, err)
@@ -198,7 +208,9 @@ func TestThePlatformPublicNamespaceIsListedToWhoeverMayUpdateItsConnectors(t *te
 	}{
 		{"public-agents", "admin", http.StatusOK},
 		{"public-agents", "viewer", http.StatusForbidden},
+		{"owned", "viewer", http.StatusOK},
 		{"components", "admin", http.StatusNotFound},
+		{"tenant", "admin", http.StatusForbidden},
 	} {
 		t.Run(test.namespace+" as "+test.subject, func(t *testing.T) {
 			client := f.client(t)
@@ -210,4 +222,11 @@ func TestThePlatformPublicNamespaceIsListedToWhoeverMayUpdateItsConnectors(t *te
 			}
 		})
 	}
+	t.Run("seeding follows the selector", func(t *testing.T) {
+		f.service.lists.seed(t.Context())
+		for namespace, seeded := range map[string]bool{"public-agents": true, "owned": true, "components": false, "tenant": false} {
+			_, err := f.admin.CoreV1().ConfigMaps(namespace).Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{})
+			require.Equal(t, seeded, err == nil, namespace)
+		}
+	})
 }

@@ -372,6 +372,8 @@ func noticeFor(err error) notice {
 		return notice{Title: "Too many sign-ins right now", Description: "Wait a minute, then open the link again."}
 	case errors.Is(err, errMalformedRequest):
 		return notice{Title: "This link does not work", Description: "Open the link you were sent again, without changing it."}
+	case errors.Is(err, errNamespaceNotServed):
+		return notice{Title: "This namespace is not served", Description: "Credentials cannot be saved in this namespace for this organization. " + startAgain}
 	case errors.Is(err, errOperationChanged):
 		return notice{Title: "This request changed", Description: "Its namespace changed after the request was made. " + startAgain}
 	case errors.Is(err, errNoSession):

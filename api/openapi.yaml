@@ -76,7 +76,7 @@ components:
           description: Namespace of the Secret.
           type: string
         organization:
-          description: The organization that owns the namespace; empty when tenancy is off.
+          description: The owner of the namespace, as its owner label names it; empty for a namespace without an owner.
           type: string
         person:
           $ref: "#/components/schemas/Person"
@@ -185,7 +185,7 @@ components:
           description: Namespace of the Secret.
           type: string
         organization:
-          description: The organization that owns the namespace; empty when tenancy is off.
+          description: The owner of the namespace, as its owner label names it; empty for a namespace without an owner.
           type: string
         person:
           $ref: "#/components/schemas/Person"
@@ -487,7 +487,7 @@ openapi: 3.1.0
 paths:
   /credentials/api/v1/namespaces/{namespace}/credentials:
     get:
-      description: Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.
+      description: Answers a person whose SelfSubjectAccessReview allows the installation's listing access in a served namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.
       operationId: listCredentials
       parameters:
         - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
