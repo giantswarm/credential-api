@@ -11,6 +11,8 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/giantswarm/credential-api/client"
 )
 
 func (f *protocolFixture) list(t *testing.T, namespace string) map[string]string {
@@ -34,21 +36,51 @@ func TestCredentialDestinationList(t *testing.T) {
 	f := protocolSetup(t)
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
 
-	t.Run("a save in a namespace without its list is refused and writes nothing", func(t *testing.T) {
+	t.Run("an open in a namespace without its list is refused and creates no operation", func(t *testing.T) {
 		logged := auditLog(t)
 		f.servedNamespace(t, "unlisted", false, "models")
+		models := f.managerClient(t, f.managerToken)
 		creation := f.request("unlisted", "alice")
 		creation.Namespace = "unlisted"
+		_, err := models.Open(t.Context(), clientRequest(t, creation))
+		require.ErrorIs(t, err, client.ErrDestinationListMissing)
+		var problem *client.Error
+		require.ErrorAs(t, err, &problem)
+		require.Equal(t, http.StatusConflict, problem.Status)
+		require.Equal(t, destinationListMissingType, problem.Type)
+		refusals := logged("", string(outcomeRefusedManager))
+		require.Equal(t, "destination list missing", refusals[len(refusals)-1]["reason"])
+		id := identifier(f.service.configuration.IdentifierKey, managerIdentity, creation)
+		_, err = f.service.store.read(t.Context(), id)
+		require.ErrorIs(t, err, errOperationGone, "no pending operation is left behind")
+		_, err = f.admin.CoreV1().ConfigMaps("unlisted").Get(t.Context(), defaultDestinationList, metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "credential-api never creates a list")
+
+		f.createList(t, "unlisted")
+		opened, err := models.Open(t.Context(), clientRequest(t, creation))
+		require.NoError(t, err)
+		saved, err := f.saveAs(t, "alice", opened.ID, values)
+		require.NoError(t, err)
+		require.Equal(t, complete, saved.State)
+		require.Equal(t, map[string]string{saved.Secret: "https://provider.example.test"}, f.list(t, "unlisted"))
+	})
+
+	t.Run("a save after the list was deleted is refused and writes nothing", func(t *testing.T) {
+		logged := auditLog(t)
+		f.servedNamespace(t, "deleted-list", true, "models")
+		creation := f.request("deleted-list", "alice")
+		creation.Namespace = "deleted-list"
 		applied := f.open(t, creation)
-		creation.RequestID, creation.Mode, creation.Recipients = "unlisted-commit", modeCommit, []string{f.commitKey.Recipient().String()}
+		creation.RequestID, creation.Mode, creation.Recipients = "deleted-list-commit", modeCommit, []string{f.commitKey.Recipient().String()}
 		committed := f.open(t, creation)
+		require.NoError(t, f.admin.CoreV1().ConfigMaps("deleted-list").Delete(t.Context(), defaultDestinationList, metav1.DeleteOptions{}))
 		for _, id := range []string{applied.ID, committed.ID} {
 			_, err := f.saveAs(t, "alice", id, values)
 			require.ErrorIs(t, err, errDestinationListMissing)
 			stored, err := f.service.store.read(t.Context(), id)
 			require.NoError(t, err)
-			require.Equal(t, pending, stored.State, "the person can save once the platform created the list")
-			_, err = f.admin.CoreV1().Secrets("unlisted").Get(t.Context(), stored.Name, metav1.GetOptions{})
+			require.Equal(t, pending, stored.State, "the person can save once the platform created the list again")
+			_, err = f.admin.CoreV1().Secrets("deleted-list").Get(t.Context(), stored.Name, metav1.GetOptions{})
 			require.True(t, apierrors.IsNotFound(err), "no Secret without its list")
 			_, err = f.admin.CoreV1().Secrets("agent-platform-credential-api").Get(t.Context(), fileName(id), metav1.GetOptions{})
 			require.True(t, apierrors.IsNotFound(err), "no encrypted file without its list")
@@ -56,8 +88,6 @@ func TestCredentialDestinationList(t *testing.T) {
 			refusals := logged(id, string(outcomeRefused))
 			require.Equal(t, "destination list missing", refusals[len(refusals)-1]["reason"])
 		}
-		_, err := f.admin.CoreV1().ConfigMaps("unlisted").Get(t.Context(), defaultDestinationList, metav1.GetOptions{})
-		require.True(t, apierrors.IsNotFound(err), "credential-api never creates a list")
 
 		client := f.client(t)
 		f.login(t, client, f.standalone.URL, applied.ID, "alice")
@@ -67,11 +97,10 @@ func TestCredentialDestinationList(t *testing.T) {
 		require.Contains(t, string(body), destinationListMissingType)
 		require.NotContains(t, string(body), sentinel)
 
-		f.createList(t, "unlisted")
+		f.createList(t, "deleted-list")
 		saved, err := f.saveAs(t, "alice", applied.ID, values)
 		require.NoError(t, err)
 		require.Equal(t, complete, saved.State)
-		require.Equal(t, map[string]string{saved.Secret: "https://provider.example.test"}, f.list(t, "unlisted"))
 		saved, err = f.commitSave(t, f.service, "alice", committed.ID, values)
 		require.NoError(t, err)
 		require.Equal(t, complete, saved.State)

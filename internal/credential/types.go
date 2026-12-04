@@ -56,9 +56,9 @@ var (
 	// errNamespaceNotServed answers a creation in a namespace the namespace selector does not
 	// select.
 	errNamespaceNotServed = errors.New("credential-api does not serve this namespace")
-	// errDestinationListMissing answers a save in a namespace without its destination list, which
-	// credential-api never creates.
-	errDestinationListMissing = errors.New("the namespace has no destination list; the platform must create it before a credential can be saved there")
+	// errDestinationListMissing answers an open or a save in a namespace without its destination
+	// list, which credential-api never creates.
+	errDestinationListMissing = errors.New("the namespace has no destination list; the platform must create it before credentials can be requested or saved there")
 	// errNoSession answers a browser request without a valid session: none, an expired or
 	// unreadable one, or a sign-in flow that did not complete.
 	errNoSession = errors.New("not signed in; open the link you were sent to sign in")

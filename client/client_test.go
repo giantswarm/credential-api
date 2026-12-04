@@ -65,13 +65,16 @@ func TestClientSendsTheTokenAndReadsProblems(t *testing.T) {
 	}
 }
 
-func TestOpenInAnUnservedNamespaceIsErrNamespaceNotServed(t *testing.T) {
+func TestOpenRefusalsMatchTheirProblemTypes(t *testing.T) {
 	for name, test := range map[string]struct {
-		status    int
-		body      string
-		notServed bool
+		status      int
+		body        string
+		notServed   bool
+		listMissing bool
 	}{
 		"the unserved namespace's problem type": {status: http.StatusBadRequest, body: `{"type":"` + namespaceNotServedType + `","status":400,"detail":"not served"}`, notServed: true},
+		"the missing list's problem type":       {status: http.StatusConflict, body: `{"type":"` + destinationListMissingType + `","status":409,"detail":"no list"}`, listMissing: true},
+		"another conflict":                      {status: http.StatusConflict, body: `{"status":409,"detail":"changed"}`},
 		"another bad request":                   {status: http.StatusBadRequest, body: `{"status":400,"detail":"invalid credential request"}`},
 		"about:blank":                           {status: http.StatusBadRequest, body: `{"type":"about:blank","status":400}`},
 		"a not found":                           {status: http.StatusNotFound, body: `{"status":404}`},
@@ -94,6 +97,9 @@ func TestOpenInAnUnservedNamespaceIsErrNamespaceNotServed(t *testing.T) {
 			}
 			if errors.Is(err, ErrNamespaceNotServed) != test.notServed {
 				t.Fatalf("errors.Is(%v, ErrNamespaceNotServed) = %v", err, !test.notServed)
+			}
+			if errors.Is(err, ErrDestinationListMissing) != test.listMissing {
+				t.Fatalf("errors.Is(%v, ErrDestinationListMissing) = %v", err, !test.listMissing)
 			}
 			if errors.Is(err, ErrNotFound) != (test.status == http.StatusNotFound) {
 				t.Fatalf("errors.Is(%v, ErrNotFound) mismatched", err)

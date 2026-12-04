@@ -243,6 +243,11 @@ func (s *Service) open(ctx context.Context, manager Manager, request Create) (*S
 	if err != nil {
 		return nil, err
 	}
+	// The manager learns of a missing list before the person is sent anywhere; the save checks
+	// again because the list can be deleted in between.
+	if err := s.lists.exists(ctx, request.Namespace); err != nil {
+		return nil, err
+	}
 	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager.Name, request), Name: secretName(request), Manager: manager.Name, ManagerGroups: manager.Groups, NamespaceUID: namespaceUID, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
 	operation, err = s.store.prepare(ctx, operation)
 	if err != nil {
