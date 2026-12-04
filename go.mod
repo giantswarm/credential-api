@@ -9,7 +9,7 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/getsops/sops/v3 v3.13.3
-	github.com/giantswarm/gitops-commit v0.13.0
+	github.com/giantswarm/gitops-commit v0.15.1
 	github.com/giantswarm/mcp-oauth v1.26.3
 	github.com/giantswarm/mcp-toolkit v0.18.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.2.0
@@ -28,11 +28,7 @@ require (
 	sigs.k8s.io/yaml v1.6.0
 )
 
-require (
-	github.com/google/go-github/v93 v93.0.0 // indirect
-	github.com/google/go-querystring v1.2.0 // indirect
-	github.com/pandatix/go-abnf v0.5.5 // indirect
-)
+require github.com/pandatix/go-abnf v0.5.5 // indirect
 
 require (
 	cel.dev/expr v0.25.3 // indirect

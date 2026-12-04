@@ -12,7 +12,8 @@ import (
 
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 	"github.com/getsops/sops/v3/decrypt"
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/require"
@@ -272,8 +273,8 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.NoError(t, yaml.Unmarshal(plain, &secret))
 		require.Equal(t, sentinel, string(secret.Data["client_secret"]))
 
-		repository := commit.Repository{Owner: "giantswarm", Name: "installation-gitops"}
-		reader := commit.NewFake()
+		repository := forge.Repository{Owner: "giantswarm", Name: "installation-gitops"}
+		reader := forgetest.NewRemote()
 		reader.AddBranch(repository, "main", map[string][]byte{layout.SOPSConfigFile: []byte("creation_rules:\n  - path_regex: .*-secret\\.enc\\.yaml$\n    encrypted_regex: ^(data|stringData)$\n    age: " + f.commitKey.Recipient().String() + "\n")})
 		directory := layout.Directory{Location: provenance.Location{Repository: repository, Branch: "main", Directory: "management-clusters/protocol/organizations/example"}, Name: "model-manager"}
 		path := directory.ObjectFile("Secret", f.name(t, opened.ID))
