@@ -35,6 +35,13 @@ components:
     Confirmation:
       additionalProperties: false
       properties:
+        action:
+          description: enter creates a new Secret; replace writes new values over an existing one; allow keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields.
+          enum:
+            - enter
+            - replace
+            - allow
+          type: string
         actor:
           $ref: "#/components/schemas/Actor"
           description: The agent acting for the person, as verified by the manager.
@@ -51,15 +58,12 @@ components:
         description:
           description: Shown as plain text, labelled with the manager, at most 2048 characters.
           type: string
-        destinationsOnly:
-          description: "Keep the existing Secret's value and only allow the consumers' destinations for it: no fields, replace implied. The person's save adds the destinations to the namespace's credential-destinations list; the page says the credential will also be sent there."
-          type: boolean
         expiresAt:
           format: date-time
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for; empty with destinationsOnly.
+          description: The values to ask for; empty with action allow.
         id:
           description: Operation ID.
           type: string
@@ -73,10 +77,7 @@ components:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
         namespace:
-          description: Namespace of the Secret.
-          type: string
-        organization:
-          description: The owner of the namespace, as its owner label names it; empty for a namespace without an owner.
+          description: Namespace of the Secret; the installation's namespace selector must select it.
           type: string
         person:
           $ref: "#/components/schemas/Person"
@@ -88,14 +89,11 @@ components:
           type:
             - array
             - "null"
-        replace:
-          description: Replace an existing Secret instead of creating one.
-          type: boolean
         requestId:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret; must start with one of the manager's prefixes. A new credential's name is this stem, at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; a replacement or destinationsOnly names the existing Secret.
+          description: Name of the Secret. With action enter it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and allow name the existing Secret.
           type: string
         state:
           enum:
@@ -121,6 +119,7 @@ components:
         - namespace
         - secret
         - mode
+        - action
         - consumers
       type: object
     ConfirmationOutputBody:
@@ -139,17 +138,17 @@ components:
       additionalProperties: false
       properties:
         destinations:
-          description: "Destinations declared by the consumer: normalized HTTPS origins, provider:<Name> or endpoint:<organization>. An empty destination means no origin can be derived."
+          description: "Where the consumer sends the Secret, 1 to 64, opaque to credential-api: each 1 to 512 printable ASCII characters without whitespace or comma, stored and shown as given."
           items:
             type: string
           type:
             - array
             - "null"
         kind:
-          description: Kind of the consumer object referencing the Secret, at most 128 characters.
+          description: Kind of the consumer object referencing the Secret, 1 to 128 printable ASCII characters without whitespace.
           type: string
         name:
-          description: Name of the consumer object, at most 253 characters.
+          description: Name of the consumer object, 1 to 253 printable ASCII characters without whitespace.
           type: string
       required:
         - kind
@@ -159,6 +158,13 @@ components:
     Create:
       additionalProperties: false
       properties:
+        action:
+          description: enter creates a new Secret; replace writes new values over an existing one; allow keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields.
+          enum:
+            - enter
+            - replace
+            - allow
+          type: string
         actor:
           $ref: "#/components/schemas/Actor"
           description: The agent acting for the person, as verified by the manager.
@@ -172,20 +178,14 @@ components:
         description:
           description: Shown as plain text, labelled with the manager, at most 2048 characters.
           type: string
-        destinationsOnly:
-          description: "Keep the existing Secret's value and only allow the consumers' destinations for it: no fields, replace implied. The person's save adds the destinations to the namespace's credential-destinations list; the page says the credential will also be sent there."
-          type: boolean
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for; empty with destinationsOnly.
+          description: The values to ask for; empty with action allow.
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
         namespace:
-          description: Namespace of the Secret.
-          type: string
-        organization:
-          description: The owner of the namespace, as its owner label names it; empty for a namespace without an owner.
+          description: Namespace of the Secret; the installation's namespace selector must select it.
           type: string
         person:
           $ref: "#/components/schemas/Person"
@@ -197,14 +197,11 @@ components:
           type:
             - array
             - "null"
-        replace:
-          description: Replace an existing Secret instead of creating one.
-          type: boolean
         requestId:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret; must start with one of the manager's prefixes. A new credential's name is this stem, at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; a replacement or destinationsOnly names the existing Secret.
+          description: Name of the Secret. With action enter it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and allow name the existing Secret.
           type: string
       required:
         - requestId
@@ -212,45 +209,38 @@ components:
         - namespace
         - secret
         - mode
+        - action
         - consumers
       type: object
     CredentialEntry:
       additionalProperties: false
       properties:
-        consumers:
-          description: Current MCPServer, EgressPolicy and ModelConfig objects referencing the credential, with destinations derived from their specs.
-          items:
-            $ref: "#/components/schemas/Consumer"
-          type:
-            - array
-            - "null"
         destinations:
-          description: Destinations allowed by the namespace's credential-destinations entry, not OAuth resource indicators or token audiences.
+          description: Destinations the entry allows, as stored, not OAuth resource indicators or token audiences.
           items:
             type: string
           type:
             - array
             - "null"
         secret:
-          description: Secret name registered in credential-destinations; the Secret's existence is not checked.
+          description: Secret name registered in the namespace's destination list; the Secret's existence is not checked.
           type: string
       required:
         - secret
         - destinations
-        - consumers
       type: object
     CredentialListing:
       additionalProperties: false
       properties:
         entries:
-          description: Registered credential entries, sorted by Secret name. No values are returned.
+          description: The destination list's entries, sorted by Secret name. No values are returned.
           items:
             $ref: "#/components/schemas/CredentialEntry"
           type:
             - array
             - "null"
         namespace:
-          description: The organization namespace.
+          description: The namespace.
           type: string
       required:
         - namespace
@@ -311,6 +301,13 @@ components:
     Field:
       additionalProperties: false
       properties:
+        contentMediaType:
+          description: "File fields only: application/json requires the file to be JSON."
+          enum:
+            - application/json
+          type: string
+        contentSchema:
+          description: "File fields with contentMediaType application/json only: a JSON Schema 2020-12 the file's JSON must match, at most 16 KiB, without references to other documents."
         description:
           description: Help text shown on the form, at most 2048 characters.
           type: string
@@ -321,9 +318,6 @@ components:
           type:
             - array
             - "null"
-        format:
-          description: "File fields only: google-service-account checks a Google service account key."
-          type: string
         maxLength:
           description: String and file fields only, at most 65536.
           format: int64
@@ -414,7 +408,7 @@ components:
       additionalProperties: false
       properties:
         destinations:
-          description: A complete operation's entry in the namespace's credential-destinations list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret.
+          description: A complete operation's entry in the namespace's destination list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret.
           items:
             type: string
           type:
@@ -436,9 +430,6 @@ components:
           type: string
         mode:
           description: The operation's mode.
-          enum:
-            - apply
-            - commit
           type: string
         secret:
           description: "A complete operation's Secret: a new credential's name with its random suffix."
@@ -469,16 +460,16 @@ components:
       name: __Host-credential-session
       type: apiKey
     managerToken:
-      description: ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. The account must be listed in the chart's managers and may only name Secrets under its own prefixes.
+      description: ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. Kubernetes RBAC must allow the account create on credential.giantswarm.io operations in the operation's namespace.
       scheme: bearer
       type: http
 info:
   description: |-
-    Write-only credential entry for the Giant Swarm Agent Platform.
+    Write-only credential entry into Kubernetes Secrets.
 
-    A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts them for the installation's SOPS key and hands the encrypted file to the manager for a pull request. Managers, MCP clients and the portal backend only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
+    A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts them for the installation's SOPS key and hands the encrypted file to the manager for a pull request. Managers and whatever they serve only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
-    Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. People use /credentials on credential-api's own host, with the service's own sign-in session: the portal opens the page in a popup, MCP clients through URL elicitation, and the CLI in the browser. A portal login or bearer token is not accepted.
+    Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
 
     Errors are RFC 9457 problem details.
   title: credential-api
@@ -487,7 +478,7 @@ openapi: 3.1.0
 paths:
   /credentials/api/v1/namespaces/{namespace}/credentials:
     get:
-      description: Answers a person whose SelfSubjectAccessReview allows the installation's listing access in a served namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.
+      description: Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Entries come from the namespace's destination list ConfigMap. No Secret or other object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.
       operationId: listCredentials
       parameters:
         - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
@@ -498,12 +489,12 @@ paths:
             enum:
               - "1"
             type: string
-        - description: Organization namespace.
+        - description: Namespace.
           in: path
           name: namespace
           required: true
           schema:
-            description: Organization namespace.
+            description: Namespace.
             maxLength: 63
             type: string
       responses:
@@ -551,7 +542,7 @@ paths:
           description: Service Unavailable
       security:
         - browserSession: []
-      summary: Registered credential entries and their consumers, never values.
+      summary: The namespace's destination list entries, never values.
       tags:
         - browser
   /credentials/api/v1/operations/{id}:

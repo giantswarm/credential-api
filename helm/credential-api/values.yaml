@@ -11,30 +11,13 @@ installation: ""
 credentialOrigin: ""
 audience: credential-api
 # The namespaces credential-api serves, a LabelSelector on the Namespace's labels: it opens
-# operations, keeps credential-destinations lists and lists credentials only there
-# (kubernetes.io/metadata.name selects a namespace by name). It must select something. null
-# derives all three settings below from the deprecated tenancy and platformNamespace.
+# operations and lists credentials only there (kubernetes.io/metadata.name selects a namespace by
+# name). Required, and it must not select every namespace.
 namespaceSelector: null  # @schema anyOf: [{type: "null"}, {$ref: "$k8s/_definitions.json#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector"}]
-# Namespace labels naming a served namespace's owner and the owner's UID. A creation in a namespace
-# with the owner label must name that owner in organization, and the namespace must carry the UID
-# label; a namespace without it takes creations without organization only. Empty: no owners.
-ownerLabels:
-  name: ""
-  uid: ""
-# The SelfSubjectAccessReview with the person's token that decides who sees a served namespace's
-# credentials: verb on group/resource in the namespace, and also unownedVerb, when set, in a
-# namespace without an owner.
-listingAccess:
-  group: ""
-  resource: ""
-  verb: ""
-  unownedVerb: ""
-# Deprecated: used only while namespaceSelector is null. tenancy serves the namespaces carrying
-# agent-platform's organization label, owned by that organization; without it only
-# platformNamespace is served.
-tenancy: true
-platformNamespace: kagent
-managers: {}  # @schema additionalProperties: {type: array, items: {type: string}, minItems: 1}
+# The ConfigMap in each served namespace that holds where each credential may be sent. The platform
+# creates it; credential-api only changes the key of the Secret a person saves, and refuses a save
+# in a namespace without it.
+destinationList: credential-destinations  # @schema pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
 operationCapacity: 256
 # Commit mode encrypts a secret for a pull request the manager opens. recipients are the age public
 # keys it may encrypt for, today the installation's SOPS key, two during a rotation. Empty refuses

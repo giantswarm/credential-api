@@ -21,8 +21,8 @@ import (
 // manager's, expired, or a file that is acknowledged or not waiting.
 var ErrNotFound = errors.New("credential-api: not found")
 
-// ErrNamespaceNotServed is the refusal of an operation in a namespace credential-api does not serve,
-// or for another organization than the namespace's.
+// ErrNamespaceNotServed is the refusal of an operation in a namespace the installation's namespace
+// selector does not select.
 var ErrNamespaceNotServed = errors.New("credential-api: namespace not served")
 
 const namespaceNotServedType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"

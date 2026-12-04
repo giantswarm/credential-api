@@ -25,11 +25,11 @@ func (s *Service) writer(token string, operation *Operation) (writer, error) {
 	switch {
 	case err != nil:
 		return nil, err
-	case operation.Mode == modeCommit && operation.DestinationsOnly:
+	case operation.Mode == modeCommit && operation.allows():
 		return &commitDestinations{secretWrite: apply}, nil
 	case operation.Mode == modeCommit:
 		return &commitWrite{secretWrite: apply, store: s.store}, nil
-	case operation.DestinationsOnly:
+	case operation.allows():
 		return &destinationWrite{secretWrite: apply}, nil
 	}
 	return apply, nil
@@ -47,7 +47,7 @@ type commitWrite struct {
 
 func (w *commitWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	err := w.review(ctx, "create")
-	if err == nil || !w.operation.Replace || !errors.Is(err, errSecretWriteDenied) {
+	if err == nil || !w.operation.replaces() || !errors.Is(err, errSecretWriteDenied) {
 		return false, err
 	}
 	return false, w.review(ctx, "update")
@@ -81,9 +81,9 @@ func (w *commitWrite) rights(ctx context.Context, data map[string][]byte) error 
 	switch {
 	case err == nil:
 		return nil
-	case apierrors.IsAlreadyExists(err) && !w.operation.Replace:
+	case apierrors.IsAlreadyExists(err) && !w.operation.replaces():
 		return refused(errSecretExists, "Secret exists and the request does not replace it")
-	case apierrors.IsAlreadyExists(err), apierrors.IsForbidden(err) && w.operation.Replace:
+	case apierrors.IsAlreadyExists(err), apierrors.IsForbidden(err) && w.operation.replaces():
 		_, updateErr := w.secrets.Update(ctx, w.secret(data), metav1.UpdateOptions{DryRun: dryRun})
 		if updateErr == nil {
 			return nil
@@ -139,7 +139,7 @@ func sameRecipients(a, b []string) bool {
 
 // commitDestinations only allows new destinations in commit mode: the person's save checks they
 // may update the Secret, and the manager commits the entry, joined with the one the cluster's list
-// holds, for the organization's Flux to apply. Nothing is written or kept.
+// holds, for GitOps to apply. Nothing is written or kept.
 type commitDestinations struct {
 	*secretWrite
 }

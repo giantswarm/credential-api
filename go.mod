@@ -16,6 +16,7 @@ require (
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/prometheus/client_golang v1.25.0
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/stretchr/testify v1.12.1
 	github.com/valkey-io/valkey-go v1.0.80
 	golang.org/x/oauth2 v0.38.0
@@ -91,7 +92,6 @@ require (
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e // indirect
 	github.com/giantswarm/credential-api/client v0.3.0
-	github.com/giantswarm/credential-api/destinations v0.0.0-00010101000000-000000000000
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-openapi/jsonpointer v1.0.0 // indirect
@@ -196,5 +196,3 @@ require (
 )
 
 replace github.com/giantswarm/credential-api/client => ./client
-
-replace github.com/giantswarm/credential-api/destinations => ./destinations

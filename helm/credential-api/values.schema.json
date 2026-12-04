@@ -113,6 +113,10 @@
         "credentialOrigin": {
             "type": "string"
         },
+        "destinationList": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"
+        },
         "existingSecret": {
             "type": "string"
         },
@@ -214,36 +218,8 @@
         "installation": {
             "type": "string"
         },
-        "listingAccess": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "group": {
-                    "type": "string"
-                },
-                "resource": {
-                    "type": "string"
-                },
-                "unownedVerb": {
-                    "type": "string"
-                },
-                "verb": {
-                    "type": "string"
-                }
-            }
-        },
         "managementCluster": {
             "type": "string"
-        },
-        "managers": {
-            "type": "object",
-            "additionalProperties": {
-                "type": "array",
-                "items": {
-                    "type": "string"
-                },
-                "minItems": 1
-            }
         },
         "namespaceSelector": {
             "anyOf": [
@@ -287,21 +263,6 @@
         },
         "operationCapacity": {
             "type": "integer"
-        },
-        "ownerLabels": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "name": {
-                    "type": "string"
-                },
-                "uid": {
-                    "type": "string"
-                }
-            }
-        },
-        "platformNamespace": {
-            "type": "string"
         },
         "podAnnotations": {
             "type": "object",
@@ -389,9 +350,6 @@
         },
         "subscriptionID": {
             "type": "string"
-        },
-        "tenancy": {
-            "type": "boolean"
         },
         "valkey": {
             "type": "object",
