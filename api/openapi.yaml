@@ -139,17 +139,17 @@ components:
       additionalProperties: false
       properties:
         destinations:
-          description: "Every destination the object sends the credential to, 1 to 64: an HTTPS address, stored as its origin, provider:<Name> or endpoint:<organization>."
+          description: "Destinations declared by the consumer: normalized HTTPS origins, provider:<Name> or endpoint:<organization>. An empty destination means no origin can be derived."
           items:
             type: string
           type:
             - array
             - "null"
         kind:
-          description: Kind of the object that uses the Secret, at most 128 characters.
+          description: Kind of the consumer object referencing the Secret, at most 128 characters.
           type: string
         name:
-          description: Name of that object, at most 253 characters.
+          description: Name of the consumer object, at most 253 characters.
           type: string
       required:
         - kind
@@ -214,13 +214,38 @@ components:
         - mode
         - consumers
       type: object
-    Credentials:
+    CredentialEntry:
       additionalProperties: false
       properties:
-        credentials:
-          description: The namespace's credentials, by Secret name. Never a value.
+        consumers:
+          description: Current MCPServer, EgressPolicy and ModelConfig objects referencing the credential, with destinations derived from their specs.
           items:
-            $ref: "#/components/schemas/ListedCredential"
+            $ref: "#/components/schemas/Consumer"
+          type:
+            - array
+            - "null"
+        destinations:
+          description: Destinations allowed by the namespace's credential-destinations entry, not OAuth resource indicators or token audiences.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        secret:
+          description: Secret name registered in credential-destinations; the Secret's existence is not checked.
+          type: string
+      required:
+        - secret
+        - destinations
+        - consumers
+      type: object
+    CredentialListing:
+      additionalProperties: false
+      properties:
+        entries:
+          description: Registered credential entries, sorted by Secret name. No values are returned.
+          items:
+            $ref: "#/components/schemas/CredentialEntry"
           type:
             - array
             - "null"
@@ -229,7 +254,7 @@ components:
           type: string
       required:
         - namespace
-        - credentials
+        - entries
       type: object
     ErrorDetail:
       additionalProperties: false
@@ -353,31 +378,6 @@ components:
         - type
         - properties
         - additionalProperties
-      type: object
-    ListedCredential:
-      additionalProperties: false
-      properties:
-        consumers:
-          description: Current MCPServer, EgressPolicy and ModelConfig objects referencing the credential, with destinations derived from their specs.
-          items:
-            $ref: "#/components/schemas/Consumer"
-          type:
-            - array
-            - "null"
-        destinations:
-          description: Destinations allowed by the namespace's credential-destinations entry, not OAuth resource indicators or token audiences.
-          items:
-            type: string
-          type:
-            - array
-            - "null"
-        secret:
-          description: Secret name registered in credential-destinations; the Secret's existence is not checked.
-          type: string
-      required:
-        - secret
-        - destinations
-        - consumers
       type: object
     Person:
       additionalProperties: false
@@ -511,7 +511,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Credentials"
+                $ref: "#/components/schemas/CredentialListing"
           description: OK
         "400":
           content:
@@ -551,7 +551,7 @@ paths:
           description: Service Unavailable
       security:
         - browserSession: []
-      summary: A namespace's credentials and what uses each, never a value.
+      summary: Registered credential entries and their consumers, never values.
       tags:
         - browser
   /credentials/api/v1/operations/{id}:
@@ -848,9 +848,9 @@ paths:
       summary: OIDC redirect URI. Creates a browser session after validating the sign-in and, for an operation, its owner.
       tags:
         - browser
-  /credentials/list.js:
+  /credentials/listing.js:
     get:
-      operationId: listScript
+      operationId: listingScript
       responses:
         "200":
           content:
@@ -871,7 +871,7 @@ paths:
         - browser
   /credentials/namespaces/{namespace}:
     get:
-      operationId: credentialsPage
+      operationId: credentialListingPage
       parameters:
         - in: path
           name: namespace

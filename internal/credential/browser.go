@@ -60,10 +60,9 @@ type Browser struct {
 	sealer        *security.Encryptor
 	configuration BrowserConfig
 	signIns       *rate.Limiter
-	// listSignIns admits sign-ins that no operation binds. Anyone can start one, so they have a
-	// bucket of their own and cannot drain the one operation sign-ins need.
-	listSignIns *rate.Limiter
-	health      *health.Health
+	// Unbound listing sign-ins cannot consume the operation sign-in budget.
+	listingSignIns *rate.Limiter
+	health         *health.Health
 }
 
 type browserFlow struct {
@@ -72,23 +71,21 @@ type browserFlow struct {
 	Verifier  string `json:"verifier"`
 	Nonce     string `json:"nonce"`
 	Operation string `json:"operation"`
-	// Namespace is set instead of Operation for a sign-in to list the namespace's credentials.
+	// Exactly one of Operation and Namespace is set.
 	Namespace string    `json:"namespace,omitempty"`
 	Expires   time.Time `json:"expires"`
 }
 
-// signInAgain is the address that starts this flow's sign-in again.
-func (f browserFlow) signInAgain() string {
+func (f browserFlow) signInPath() string {
 	if f.Namespace != "" {
-		return listSignIn(f.Namespace)
+		return listingSignInPath(f.Namespace)
 	}
-	return signInAgain(f.Operation)
+	return operationSignInPath(f.Operation)
 }
 
-// next is where the browser goes once signed in.
-func (f browserFlow) next() string {
+func (f browserFlow) pagePath() string {
 	if f.Namespace != "" {
-		return listPath(f.Namespace)
+		return listingPagePath(f.Namespace)
 	}
 	return browserPrefix + "/" + f.Operation
 }
@@ -135,7 +132,7 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 	if err != nil {
 		return nil, fmt.Errorf("initialize browser session cache: %w", err)
 	}
-	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), listSignIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
+	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), listingSignIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
 	for _, origin := range []string{service.configuration.Origin} {
 		provider, err := dex.NewProvider(&dex.Config{IssuerURL: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: configuration.ClientSecret, RedirectURL: origin + browserPrefix + "/callback", Scopes: []string{"openid", "profile", "email", "groups", "audience:server:client_id:" + configuration.KubernetesAudience}, RootCAs: configuration.RootCAs})
 		if err != nil {
@@ -220,7 +217,6 @@ func validIDTokenClaims(claims *oidc.IDTokenClaims, clientID, kubernetesAudience
 	return claims.AuthorizedParty == clientID
 }
 
-// endSession deletes the session and returns the cookie that clears it in the browser.
 func (b *Browser) endSession(ctx context.Context, request *http.Request, origin string) *http.Cookie {
 	if value, ok := b.readCookie(request, origin, sessionCookie); ok {
 		_ = b.cache.Do(ctx, b.cache.B().Del().Key(cacheKey("session", origin, value)).Build()).Error()
@@ -300,7 +296,7 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 		return
 	}
 	if query.Has(namespaceParameter) && !query.Has(operationKey) {
-		b.listSignIn(writer, request, origin, query.Get(namespaceParameter))
+		b.signInForListing(writer, request, origin, query.Get(namespaceParameter))
 		return
 	}
 	operation := query.Get(operationKey)
@@ -325,29 +321,23 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 	b.startFlow(writer, request, browserFlow{Origin: origin, Operation: operation})
 }
 
-// listSignIn starts a sign-in to list a namespace's credentials. It makes no API call; whether the
-// person may see the namespace is reviewed when the list is read. Its bucket bounds the flows
-// kept in Valkey per replica to signIn.burst plus five minutes at signIn.rate.
-func (b *Browser) listSignIn(writer http.ResponseWriter, request *http.Request, origin, namespace string) {
+func (b *Browser) signInForListing(writer http.ResponseWriter, request *http.Request, origin, namespace string) {
 	if len(validation.IsDNS1123Label(namespace)) > 0 {
 		writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
 		return
 	}
-	if !b.listSignIns.Allow() {
+	if !b.listingSignIns.Allow() {
 		rateLimited(writer)
 		return
 	}
 	b.startFlow(writer, request, browserFlow{Origin: origin, Namespace: namespace})
 }
 
-// rateLimited answers a sign-in over its bucket, which refills at signIn.rate per second (RFC 6585,
-// RFC 9110 section 10.2.3).
 func rateLimited(writer http.ResponseWriter) {
 	writer.Header().Set("Retry-After", "1")
 	writeNotice(writer, errRateLimited, noticeFor(errRateLimited))
 }
 
-// startFlow keeps the flow for five minutes and sends the browser to the identity provider.
 func (b *Browser) startFlow(writer http.ResponseWriter, request *http.Request, flow browserFlow) {
 	origin := flow.Origin
 	flow.State, flow.Verifier, flow.Nonce, flow.Expires = randomToken(), oauth2.GenerateVerifier(), randomToken(), time.Now().Add(5*time.Minute)
@@ -376,7 +366,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	retry := func(err error) {
 		n := noticeFor(err)
-		n.SignIn = flow.signInAgain()
+		n.SignIn = flow.signInPath()
 		writeNotice(writer, err, n)
 	}
 	if flow.Origin != origin || !time.Now().Before(flow.Expires) || subtle.ConstantTimeCompare([]byte(flow.State), []byte(request.URL.Query().Get("state"))) != 1 || request.URL.Query().Get("code") == "" || request.URL.Query().Has("error") {
@@ -414,7 +404,6 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		return
 	}
 	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
-	// A list sign-in is bound to no operation: listing reviews the person's access instead.
 	if flow.Namespace == "" {
 		if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
 			b.service.refuse(request.Context(), nil, flow.Operation, session.Person, stepSignIn, err)
@@ -433,7 +422,7 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	}
 	b.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))
 	signIns.WithLabelValues("accepted").Inc()
-	http.Redirect(writer, request, origin+flow.next(), http.StatusSeeOther)
+	http.Redirect(writer, request, origin+flow.pagePath(), http.StatusSeeOther)
 }
 
 func (b *Browser) origin(request *http.Request) (string, bool) {

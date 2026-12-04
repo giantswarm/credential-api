@@ -41,9 +41,9 @@ func problem(err error) (int, string) {
 	switch {
 	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid):
 		status = http.StatusBadRequest
-	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errListDenied):
+	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errListingDenied):
 		status = http.StatusForbidden
-	case is(errOperationGone, errNotOrganization):
+	case is(errOperationGone, errNamespaceNotListed):
 		status = http.StatusNotFound
 	case is(errFilePreconditionRequired):
 		status = http.StatusPreconditionRequired
@@ -91,8 +91,8 @@ type namespacePath struct {
 	Namespace string `path:"namespace" doc:"Organization namespace." maxLength:"63"`
 }
 
-type credentialsOutput struct {
-	Body *Credentials
+type credentialListingOutput struct {
+	Body *CredentialListing
 }
 
 type statusOutput struct {
@@ -333,14 +333,14 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		return &scriptOutput{ContentType: "text/css; charset=utf-8", Body: []byte(style)}, nil
 	})
 	huma.Register(api, huma.Operation{
-		OperationID: "listScript", Method: http.MethodGet, Path: browserPrefix + "/list.js", Tags: browserTags,
+		OperationID: "listingScript", Method: http.MethodGet, Path: browserPrefix + "/listing.js", Tags: browserTags,
 		Summary:   "The credentials page's script.",
 		Responses: map[string]*huma.Response{"200": {Description: "Script.", Content: map[string]*huma.MediaType{javascriptContent: {}}}},
 	}, func(context.Context, *struct{}) (*scriptOutput, error) {
-		return &scriptOutput{ContentType: javascriptContent, Body: []byte(listScript)}, nil
+		return &scriptOutput{ContentType: javascriptContent, Body: []byte(listingScript)}, nil
 	})
 	huma.Register(api, huma.Operation{
-		OperationID: "credentialsPage", Method: http.MethodGet, Path: browserPrefix + "/namespaces/{namespace}", Tags: browserTags,
+		OperationID: "credentialListingPage", Method: http.MethodGet, Path: browserPrefix + "/namespaces/{namespace}", Tags: browserTags,
 		Summary:    "The page that lists a namespace's credentials.",
 		Parameters: []*huma.Param{{Name: namespaceParameter, In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}},
 		Responses: map[string]*huma.Response{
@@ -357,26 +357,26 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 				return
 			}
 			if _, err := b.session(request, origin); err != nil {
-				http.Redirect(writer, request, listSignIn(namespace), http.StatusSeeOther)
+				http.Redirect(writer, request, listingSignInPath(namespace), http.StatusSeeOther)
 				return
 			}
 			writer.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = writer.Write([]byte(listPage))
+			_, _ = writer.Write([]byte(listingPage))
 		}), nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "listCredentials", Method: http.MethodGet, Path: browserPrefix + "/api/v1/namespaces/{namespace}/credentials", Tags: browserTags,
-		Summary:     "A namespace's credentials and what uses each, never a value.",
+		Summary:     "Registered credential entries and their consumers, never values.",
 		Description: "Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
 		Security:    browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
-	}, func(ctx context.Context, input *namespacePath) (*credentialsOutput, error) {
+	}, func(ctx context.Context, input *namespacePath) (*credentialListingOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		credentials, err := b.service.Credentials(ctx, call.session.Person, call.session.Token, input.Namespace)
+		listing, err := b.service.ListCredentials(ctx, call.session.Person, call.session.Token, input.Namespace)
 		if err != nil {
 			return nil, b.browserError(call, err)
 		}
-		return &credentialsOutput{Body: credentials}, nil
+		return &credentialListingOutput{Body: listing}, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "signOut", Method: http.MethodPost, Path: browserPrefix + "/signout", Tags: browserTags,
@@ -416,7 +416,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			}
 			session, err := b.session(request, origin)
 			if err != nil {
-				http.Redirect(writer, request, signInAgain(id), http.StatusSeeOther)
+				http.Redirect(writer, request, operationSignInPath(id), http.StatusSeeOther)
 				return
 			}
 			body, status := page, http.StatusOK

@@ -9,6 +9,8 @@ The terms below describe this application's credential workflow.
 **Consumer**: An object that references a credential, with the destinations it declares for that credential.
 _Avoid_: User, which denotes a person in authorization protocols.
 
+**Credential reference**: A consumer's namespace-local Secret name and a declared destination for that credential.
+
 **Destination**: A recipient allowed by platform credential policy, expressed as an HTTPS origin, a provider identifier or an organization endpoint identifier. It is distinct from an OAuth resource indicator, token audience or issuer identifier.
 
 **Credential listing**: The registered credential entries and the current objects referencing each one. It contains no values or runtime usage history.

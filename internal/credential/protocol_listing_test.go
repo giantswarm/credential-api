@@ -12,23 +12,23 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func (f *protocolFixture) listLogin(t *testing.T, client *http.Client, namespace, subject string) (int, []byte) {
+func (f *protocolFixture) signInForListing(t *testing.T, client *http.Client, namespace, subject string) (int, []byte) {
 	t.Helper()
 	f.idp.mu.Lock()
 	f.idp.subject = subject
 	f.idp.mu.Unlock()
-	status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+listSignIn(namespace), nil, nil)
+	status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+listingSignInPath(namespace), nil, nil)
 	return status, body
 }
 
-func (f *protocolFixture) listCredentials(t *testing.T, client *http.Client, namespace string) (int, Credentials) {
+func (f *protocolFixture) listCredentials(t *testing.T, client *http.Client, namespace string) (int, CredentialListing) {
 	t.Helper()
 	status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/api/v1/namespaces/"+namespace+"/credentials", nil, readHeaders)
-	var credentials Credentials
+	var listing CredentialListing
 	if status == http.StatusOK {
-		require.NoError(t, json.Unmarshal(body, &credentials), string(body))
+		require.NoError(t, json.Unmarshal(body, &listing), string(body))
 	}
-	return status, credentials
+	return status, listing
 }
 
 func TestCredentialListing(t *testing.T) {
@@ -46,7 +46,7 @@ func TestCredentialListing(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.admin.RbacV1().RoleBindings("listing").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "viewer"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "viewer"}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:viewer"}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
-	model("legacy", map[string]any{"provider": "Anthropic", "apiKeySecret": "tenant-credential-legacy"}) // #nosec G101 -- Secret names, not credentials.
+	model("legacy", map[string]any{"provider": "Anthropic", "apiKeySecret": "tenant-credential-legacy"}) // #nosec G101 -- Secret names, not listing.
 	f.service.lists.seed(t.Context())
 
 	creation := f.request("listed", "alice")
@@ -61,17 +61,17 @@ func TestCredentialListing(t *testing.T) {
 		before := len(f.requests)
 		f.requestsMu.Unlock()
 		client := f.client(t)
-		status, body := f.listLogin(t, client, "listing", "viewer")
+		status, body := f.signInForListing(t, client, "listing", "viewer")
 		require.Equal(t, http.StatusOK, status)
 		require.Contains(t, string(body), "Organization credentials")
-		status, credentials := f.listCredentials(t, client, "listing")
+		status, listing := f.listCredentials(t, client, "listing")
 		require.Equal(t, http.StatusOK, status)
-		require.Equal(t, "listing", credentials.Namespace)
-		require.Len(t, credentials.Credentials, 2)
-		require.Equal(t, []ListedCredential{
-			{Secret: "tenant-credential-legacy", Destinations: []string{"provider:Anthropic"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "legacy", Destinations: []string{"provider:Anthropic"}}}}, // #nosec G101 -- Secret names, not credentials.
+		require.Equal(t, "listing", listing.Namespace)
+		require.Len(t, listing.Entries, 2)
+		require.Equal(t, []CredentialEntry{
+			{Secret: "tenant-credential-legacy", Destinations: []string{"provider:Anthropic"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "legacy", Destinations: []string{"provider:Anthropic"}}}}, // #nosec G101 -- Secret names, not listing.
 			{Secret: name, Destinations: []string{"https://provider.example.test"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}}}},
-		}, credentials.Credentials)
+		}, listing.Entries)
 		entries := auditEntries("", string(outcomeListed))
 		require.NotEmpty(t, entries)
 		require.Equal(t, "listing", entries[len(entries)-1]["namespace"])
@@ -95,18 +95,18 @@ func TestCredentialListing(t *testing.T) {
 		}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		client := f.client(t)
-		f.listLogin(t, client, "listing", "viewer")
-		status, credentials := f.listCredentials(t, client, "listing")
+		f.signInForListing(t, client, "listing", "viewer")
+		status, listing := f.listCredentials(t, client, "listing")
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, []Consumer{
 			{Kind: "MCPServer", Name: "connector", Destinations: []string{"https://issuer.example.test", "https://token.example.test"}},
 			{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}},
-		}, credentials.Credentials[1].Consumers)
+		}, listing.Entries[1].Consumers)
 	})
 
 	t.Run("someone who may not list the organization's connectors is refused", func(t *testing.T) {
 		client := f.client(t)
-		status, _ := f.listLogin(t, client, "listing", "mallory")
+		status, _ := f.signInForListing(t, client, "listing", "mallory")
 		require.Equal(t, http.StatusOK, status)
 		f.requestsMu.Lock()
 		before := len(f.requests)
@@ -130,10 +130,10 @@ func TestCredentialListing(t *testing.T) {
 
 	t.Run("a namespace that is not an organization's is not listed", func(t *testing.T) {
 		client := f.client(t)
-		f.listLogin(t, client, "managers", "viewer")
+		f.signInForListing(t, client, "managers", "viewer")
 		status, _ := f.listCredentials(t, client, "managers")
 		require.Equal(t, http.StatusForbidden, status, "access is reviewed before the namespace is read")
-		_, err := f.service.Credentials(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "viewer"}, f.idp.token(t, "viewer", ""), "Not_A_Namespace")
+		_, err := f.service.ListCredentials(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "viewer"}, f.idp.token(t, "viewer", ""), "Not_A_Namespace")
 		require.ErrorIs(t, err, errMalformedRequest)
 	})
 
@@ -141,14 +141,14 @@ func TestCredentialListing(t *testing.T) {
 		creation := f.request("listing-owner-check", "alice")
 		operation := f.open(t, creation)
 		client := f.client(t)
-		f.listLogin(t, client, "listing", "viewer")
+		f.signInForListing(t, client, "listing", "viewer")
 		status, _, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 	})
 
 	t.Run("membership is checked again for an existing session", func(t *testing.T) {
 		client := f.client(t)
-		f.listLogin(t, client, "listing", "viewer")
+		f.signInForListing(t, client, "listing", "viewer")
 		status, _ := f.listCredentials(t, client, "listing")
 		require.Equal(t, http.StatusOK, status)
 		require.NoError(t, f.admin.RbacV1().RoleBindings("listing").Delete(t.Context(), "viewer", metav1.DeleteOptions{}))

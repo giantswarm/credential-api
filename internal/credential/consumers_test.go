@@ -13,9 +13,9 @@ func consumer(apiVersion, kind, name string, spec map[string]any) unstructured.U
 
 func TestUsesOfReadsEachKindAsTheAdmissionPolicy(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		object unstructured.Unstructured
-		uses   []use
+		name       string
+		object     unstructured.Unstructured
+		references []credentialReference
 	}{
 		{
 			name: "MCPServer headers, authorization server and token exchange",
@@ -32,7 +32,7 @@ func TestUsesOfReadsEachKindAsTheAdmissionPolicy(t *testing.T) {
 					"tokenExchange":       map[string]any{"dexTokenEndpoint": "https://dex.example.com/token", "clientCredentialsSecretRef": map[string]any{"name": "tenant-credential-connector-exchange"}},                                               // #nosec G101 -- Secret names, not credentials.
 				},
 			}),
-			uses: []use{
+			references: []credentialReference{
 				{secret: "tenant-credential-connector-a", destination: "https://mcp.example.com"},           // #nosec G101 -- Secret names, not credentials.
 				{secret: "tenant-credential-connector-b", destination: "https://mcp.example.com"},           // #nosec G101 -- Secret names, not credentials.
 				{secret: "tenant-credential-connector-client", destination: "https://idp.example.com"},      // #nosec G101 -- Secret names, not credentials.
@@ -51,12 +51,12 @@ func TestUsesOfReadsEachKindAsTheAdmissionPolicy(t *testing.T) {
 			}),
 		},
 		{
-			name: "MCPServer token exchange without its own endpoint uses the server URL",
+			name: "MCPServer token exchange without its own endpoint references the server URL",
 			object: consumer("muster.giantswarm.io/v1alpha1", "MCPServer", "jira", map[string]any{
 				"url":  "https://mcp.example.com/mcp",
 				"auth": map[string]any{"tokenExchange": map[string]any{"enabled": true, "clientCredentialsSecretRef": map[string]any{"name": "exchange"}}},
 			}),
-			uses: []use{{secret: "exchange", destination: "https://mcp.example.com"}},
+			references: []credentialReference{{secret: "exchange", destination: "https://mcp.example.com"}},
 		},
 		{
 			name: "EgressPolicy destinations with and without an origin",
@@ -65,17 +65,17 @@ func TestUsesOfReadsEachKindAsTheAdmissionPolicy(t *testing.T) {
 				map[string]any{"authentication": map[string]any{"secretKeyRef": map[string]any{"name": "tenant-credential-egress-bare"}}},
 				map[string]any{"origin": "https://open.example.com"},
 			}}),
-			uses: []use{{secret: "tenant-credential-egress-github", destination: "https://api.github.com"}, {secret: "tenant-credential-egress-bare"}}, // #nosec G101 -- Secret names, not credentials.
+			references: []credentialReference{{secret: "tenant-credential-egress-github", destination: "https://api.github.com"}, {secret: "tenant-credential-egress-bare"}}, // #nosec G101 -- Secret names, not credentials.
 		},
 		{
-			name:   "ModelConfig provider",
-			object: consumer("api.kagent.dev/v1alpha2", "ModelConfig", "sonnet", map[string]any{"provider": "Anthropic", "model": "claude-sonnet", "apiKeySecret": "tenant-credential-claude-sonnet"}), // #nosec G101 -- Secret names, not credentials.
-			uses:   []use{{secret: "tenant-credential-claude-sonnet", destination: "provider:Anthropic"}},                                                                                              // #nosec G101 -- Secret names, not credentials.
+			name:       "ModelConfig provider",
+			object:     consumer("api.kagent.dev/v1alpha2", "ModelConfig", "sonnet", map[string]any{"provider": "Anthropic", "model": "claude-sonnet", "apiKeySecret": "tenant-credential-claude-sonnet"}), // #nosec G101 -- Secret names, not credentials.
+			references: []credentialReference{{secret: "tenant-credential-claude-sonnet", destination: "provider:Anthropic"}},                                                                              // #nosec G101 -- Secret names, not credentials.
 		},
 		{
-			name:   "ModelConfig organization endpoint",
-			object: consumer("api.kagent.dev/v1alpha2", "ModelConfig", "own", map[string]any{"provider": "OpenAI", "model": "acme/llama", "apiKeySecret": "tenant-credential-model-own"}), // #nosec G101 -- Secret names, not credentials.
-			uses:   []use{{secret: "tenant-credential-model-own", destination: "endpoint:acme"}},                                                                                          // #nosec G101 -- Secret names, not credentials.
+			name:       "ModelConfig organization endpoint",
+			object:     consumer("api.kagent.dev/v1alpha2", "ModelConfig", "own", map[string]any{"provider": "OpenAI", "model": "acme/llama", "apiKeySecret": "tenant-credential-model-own"}), // #nosec G101 -- Secret names, not credentials.
+			references: []credentialReference{{secret: "tenant-credential-model-own", destination: "endpoint:acme"}},                                                                          // #nosec G101 -- Secret names, not credentials.
 		},
 		{
 			name:   "ModelConfig without a key",
@@ -87,7 +87,7 @@ func TestUsesOfReadsEachKindAsTheAdmissionPolicy(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.uses, usesOf(&test.object))
+			require.Equal(t, test.references, credentialReferencesOf(&test.object))
 		})
 	}
 }

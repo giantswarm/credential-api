@@ -178,9 +178,9 @@ func TestSignInLimitAsksToRetry(t *testing.T) {
 	require.Equal(t, "1", recorder.Header().Get("Retry-After"))
 }
 
-func TestListSignInsHaveABucketOfTheirOwn(t *testing.T) {
-	browser := &Browser{service: &Service{store: &Store{}}, signIns: rate.NewLimiter(rate.Limit(1), 1), listSignIns: rate.NewLimiter(rate.Limit(1), 1)}
-	require.True(t, browser.listSignIns.Allow())
+func TestListingSignInsDoNotConsumeOperationBudget(t *testing.T) {
+	browser := &Browser{service: &Service{store: &Store{}}, signIns: rate.NewLimiter(rate.Limit(1), 1), listingSignIns: rate.NewLimiter(rate.Limit(1), 1)}
+	require.True(t, browser.listingSignIns.Allow())
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?namespace=org-example", nil)
 	browser.signIn(recorder, request, "https://credentials.example.test")

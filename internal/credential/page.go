@@ -274,29 +274,26 @@ button:disabled{opacity:.6;cursor:progress}
 [hidden]{display:none !important}
 `
 
-// namespaceParameter names the namespace a sign-in lists the credentials of.
 const namespaceParameter = "namespace"
 
-// listPath is the page listing a namespace's credentials.
-func listPath(namespace string) string { return browserPrefix + "/namespaces/" + namespace }
+func listingPagePath(namespace string) string { return browserPrefix + "/namespaces/" + namespace }
 
-// listSignIn is the sign-in address for listing a namespace's credentials.
-func listSignIn(namespace string) string {
+func listingSignInPath(namespace string) string {
 	return browserPrefix + "/signin?" + url.Values{namespaceParameter: {namespace}}.Encode()
 }
 
-const listPage = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Organization credentials</title><link rel="stylesheet" href="/credentials/app.css"><script defer src="/credentials/list.js"></script></head>
+const listingPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Organization credentials</title><link rel="stylesheet" href="/credentials/app.css"><script defer src="/credentials/listing.js"></script></head>
 <body><main>
 <p class="eyebrow" id="namespace">Giant Swarm</p>
 <h1>Organization credentials</h1>
-<p>Registered credentials and the objects that reference them. Secret existence and runtime use are not checked.</p>
+<p>Registered credential entries and their configured consumers. Credential existence and runtime use are not checked.</p>
 <div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the credentials…</strong></div>
 <div id="credentials"></div>
 <div class="actions" id="after" hidden><a id="signin" class="button primary" href="">Sign in again</a></div>
 </main></body></html>`
 
-const listScript = `'use strict';
+const listingScript = `'use strict';
 const namespace = decodeURIComponent(location.pathname.split('/').pop());
 const message = document.getElementById('message');
 const credentials = document.getElementById('credentials');
@@ -312,9 +309,9 @@ function fact(list, label, values) {
   for (const value of values) { const item = document.createElement('dd'); item.textContent = value; list.append(item); }
 }
 function render(body) {
-  if (body.credentials.length === 0) { show('neutral', 'No credentials yet', 'Credentials appear here once someone saves one for a connector, model or egress policy of this organization.'); return; }
+  if (body.entries.length === 0) { show('neutral', 'No credential entries yet', 'Credential entries appear after a save is applied or an existing credential is registered.'); return; }
   message.className = ''; message.replaceChildren();
-  for (const credential of body.credentials) {
+  for (const credential of body.entries) {
     const section = document.createElement('section');
     const title = document.createElement('h2'); title.textContent = credential.secret; section.append(title);
     const facts = document.createElement('dl');
@@ -355,8 +352,8 @@ var noticeTemplate = template.Must(template.New("notice").Parse(`<!doctype html>
 
 const startAgain = "Start again from where you were asked for the credential: the Dev Portal, the agent or the command line."
 
-// signInAgain is the sign-in address for operation, or empty when the operation is unknown.
-func signInAgain(operation string) string {
+// operationSignInPath is the sign-in address for operation, or empty when the operation is unknown.
+func operationSignInPath(operation string) string {
 	if !validOperationID(operation) {
 		return ""
 	}
@@ -388,7 +385,7 @@ func noticeFor(err error) notice {
 // otherLoginNotice answers a sign-in other than the operation's, which can be the same person's
 // other login.
 func otherLoginNotice(operation string) notice {
-	return notice{Title: "This request was started with another login", Description: "Sign in the same way as when the request was started: the same sign-in option and account.", SignIn: signInAgain(operation)}
+	return notice{Title: "This request was started with another login", Description: "Sign in the same way as when the request was started: the same sign-in option and account.", SignIn: operationSignInPath(operation)}
 }
 
 // writeNotice answers a browser route with the HTML notice and the status err maps to.
