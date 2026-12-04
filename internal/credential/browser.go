@@ -295,6 +295,10 @@ func (b *Browser) session(request *http.Request, origin string) (*browserSession
 
 func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, origin string) {
 	query := request.URL.Query()
+	if len(query[namespaceParameter])+len(query[operationKey]) != 1 {
+		writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
+		return
+	}
 	if query.Has(namespaceParameter) && !query.Has(operationKey) {
 		b.listSignIn(writer, request, origin, query.Get(namespaceParameter))
 		return
@@ -370,7 +374,6 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		writeNotice(writer, err, noticeFor(err))
 		return
 	}
-	// Past this point the flow is known, so every refusal offers a new sign-in for it.
 	retry := func(err error) {
 		n := noticeFor(err)
 		n.SignIn = flow.signInAgain()

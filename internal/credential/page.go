@@ -290,6 +290,7 @@ const listPage = `<!doctype html>
 <body><main>
 <p class="eyebrow" id="namespace">Giant Swarm</p>
 <h1>Organization credentials</h1>
+<p>Registered credentials and the objects that reference them. Secret existence and runtime use are not checked.</p>
 <div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the credentials…</strong></div>
 <div id="credentials"></div>
 <div class="actions" id="after" hidden><a id="signin" class="button primary" href="">Sign in again</a></div>
@@ -318,7 +319,7 @@ function render(body) {
     const title = document.createElement('h2'); title.textContent = credential.secret; section.append(title);
     const facts = document.createElement('dl');
     fact(facts, 'May be sent to', credential.destinations.length ? credential.destinations : ['Nowhere']);
-    fact(facts, 'Used by', credential.users.length ? credential.users.map(user => (kinds[user.kind] || user.kind) + ' ' + user.name) : ['Nothing uses it']);
+    fact(facts, 'Referenced by', credential.consumers.length ? credential.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name) : ['No current references']);
     section.append(facts); credentials.append(section);
   }
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -32,6 +33,7 @@ func (f *protocolFixture) listCredentials(t *testing.T, client *http.Client, nam
 
 func TestCredentialListing(t *testing.T) {
 	f := protocolSetup(t)
+	auditEntries := auditLog(t)
 	consumers := f.installConsumerKinds(t)
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
 	model := func(name string, spec map[string]any) {
@@ -67,9 +69,13 @@ func TestCredentialListing(t *testing.T) {
 		require.Equal(t, "listing", credentials.Namespace)
 		require.Len(t, credentials.Credentials, 2)
 		require.Equal(t, []ListedCredential{
-			{Secret: "tenant-credential-legacy", Destinations: []string{"provider:Anthropic"}, Users: []CredentialUser{{Kind: "ModelConfig", Name: "legacy", Destination: "provider:Anthropic"}}}, // #nosec G101 -- Secret names, not credentials.
-			{Secret: name, Destinations: []string{"https://provider.example.test"}, Users: []CredentialUser{{Kind: "ModelConfig", Name: "sonnet", Destination: "provider:Anthropic"}}},
+			{Secret: "tenant-credential-legacy", Destinations: []string{"provider:Anthropic"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "legacy", Destinations: []string{"provider:Anthropic"}}}}, // #nosec G101 -- Secret names, not credentials.
+			{Secret: name, Destinations: []string{"https://provider.example.test"}, Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}}}},
 		}, credentials.Credentials)
+		entries := auditEntries("", string(outcomeListed))
+		require.NotEmpty(t, entries)
+		require.Equal(t, "listing", entries[len(entries)-1]["namespace"])
+		require.Equal(t, stepList, entries[len(entries)-1]["step"])
 
 		f.requestsMu.Lock()
 		defer f.requestsMu.Unlock()
@@ -78,12 +84,44 @@ func TestCredentialListing(t *testing.T) {
 		}
 	})
 
+	t.Run("one consumer groups all of its credential destinations", func(t *testing.T) {
+		_, err := consumers.Resource(mcpServers).Namespace("listing").Create(t.Context(), &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "muster.giantswarm.io/v1alpha1", "kind": "MCPServer", "metadata": map[string]any{"name": "connector"},
+			// #nosec G101 -- Synthetic endpoints and a Secret name, never credential values.
+			"spec": map[string]any{"url": "https://mcp.example.test/mcp", "auth": map[string]any{"authorizationServer": map[string]any{
+				"issuer": "https://issuer.example.test", "tokenEndpoint": "https://token.example.test/token", "revocationEndpoint": "https://token.example.test/revoke",
+				"clientCredentialsSecretRef": map[string]any{"name": name},
+			}}},
+		}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		client := f.client(t)
+		f.listLogin(t, client, "listing", "viewer")
+		status, credentials := f.listCredentials(t, client, "listing")
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, []Consumer{
+			{Kind: "MCPServer", Name: "connector", Destinations: []string{"https://issuer.example.test", "https://token.example.test"}},
+			{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}},
+		}, credentials.Credentials[1].Consumers)
+	})
+
 	t.Run("someone who may not list the organization's connectors is refused", func(t *testing.T) {
 		client := f.client(t)
 		status, _ := f.listLogin(t, client, "listing", "mallory")
 		require.Equal(t, http.StatusOK, status)
+		f.requestsMu.Lock()
+		before := len(f.requests)
+		f.requestsMu.Unlock()
 		status, _ = f.listCredentials(t, client, "listing")
 		require.Equal(t, http.StatusForbidden, status)
+		entries := auditEntries("", string(outcomeRefused))
+		require.NotEmpty(t, entries)
+		require.Equal(t, stepList, entries[len(entries)-1]["step"])
+		require.Equal(t, "access review denied list on mcpservers", entries[len(entries)-1]["reason"])
+		f.requestsMu.Lock()
+		for _, request := range f.requests[before:] {
+			require.NotContains(t, request, "/namespaces/", "refused access precedes privileged namespace and consumer reads")
+		}
+		f.requestsMu.Unlock()
 		status, _ = f.listCredentials(t, f.client(t), "listing")
 		require.Equal(t, http.StatusForbidden, status, "no session")
 		status, _, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+browserPrefix+"/api/v1/namespaces/listing/credentials", nil, nil)
@@ -97,5 +135,26 @@ func TestCredentialListing(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, status, "access is reviewed before the namespace is read")
 		_, err := f.service.Credentials(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "viewer"}, f.idp.token(t, "viewer", ""), "Not_A_Namespace")
 		require.ErrorIs(t, err, errMalformedRequest)
+	})
+
+	t.Run("a listing session cannot confirm another person's operation", func(t *testing.T) {
+		creation := f.request("listing-owner-check", "alice")
+		operation := f.open(t, creation)
+		client := f.client(t)
+		f.listLogin(t, client, "listing", "viewer")
+		status, _, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserAPI+"/"+operation.ID, nil, readHeaders)
+		require.Equal(t, http.StatusForbidden, status)
+	})
+
+	t.Run("membership is checked again for an existing session", func(t *testing.T) {
+		client := f.client(t)
+		f.listLogin(t, client, "listing", "viewer")
+		status, _ := f.listCredentials(t, client, "listing")
+		require.Equal(t, http.StatusOK, status)
+		require.NoError(t, f.admin.RbacV1().RoleBindings("listing").Delete(t.Context(), "viewer", metav1.DeleteOptions{}))
+		require.Eventually(t, func() bool {
+			status, _ := f.listCredentials(t, client, "listing")
+			return status == http.StatusForbidden
+		}, 5*time.Second, 50*time.Millisecond)
 	})
 }

@@ -310,7 +310,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "signInCallback", Method: http.MethodGet, Path: browserPrefix + "/callback", Tags: browserTags,
-		Summary:   "OAuth redirect URI. Creates the session for the operation's own person.",
+		Summary:   "OIDC redirect URI. Creates a browser session after validating the sign-in and, for an operation, its owner.",
 		Responses: map[string]*huma.Response{"303": redirect("Redirect to the page."), "403": {Description: "Sign-in refused."}, "404": {Description: "Unknown operation."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
@@ -367,7 +367,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	huma.Register(api, huma.Operation{
 		OperationID: "listCredentials", Method: http.MethodGet, Path: browserPrefix + "/api/v1/namespaces/{namespace}/credentials", Tags: browserTags,
 		Summary:     "A namespace's credentials and what uses each, never a value.",
-		Description: "Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Credentials are the keys of the namespace's credential-destinations list; their users come from the namespace's MCPServer, EgressPolicy and ModelConfig objects. No Secret is read.",
+		Description: "Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
 		Security:    browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *namespacePath) (*credentialsOutput, error) {

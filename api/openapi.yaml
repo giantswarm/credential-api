@@ -214,26 +214,6 @@ components:
         - mode
         - consumers
       type: object
-    CredentialUser:
-      additionalProperties: false
-      properties:
-        destination:
-          description: Where the object sends the credential, in stored form; empty when its address has no host.
-          type: string
-        kind:
-          description: Kind of the object that uses the credential.
-          enum:
-            - MCPServer
-            - EgressPolicy
-            - ModelConfig
-          type: string
-        name:
-          description: Name of that object in the namespace.
-          type: string
-      required:
-        - kind
-        - name
-      type: object
     Credentials:
       additionalProperties: false
       properties:
@@ -377,27 +357,27 @@ components:
     ListedCredential:
       additionalProperties: false
       properties:
+        consumers:
+          description: Current MCPServer, EgressPolicy and ModelConfig objects referencing the credential, with destinations derived from their specs.
+          items:
+            $ref: "#/components/schemas/Consumer"
+          type:
+            - array
+            - "null"
         destinations:
-          description: "Where the credential may be sent: its entry in the namespace's credential-destinations list."
+          description: Destinations allowed by the namespace's credential-destinations entry, not OAuth resource indicators or token audiences.
           items:
             type: string
           type:
             - array
             - "null"
         secret:
-          description: Name of the credential's Secret.
+          description: Secret name registered in credential-destinations; the Secret's existence is not checked.
           type: string
-        users:
-          description: Every MCPServer, EgressPolicy and ModelConfig of the namespace that names the credential, read now.
-          items:
-            $ref: "#/components/schemas/CredentialUser"
-          type:
-            - array
-            - "null"
       required:
         - secret
         - destinations
-        - users
+        - consumers
       type: object
     Person:
       additionalProperties: false
@@ -507,7 +487,7 @@ openapi: 3.1.0
 paths:
   /credentials/api/v1/namespaces/{namespace}/credentials:
     get:
-      description: Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Credentials are the keys of the namespace's credential-destinations list; their users come from the namespace's MCPServer, EgressPolicy and ModelConfig objects. No Secret is read.
+      description: Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.
       operationId: listCredentials
       parameters:
         - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
@@ -865,7 +845,7 @@ paths:
           description: Sign-in refused.
         "404":
           description: Unknown operation.
-      summary: OAuth redirect URI. Creates the session for the operation's own person.
+      summary: OIDC redirect URI. Creates a browser session after validating the sign-in and, for an operation, its owner.
       tags:
         - browser
   /credentials/list.js:

@@ -193,3 +193,21 @@ func TestListSignInsHaveABucketOfTheirOwn(t *testing.T) {
 	browser.signIn(recorder, request, "https://credentials.example.test")
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 }
+
+func TestSignInRequiresOneTarget(t *testing.T) {
+	for _, query := range []string{
+		"namespace=org-example&operation=" + strings.Repeat("0", 48),
+		"namespace=org-example&namespace=org-other",
+		"operation=" + strings.Repeat("0", 48) + "&operation=" + strings.Repeat("1", 48),
+		"",
+	} {
+		t.Run(query, func(t *testing.T) {
+			browser := &Browser{}
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?"+query, nil)
+			browser.signIn(recorder, request, "https://credentials.example.test")
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
+			require.Empty(t, recorder.Result().Cookies())
+		})
+	}
+}

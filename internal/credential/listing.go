@@ -22,16 +22,10 @@ var (
 // organization's viewers, editors and admins have.
 var listingAccess = authorizer.AttributesRecord{Verb: "list", APIGroup: "muster.giantswarm.io", Resource: "mcpservers", ResourceRequest: true}
 
-type CredentialUser struct {
-	Kind        string `json:"kind" enum:"MCPServer,EgressPolicy,ModelConfig" doc:"Kind of the object that uses the credential."`
-	Name        string `json:"name" doc:"Name of that object in the namespace."`
-	Destination string `json:"destination,omitempty" doc:"Where the object sends the credential, in stored form; empty when its address has no host."`
-}
-
 type ListedCredential struct {
-	Secret       string           `json:"secret" doc:"Name of the credential's Secret."`
-	Destinations []string         `json:"destinations" doc:"Where the credential may be sent: its entry in the namespace's credential-destinations list."`
-	Users        []CredentialUser `json:"users" doc:"Every MCPServer, EgressPolicy and ModelConfig of the namespace that names the credential, read now."`
+	Secret       string     `json:"secret" doc:"Secret name registered in credential-destinations; the Secret's existence is not checked."`
+	Destinations []string   `json:"destinations" doc:"Destinations allowed by the namespace's credential-destinations entry, not OAuth resource indicators or token audiences."`
+	Consumers    []Consumer `json:"consumers" doc:"Current MCPServer, EgressPolicy and ModelConfig objects referencing the credential, with destinations derived from their specs."`
 }
 
 type Credentials struct {
@@ -94,10 +88,16 @@ func (s *Service) credentials(ctx context.Context, token, namespace string) (*Cr
 	}
 	for index := range consumers {
 		consumer := &consumers[index]
+		destinations := map[string][]string{}
 		for _, use := range usesOf(consumer) {
-			if credential, ok := found[use.secret]; ok {
-				credential.Users = append(credential.Users, CredentialUser{Kind: consumer.GetKind(), Name: consumer.GetName(), Destination: use.destination})
+			if _, ok := found[use.secret]; ok {
+				destinations[use.secret] = append(destinations[use.secret], use.destination)
 			}
+		}
+		for secret, targets := range destinations {
+			slices.Sort(targets)
+			credential := found[secret]
+			credential.Consumers = append(credential.Consumers, Consumer{Kind: consumer.GetKind(), Name: consumer.GetName(), Destinations: slices.Compact(targets)})
 		}
 	}
 	result := &Credentials{Namespace: namespace, Credentials: []ListedCredential{}}
@@ -105,12 +105,11 @@ func (s *Service) credentials(ctx context.Context, token, namespace string) (*Cr
 		if credential.Destinations == nil {
 			credential.Destinations = []string{}
 		}
-		slices.SortFunc(credential.Users, func(a, b CredentialUser) int {
-			return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Destination, b.Destination))
+		slices.SortFunc(credential.Consumers, func(a, b Consumer) int {
+			return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 		})
-		credential.Users = slices.Compact(credential.Users)
-		if credential.Users == nil {
-			credential.Users = []CredentialUser{}
+		if credential.Consumers == nil {
+			credential.Consumers = []Consumer{}
 		}
 		result.Credentials = append(result.Credentials, *credential)
 	}
