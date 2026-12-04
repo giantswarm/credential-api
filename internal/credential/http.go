@@ -192,7 +192,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	document.Info.Description = description
 	document.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"managerToken":   {Type: "http", Scheme: "bearer", Description: "ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. The account must be listed in the chart's managers and may only name Secrets under its own prefixes."},
-		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session. On the portal host the cookie is __Secure-" + sessionCookie + " with Path=" + browserPrefix + "."},
+		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."},
 	}
 	refuse := func(ctx huma.Context, err error) {
 		status, detail := problem(err)

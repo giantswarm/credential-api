@@ -464,7 +464,7 @@ components:
       type: object
   securitySchemes:
     browserSession:
-      description: The service's own sign-in session. On the portal host the cookie is __Secure-credential-session with Path=/credentials.
+      description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."
       in: cookie
       name: __Host-credential-session
       type: apiKey
