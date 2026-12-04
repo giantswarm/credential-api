@@ -4,16 +4,18 @@ import (
 	"crypto/rand"
 	"reflect"
 	"slices"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
-
-	"github.com/giantswarm/credential-api/destinations"
 )
 
 const (
 	modeApply  = "apply"
 	modeCommit = "commit"
+	// actionEnter creates a new Secret, actionReplace writes new values over an existing one and
+	// actionAllow only adds destinations to an existing Secret's entry.
+	actionEnter   = "enter"
+	actionReplace = "replace"
+	actionAllow   = "allow"
 	// suffixLength random characters and a dash follow a new credential's stem, which leaves the
 	// stem maxStem of a Secret name's 253.
 	suffixLength = 5
@@ -24,7 +26,13 @@ const (
 )
 
 // new reports whether the request creates a credential, whose name credential-api completes.
-func (c Create) new() bool { return !c.Replace && !c.DestinationsOnly }
+func (c Create) new() bool { return c.Action == actionEnter }
+
+// replaces reports whether the request writes new values over an existing Secret.
+func (c Create) replaces() bool { return c.Action == actionReplace }
+
+// allows reports whether the request only adds destinations to an existing Secret's entry.
+func (c Create) allows() bool { return c.Action == actionAllow }
 
 // secretName is the Secret an operation for the request writes: a new credential's stem followed
 // by a random suffix, so nothing can name the credential before its save, or the existing Secret.
@@ -76,44 +84,39 @@ func validateMode(request Create, commitRecipients []string) error {
 	return errUnsupportedMode
 }
 
-// validateCreate checks a manager's request against the contract and the manager's prefixes,
-// before any API call.
-func validateCreate(request Create, prefixes []string) error {
+// validateCreate checks a manager's request against the contract before any API call.
+func validateCreate(request Create) error {
 	if request.RequestID == "" || len(request.RequestID) > 256 || !validIssuer(request.Person.Issuer) || request.Person.Subject == "" || len(request.Person.Subject) > 512 || len(request.Description) > 2048 || len(request.Consumers) == 0 || len(request.Consumers) > 64 || len(validation.IsDNS1123Subdomain(request.Secret)) > 0 || len(validation.IsDNS1123Label(request.Namespace)) > 0 {
 		return errMalformedRequest
 	}
 	if request.Actor != nil && (!validIssuer(request.Actor.Issuer) || request.Actor.Subject == "" || len(request.Actor.Subject) > 512) {
 		return errMalformedRequest
 	}
-	if !ownsSecret(prefixes, request.Secret) {
-		return refused(errManagerRefused, "Secret name outside the manager's prefixes")
-	}
-	if request.DestinationsOnly {
+	switch request.Action {
+	case actionEnter:
+		if len(request.Secret) > maxStem {
+			return errMalformedRequest
+		}
+	case actionReplace:
+	case actionAllow:
 		if !reflect.ValueOf(request.Fields).IsZero() {
 			return errMalformedRequest
 		}
-	} else if err := validateFields(request.Fields); err != nil {
-		return err
-	}
-	if request.new() && len(request.Secret) > maxStem {
+	default:
 		return errMalformedRequest
 	}
+	if !request.allows() {
+		if err := validateFields(request.Fields); err != nil {
+			return err
+		}
+	}
 	for _, consumer := range request.Consumers {
-		if consumer.Kind == "" || len(consumer.Kind) > 128 || consumer.Name == "" || len(consumer.Name) > 253 || len(consumer.Destinations) == 0 || len(consumer.Destinations) > 64 {
+		if !printable(consumer.Kind, 128) || !printable(consumer.Name, 253) || len(consumer.Destinations) == 0 || len(consumer.Destinations) > 64 {
 			return errMalformedRequest
 		}
-		for _, destination := range consumer.Destinations {
-			if _, err := destinations.Normalize(destination); err != nil {
-				return errMalformedRequest
-			}
+		if slices.ContainsFunc(consumer.Destinations, func(destination string) bool { return !validDestination(destination) }) {
+			return errMalformedRequest
 		}
 	}
 	return nil
-}
-
-// ownsSecret reports whether name starts with one of the prefixes and has more after it.
-func ownsSecret(prefixes []string, name string) bool {
-	return slices.ContainsFunc(prefixes, func(prefix string) bool {
-		return strings.HasPrefix(name, prefix) && len(name) > len(prefix)
-	})
 }

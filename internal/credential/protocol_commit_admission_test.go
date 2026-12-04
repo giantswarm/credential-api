@@ -66,7 +66,7 @@ func (f *protocolFixture) commitAdmission(t *testing.T) {
 			_, err = f.admin.RbacV1().RoleBindings("tenant").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: subject}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: subject}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:" + subject}}}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			creation := f.commitRequest("commit-"+subject, subject)
-			creation.Replace = true
+			creation.Action = actionReplace
 			if verb == "update" {
 				_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Secret}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
 				require.NoError(t, err)

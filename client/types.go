@@ -1,6 +1,9 @@
 package client
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Person is the person who signs in and enters the values, from the manager's validated caller.
 type Person struct {
@@ -14,8 +17,9 @@ type Actor struct {
 	Subject string `json:"subject"`
 }
 
-// Consumer is an object that uses the Secret and every destination it sends it to: an HTTPS
-// address, stored as its origin, provider:<Name> or endpoint:<organization>.
+// Consumer is an object that uses the Secret and every destination it sends it to. credential-api
+// treats destinations as opaque: each is 1 to 512 printable ASCII characters without whitespace
+// or comma, stored and shown as given. Kind and Name are printable ASCII without whitespace.
 type Consumer struct {
 	Kind         string   `json:"kind"`
 	Name         string   `json:"name"`
@@ -24,6 +28,10 @@ type Consumer struct {
 
 // Field is one value to ask for: string, file, number, integer or boolean, always write-only.
 // The file type is this application's file-picker extension; it is not a JSON Schema primitive.
+//
+// A file field may carry JSON Schema 2020-12's content vocabulary: ContentMediaType
+// MediaTypeJSON requires the file to be JSON, and ContentSchema, a JSON Schema of at most 16 KiB
+// that loads no other document, is what that JSON must match.
 type Field struct {
 	Type        string   `json:"type"`
 	Title       string   `json:"title,omitempty"`
@@ -34,12 +42,13 @@ type Field struct {
 	Minimum     *float64 `json:"minimum,omitempty"`
 	Maximum     *float64 `json:"maximum,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
-	Format      string   `json:"format,omitempty"`
+
+	ContentMediaType string          `json:"contentMediaType,omitempty"`
+	ContentSchema    json.RawMessage `json:"contentSchema,omitempty"`
 }
 
-// FormatGoogleServiceAccount is the Format of a file Field that must be a Google service account
-// key.
-const FormatGoogleServiceAccount = "google-service-account"
+// MediaTypeJSON is the ContentMediaType of a file Field that must be JSON.
+const MediaTypeJSON = "application/json"
 
 // Fields are the values to ask for, one property per Secret key.
 type Fields struct {
@@ -57,30 +66,38 @@ const (
 	ModeCommit = "commit"
 )
 
+// Actions say what an operation does with the Secret.
+const (
+	// ActionEnter creates a new Secret.
+	ActionEnter = "enter"
+	// ActionReplace writes new values over an existing Secret.
+	ActionReplace = "replace"
+	// ActionAllow keeps an existing Secret's value and only adds the consumers' destinations to
+	// its entry in the namespace's destination list. Fields stays empty.
+	ActionAllow = "allow"
+)
+
 // Request opens an operation. Opening the same RequestID again with the same request returns
 // the same operation.
 //
-// Secret is the name of the Secret. For a new credential it is a stem of at most 247 characters:
-// credential-api adds a dash and five random characters and returns the name in Status.Secret
-// once the operation is complete. A replacement and DestinationsOnly name the existing Secret.
+// Namespace must be one the installation's namespace selector selects, and Kubernetes RBAC must
+// allow the manager create on credential.giantswarm.io operations there.
 //
-// DestinationsOnly keeps the existing Secret's value and only allows the consumers' destinations
-// for it: Fields stays empty and replacement is implied. The person's save adds the destinations
-// to the credential's entry in the namespace's credential-destinations list.
+// Secret is the name of the Secret. With ActionEnter it is a stem of at most 247 characters:
+// credential-api adds a dash and five random characters and returns the name in Status.Secret
+// once the operation is complete. ActionReplace and ActionAllow name the existing Secret.
 type Request struct {
-	RequestID        string     `json:"requestId"`
-	Person           Person     `json:"person"`
-	Actor            *Actor     `json:"actor,omitempty"`
-	Organization     string     `json:"organization,omitempty"`
-	Namespace        string     `json:"namespace"`
-	Secret           string     `json:"secret"`
-	Mode             string     `json:"mode"`
-	Recipients       []string   `json:"recipients,omitempty"`
-	Replace          bool       `json:"replace,omitempty"`
-	DestinationsOnly bool       `json:"destinationsOnly,omitempty"`
-	Fields           Fields     `json:"fields,omitzero"`
-	Consumers        []Consumer `json:"consumers"`
-	Description      string     `json:"description,omitempty"`
+	RequestID   string     `json:"requestId"`
+	Person      Person     `json:"person"`
+	Actor       *Actor     `json:"actor,omitempty"`
+	Namespace   string     `json:"namespace"`
+	Secret      string     `json:"secret"`
+	Mode        string     `json:"mode"`
+	Action      string     `json:"action"`
+	Fields      Fields     `json:"fields,omitzero"`
+	Consumers   []Consumer `json:"consumers"`
+	Recipients  []string   `json:"recipients,omitempty"`
+	Description string     `json:"description,omitempty"`
 }
 
 // Operation states.
@@ -101,7 +118,7 @@ const (
 
 // Status is what a manager sees of an operation; it never holds a value. Secret and Destinations
 // are set once the operation is complete: the Secret's name and the credential's entry in the
-// namespace's credential-destinations list. In commit mode the manager commits that entry, under
+// namespace's destination list. In commit mode the manager commits that entry, under
 // the key Secret, with the encrypted file.
 type Status struct {
 	ID           string    `json:"id"`

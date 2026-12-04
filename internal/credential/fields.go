@@ -1,22 +1,76 @@
 package credential
 
 import (
-	"crypto/rsa"
-	"crypto/x509"
+	"bytes"
 	"encoding/json"
-	"encoding/pem"
+	"errors"
 	"math/big"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"k8s.io/apimachinery/pkg/util/validation"
-
-	"github.com/giantswarm/credential-api/client"
 )
+
+const (
+	// mediaTypeJSON is the only contentMediaType a file field takes.
+	mediaTypeJSON = "application/json"
+	// maxContentSchema bounds a field's contentSchema.
+	maxContentSchema = 16 << 10
+	// contentSchemaURL names a field's contentSchema while it compiles; nothing is loaded from it.
+	contentSchemaURL = "urn:credential-api:content-schema"
+)
+
+// errSchemaReference refuses every reference to a document outside the contentSchema itself.
+var errSchemaReference = errors.New("contentSchema may not load other documents")
+
+type noDocuments struct{}
+
+func (noDocuments) Load(string) (any, error) { return nil, errSchemaReference }
+
+// compileContentSchema compiles a field's contentSchema as JSON Schema 2020-12 unless it names
+// another draft, loading no other document: a reference outside the schema, a file included,
+// refuses it.
+func compileContentSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
+	if len(raw) > maxContentSchema {
+		return nil, errMalformedRequest
+	}
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errMalformedRequest
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.UseLoader(noDocuments{})
+	if err := compiler.AddResource(contentSchemaURL, document); err != nil {
+		return nil, errMalformedRequest
+	}
+	schema, err := compiler.Compile(contentSchemaURL)
+	if err != nil {
+		return nil, errMalformedRequest
+	}
+	return schema, nil
+}
+
+// validContent reports whether a file's content matches the field's content vocabulary: JSON for
+// application/json, and the contentSchema when there is one.
+func validContent(field Field, content string) bool {
+	if field.ContentMediaType == "" {
+		return true
+	}
+	document, err := jsonschema.UnmarshalJSON(strings.NewReader(content))
+	if err != nil {
+		return false
+	}
+	if len(field.ContentSchema) == 0 {
+		return true
+	}
+	schema, err := compileContentSchema(field.ContentSchema)
+	return err == nil && schema.Validate(document) == nil
+}
 
 func validateFields(fields Fields) error {
 	if fields.Type != "object" || fields.AdditionalProperties || len(fields.Properties) == 0 || len(fields.Properties) > 16 {
@@ -36,8 +90,16 @@ func validateFields(fields Fields) error {
 		if !slices.Contains([]string{fieldTypeString, fieldTypeFile, fieldTypeNumber, fieldTypeInteger, fieldTypeBoolean}, field.Type) {
 			return errMalformedRequest
 		}
-		if field.Format != "" && (field.Type != fieldTypeFile || field.Format != client.FormatGoogleServiceAccount) {
+		if field.ContentMediaType != "" && (field.Type != fieldTypeFile || field.ContentMediaType != mediaTypeJSON) {
 			return errMalformedRequest
+		}
+		if len(field.ContentSchema) > 0 {
+			if field.ContentMediaType != mediaTypeJSON {
+				return errMalformedRequest
+			}
+			if _, err := compileContentSchema(field.ContentSchema); err != nil {
+				return err
+			}
 		}
 		if field.Minimum != nil && field.Maximum != nil && *field.Minimum > *field.Maximum {
 			return errMalformedRequest
@@ -74,7 +136,7 @@ func fieldValues(fields Fields, values map[string]json.RawMessage) (map[string][
 			if length < field.MinLength || (field.MaxLength > 0 && length > field.MaxLength) || (len(field.Enum) > 0 && !slices.Contains(field.Enum, value)) {
 				return nil, errMalformedRequest
 			}
-			if field.Format == client.FormatGoogleServiceAccount && !validGoogleCredential(value) {
+			if field.Type == fieldTypeFile && !validContent(field, value) {
 				return nil, errMalformedRequest
 			}
 		case fieldTypeBoolean:
@@ -98,35 +160,6 @@ func fieldValues(fields Fields, values map[string]json.RawMessage) (map[string][
 		return nil, errMalformedRequest
 	}
 	return data, nil
-}
-
-func validGoogleCredential(raw string) bool {
-	var key struct {
-		Type        string `json:"type"`
-		ProjectID   string `json:"project_id"`
-		ClientEmail string `json:"client_email"`
-		PrivateKey  string `json:"private_key"`
-		TokenURI    string `json:"token_uri"`
-	}
-	if len(raw) > 64*1024 || json.Unmarshal([]byte(raw), &key) != nil || key.Type != "service_account" || key.ProjectID == "" || key.ClientEmail == "" {
-		return false
-	}
-	if key.TokenURI != "" {
-		endpoint, err := url.Parse(key.TokenURI)
-		if err != nil || endpoint.Scheme != httpsScheme || endpoint.Host != "oauth2.googleapis.com" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.Path != "/token" {
-			return false
-		}
-	}
-	block, rest := pem.Decode([]byte(key.PrivateKey))
-	if block == nil || strings.TrimSpace(string(rest)) != "" || block.Type != "PRIVATE KEY" {
-		return false
-	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return false
-	}
-	privateKey, ok := parsed.(*rsa.PrivateKey)
-	return ok && privateKey.Validate() == nil
 }
 
 var (

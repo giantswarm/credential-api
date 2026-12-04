@@ -24,20 +24,19 @@ const (
 	retention        = time.Hour
 	quotaConfigMaps  = 4096
 	// retainedPerCapacity is how many lifetimes fit in lifetime plus retention, rounded up.
-	retainedPerCapacity       = int64((lifetime + retention + lifetime - 1) / lifetime)
-	saveBudget                = 30 * time.Second
-	writeBudget               = 10 * time.Second
-	auditLabel                = "credential.giantswarm.io/audit"
-	auditOperationLabel       = "credential.giantswarm.io/audit-operation"
-	operationLabel            = "credential.giantswarm.io/operation"
-	operationAnnotation       = "credential.giantswarm.io/operation"
-	namespaceUIDAnnotation    = "credential.giantswarm.io/namespace-uid"
-	organizationUIDAnnotation = "credential.giantswarm.io/organization-uid"
-	pending                   = "pending"
-	saving                    = "saving"
-	uncertain                 = "uncertain"
-	complete                  = "complete"
-	cancelled                 = "cancelled"
+	retainedPerCapacity    = int64((lifetime + retention + lifetime - 1) / lifetime)
+	saveBudget             = 30 * time.Second
+	writeBudget            = 10 * time.Second
+	auditLabel             = "credential.giantswarm.io/audit"
+	auditOperationLabel    = "credential.giantswarm.io/audit-operation"
+	operationLabel         = "credential.giantswarm.io/operation"
+	operationAnnotation    = "credential.giantswarm.io/operation"
+	namespaceUIDAnnotation = "credential.giantswarm.io/namespace-uid"
+	pending                = "pending"
+	saving                 = "saving"
+	uncertain              = "uncertain"
+	complete               = "complete"
+	cancelled              = "cancelled"
 	// fileGrace is how long after the operation's deadline its manager can still fetch the file.
 	fileGrace           = 5 * time.Minute
 	attemptAnnotation   = "credential.giantswarm.io/attempt"
@@ -54,6 +53,12 @@ var (
 	errFilePreconditionInvalid  = errors.New("If-Match must contain explicit entity-tags; wildcard acknowledgements are unsupported")
 	errFilePreconditionFailed   = errors.New("file does not match the acknowledgement's If-Match")
 	errOperationGone            = errors.New("operation unavailable; restart from the original request")
+	// errNamespaceNotServed answers a creation in a namespace the namespace selector does not
+	// select.
+	errNamespaceNotServed = errors.New("credential-api does not serve this namespace")
+	// errDestinationListMissing answers an open or a save in a namespace without its destination
+	// list, which credential-api never creates.
+	errDestinationListMissing = errors.New("the namespace has no destination list; the platform must create it before credentials can be requested or saved there")
 	// errNoSession answers a browser request without a valid session: none, an expired or
 	// unreadable one, or a sign-in flow that did not complete.
 	errNoSession = errors.New("not signed in; open the link you were sent to sign in")
@@ -65,7 +70,7 @@ var (
 	errSignInMismatch    = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
 	errTokenRejected     = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
 	errOperationChanged  = errors.New("operation changed; refresh the confirmation")
-	errManagerRefused    = errors.New("manager refused: the token, its ServiceAccount or the Secret name is not allowed")
+	errManagerRefused    = errors.New("manager refused: the token or its ServiceAccount is not allowed")
 	errSecretWriteDenied = errors.New("person may not write the Secret")
 	errOutcomeUncertain  = errors.New("save outcome is uncertain; no unconditional retry is permitted")
 	errUnsupportedMode   = errors.New("unsupported mode: apply, or commit where the installation allows it")
@@ -85,9 +90,9 @@ type Actor struct {
 }
 
 type Consumer struct {
-	Kind         string   `json:"kind" doc:"Kind of the consumer object referencing the Secret, at most 128 characters."`
-	Name         string   `json:"name" doc:"Name of the consumer object, at most 253 characters."`
-	Destinations []string `json:"destinations" doc:"Destinations declared by the consumer: normalized HTTPS origins, provider:<Name> or endpoint:<organization>. An empty destination means no origin can be derived."`
+	Kind         string   `json:"kind" doc:"Kind of the consumer object referencing the Secret, 1 to 128 printable ASCII characters without whitespace."`
+	Name         string   `json:"name" doc:"Name of the consumer object, 1 to 253 printable ASCII characters without whitespace."`
+	Destinations []string `json:"destinations" doc:"Where the consumer sends the Secret, 1 to 64, opaque to credential-api: each 1 to 512 printable ASCII characters without whitespace or comma, stored and shown as given."`
 }
 
 type Field struct {
@@ -100,7 +105,10 @@ type Field struct {
 	Minimum     *float64 `json:"minimum,omitempty" doc:"Number and integer fields only."`
 	Maximum     *float64 `json:"maximum,omitempty" doc:"Number and integer fields only."`
 	Enum        []string `json:"enum,omitempty" doc:"String fields only: the allowed values, at most 64."`
-	Format      string   `json:"format,omitempty" doc:"File fields only: google-service-account checks a Google service account key."`
+	// ContentMediaType and ContentSchema are JSON Schema 2020-12's content vocabulary, asserted
+	// on the uploaded file.
+	ContentMediaType string          `json:"contentMediaType,omitempty" enum:"application/json" doc:"File fields only: application/json requires the file to be JSON."`
+	ContentSchema    json.RawMessage `json:"contentSchema,omitempty" doc:"File fields with contentMediaType application/json only: a JSON Schema 2020-12 the file's JSON must match, at most 16 KiB, without references to other documents."`
 }
 
 // Fields describes the external page's inputs using JSON Schema property names and an application
@@ -113,19 +121,17 @@ type Fields struct {
 }
 
 type Create struct {
-	RequestID        string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
-	Person           Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
-	Actor            *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
-	Organization     string     `json:"organization,omitempty" doc:"The organization that owns the namespace; empty when tenancy is off."`
-	Namespace        string     `json:"namespace" doc:"Namespace of the Secret."`
-	Secret           string     `json:"secret" doc:"Name of the Secret; must start with one of the manager's prefixes. A new credential's name is this stem, at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; a replacement or destinationsOnly names the existing Secret."`
-	Mode             string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
-	Recipients       []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
-	Replace          bool       `json:"replace,omitempty" doc:"Replace an existing Secret instead of creating one."`
-	DestinationsOnly bool       `json:"destinationsOnly,omitempty" doc:"Keep the existing Secret's value and only allow the consumers' destinations for it: no fields, replace implied. The person's save adds the destinations to the namespace's credential-destinations list; the page says the credential will also be sent there."`
-	Fields           Fields     `json:"fields,omitzero" doc:"The values to ask for; empty with destinationsOnly."`
-	Consumers        []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
-	Description      string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
+	RequestID   string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
+	Person      Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
+	Actor       *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
+	Namespace   string     `json:"namespace" doc:"Namespace of the Secret; the installation's namespace selector must select it."`
+	Secret      string     `json:"secret" doc:"Name of the Secret. With action enter it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and allow name the existing Secret."`
+	Mode        string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
+	Action      string     `json:"action" enum:"enter,replace,allow" doc:"enter creates a new Secret; replace writes new values over an existing one; allow keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields."`
+	Fields      Fields     `json:"fields,omitzero" doc:"The values to ask for; empty with action allow."`
+	Consumers   []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
+	Recipients  []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
+	Description string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
 }
 
 type Operation struct {
@@ -134,8 +140,11 @@ type Operation struct {
 	Version string `json:"-"`
 	// Name is the Secret the operation writes: a new credential's name with its random suffix,
 	// otherwise the request's.
-	Name            string    `json:"name,omitempty"`
-	Manager         string    `json:"manager"`
+	Name    string `json:"name,omitempty"`
+	Manager string `json:"manager"`
+	// ManagerGroups are the manager's groups when it opened the operation, so the person's
+	// requests check that the manager is still allowed in the namespace.
+	ManagerGroups   []string  `json:"managerGroups,omitempty"`
 	NamespaceUID    string    `json:"namespaceUid"`
 	ExpiresAt       time.Time `json:"expiresAt"`
 	State           string    `json:"state"`
@@ -162,12 +171,12 @@ func (o *Operation) name() string {
 type Status struct {
 	ID           string    `json:"id" doc:"Operation ID."`
 	State        string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain."`
-	Mode         string    `json:"mode" enum:"apply,commit" doc:"The operation's mode."`
+	Mode         string    `json:"mode" doc:"The operation's mode."`
 	FileState    string    `json:"fileState,omitempty" enum:"waiting,acknowledged,expired" doc:"A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."`
 	ExpiresAt    time.Time `json:"expiresAt" doc:"When a pending operation expires."`
 	URL          string    `json:"url" doc:"The standalone page to give the person."`
 	Secret       string    `json:"secret,omitempty" doc:"A complete operation's Secret: a new credential's name with its random suffix."`
-	Destinations []string  `json:"destinations,omitempty" doc:"A complete operation's entry in the namespace's credential-destinations list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret."`
+	Destinations []string  `json:"destinations,omitempty" doc:"A complete operation's entry in the namespace's destination list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret."`
 }
 
 // File carries ciphertext and its strong HTTP validator.

@@ -2,6 +2,6 @@ installation: ci
 credentialOrigin: https://credentials.ci.example.test
 oauth:
   issuer: https://dex.ci.example.test
-managers:
-  system:serviceaccount:managers:models:
-  - tenant-credential-model-
+namespaceSelector:
+  matchLabels:
+    credential.example.test/served: "true"
