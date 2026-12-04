@@ -11,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+
+	"github.com/giantswarm/credential-api/client"
 )
 
 var (
@@ -67,7 +69,7 @@ func (s *Service) listCredentials(ctx context.Context, token, namespace string) 
 	if err := s.validateListingNamespace(ctx, namespace); err != nil {
 		return nil, err
 	}
-	list, err := s.admin.CoreV1().ConfigMaps(namespace).Get(ctx, destinationList, metav1.GetOptions{})
+	list, err := s.admin.CoreV1().ConfigMaps(namespace).Get(ctx, client.DestinationList, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		list = nil
 	} else if err != nil {
@@ -80,15 +82,15 @@ func (s *Service) listCredentials(ctx context.Context, token, namespace string) 
 	found := map[string]*CredentialEntry{}
 	if list != nil {
 		for name := range list.Data {
-			found[name] = &CredentialEntry{Secret: name, Destinations: entryOf(list, name)}
+			found[name] = &CredentialEntry{Secret: name, Destinations: client.Entry(list.Data, name)}
 		}
 	}
 	for index := range consumers {
 		consumer := &consumers[index]
 		destinations := map[string][]string{}
-		for _, reference := range credentialReferencesOf(consumer) {
-			if _, ok := found[reference.secret]; ok {
-				destinations[reference.secret] = append(destinations[reference.secret], reference.destination)
+		for _, reference := range client.References(consumer.Object) {
+			if _, ok := found[reference.Secret]; ok {
+				destinations[reference.Secret] = append(destinations[reference.Secret], reference.Destination)
 			}
 		}
 		for secret, targets := range destinations {

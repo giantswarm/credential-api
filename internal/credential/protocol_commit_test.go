@@ -155,7 +155,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Equal(t, saved.Secret, secret.Name, "the manager learns the name with the outcome")
 		require.Equal(t, []string{"https://provider.example.test"}, saved.Destinations, "the manager commits the entry with the file")
 		require.Equal(t, "tenant", secret.Namespace)
-		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), destinationList, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), client.DestinationList, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			require.NoError(t, err)
 			require.NotContains(t, list.Data, secret.Name, "commit mode leaves the list to the pull request")
 		}

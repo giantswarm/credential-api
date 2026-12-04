@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 )
 
 func TestNormalizeDestination(t *testing.T) {
@@ -116,11 +115,4 @@ func TestNextEntry(t *testing.T) {
 	require.Equal(t, []string{"endpoint:acme", "https://api.example.com", "provider:Anthropic"}, nextEntry(write, current), "a value write states every destination and replaces the entry")
 	add := &Operation{Create: Create{Consumers: consumers, DestinationsOnly: true}}
 	require.Equal(t, []string{"endpoint:acme", "https://api.example.com", "https://old.example.com", "provider:Anthropic"}, nextEntry(add, current), "adding destinations keeps the ones allowed before")
-}
-
-func TestEntryOfReadsOneKey(t *testing.T) {
-	list := &corev1.ConfigMap{Data: map[string]string{"a": " https://api.example.com , provider:Anthropic,,", "b": "endpoint:acme"}}
-	require.Equal(t, []string{"https://api.example.com", "provider:Anthropic"}, entryOf(list, "a"))
-	require.Empty(t, entryOf(list, "c"))
-	require.Empty(t, entryOf(nil, "a"))
 }

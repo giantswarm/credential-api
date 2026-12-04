@@ -15,16 +15,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
+
+	"github.com/giantswarm/credential-api/client"
 )
 
 const (
-	// destinationList is the value-less ConfigMap of an organization namespace that says where each
-	// of its credentials may be sent: one key per credential Secret, its destinations joined by
-	// commas. agent-platform's admission policy takes it as its parameter.
-	destinationList           = "credential-destinations"
-	providerDestinationPrefix = "provider:"
-	endpointDestinationPrefix = "endpoint:"
-	defaultHTTPSPort          = "443"
+	defaultHTTPSPort = "443"
 	// maxEntry bounds one credential's entry, so a namespace's list holds many credentials within
 	// the 1 MiB ConfigMap limit.
 	maxEntry = 64 << 10
@@ -36,13 +32,13 @@ var providerName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}$`)
 // an HTTPS address, with a lowercase host and no default port, or a model's provider:<Name> or
 // endpoint:<organization>. No form holds a comma.
 func normalizeDestination(raw string) (string, error) {
-	if name, ok := strings.CutPrefix(raw, providerDestinationPrefix); ok {
+	if name, ok := strings.CutPrefix(raw, client.ProviderDestinationPrefix); ok {
 		if !providerName.MatchString(name) {
 			return "", errMalformedRequest
 		}
 		return raw, nil
 	}
-	if organization, ok := strings.CutPrefix(raw, endpointDestinationPrefix); ok {
+	if organization, ok := strings.CutPrefix(raw, client.EndpointDestinationPrefix); ok {
 		if len(validation.IsDNS1123Label(organization)) > 0 {
 			return "", errMalformedRequest
 		}
@@ -110,20 +106,6 @@ func confirmedDestinations(consumers []Consumer) []string {
 	return slices.Compact(destinations)
 }
 
-// entryOf reads one credential's entry of a list: its destinations, without blanks.
-func entryOf(list *corev1.ConfigMap, name string) []string {
-	if list == nil {
-		return nil
-	}
-	var destinations []string
-	for destination := range strings.SplitSeq(list.Data[name], ",") {
-		if destination = strings.TrimSpace(destination); destination != "" {
-			destinations = append(destinations, destination)
-		}
-	}
-	return destinations
-}
-
 // nextEntry is the entry a save leaves: the confirmed destinations, joined with the current entry
 // when the operation only adds destinations. A value write states every destination of the
 // credential, so its entry replaces the current one; removing a destination never sends a value
@@ -141,14 +123,14 @@ func nextEntry(operation *Operation, current []string) []string {
 // current reads the operation's credential's entry from its namespace's list; a missing list is an
 // empty one.
 func (l *lists) current(ctx context.Context, operation *Operation) ([]string, error) {
-	list, err := l.service.admin.CoreV1().ConfigMaps(operation.Namespace).Get(ctx, destinationList, metav1.GetOptions{})
+	list, err := l.service.admin.CoreV1().ConfigMaps(operation.Namespace).Get(ctx, client.DestinationList, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, refused(errDependencyUnavailable, "destination list read: "+statusReason(err))
 	}
-	return entryOf(list, operation.name()), nil
+	return client.Entry(list.Data, operation.name()), nil
 }
 
 // allow writes the operation's entry to its namespace's list as credential-api and returns the
@@ -163,15 +145,15 @@ func (l *lists) allow(ctx context.Context, operation *Operation) ([]string, stri
 	var entry []string
 	var version string
 	err := retry.OnError(retry.DefaultRetry, func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }, func() error {
-		list, err := lists.Get(ctx, destinationList, metav1.GetOptions{})
+		list, err := lists.Get(ctx, client.DestinationList, metav1.GetOptions{})
 		fresh := apierrors.IsNotFound(err)
 		if err != nil && !fresh {
 			return err
 		}
 		if fresh {
-			list = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinationList, Namespace: operation.Namespace}}
+			list = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: client.DestinationList, Namespace: operation.Namespace}}
 		}
-		entry = nextEntry(operation, entryOf(list, operation.name()))
+		entry = nextEntry(operation, client.Entry(list.Data, operation.name()))
 		value := strings.Join(entry, ",")
 		if len(value) > maxEntry {
 			return errMalformedRequest
