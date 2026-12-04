@@ -9,7 +9,7 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/getsops/sops/v3 v3.13.3
-	github.com/giantswarm/gitops-commit v0.15.1
+	github.com/giantswarm/gitops-commit v0.15.2
 	github.com/giantswarm/mcp-oauth v1.26.3
 	github.com/giantswarm/mcp-toolkit v0.18.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.2.0
@@ -90,7 +90,7 @@ require (
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e // indirect
-	github.com/giantswarm/credential-api/client v0.2.0
+	github.com/giantswarm/credential-api/client v0.3.0
 	github.com/giantswarm/credential-api/destinations v0.0.0-00010101000000-000000000000
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
