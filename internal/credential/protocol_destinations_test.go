@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	modelConfigs = schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha2", Resource: "modelconfigs"}
-	mcpServers   = schema.GroupVersionResource{Group: "muster.giantswarm.io", Version: "v1alpha1", Resource: "mcpservers"}
+	modelConfigs   = schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha2", Resource: "modelconfigs"}
+	mcpServers     = schema.GroupVersionResource{Group: "muster.giantswarm.io", Version: "v1alpha1", Resource: "mcpservers"}
+	egressPolicies = schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha2", Resource: "egresspolicies"}
 )
 
 // installConsumerKinds serves the consumer kinds with schemaless CRDs, so their objects hold any
@@ -32,7 +33,7 @@ func (f *protocolFixture) installConsumerKinds(t *testing.T) dynamic.Interface {
 	for _, kind := range []struct {
 		resource schema.GroupVersionResource
 		kind     string
-	}{{modelConfigs, "ModelConfig"}, {mcpServers, "MCPServer"}, {schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha2", Resource: "egresspolicies"}, "EgressPolicy"}} {
+	}{{modelConfigs, "ModelConfig"}, {mcpServers, "MCPServer"}, {egressPolicies, "EgressPolicy"}} {
 		definition := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
 			"metadata": map[string]any{"name": kind.resource.Resource + "." + kind.resource.Group},
