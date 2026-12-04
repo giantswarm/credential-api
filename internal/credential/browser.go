@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -40,7 +43,13 @@ type BrowserConfig struct {
 	ClientID           string
 	ClientSecret       string
 	KubernetesAudience string
-	ValkeyURL          string
+	// ValkeyAddress is the host:port of Valkey. When set, the user name and password are read
+	// from the files valkey-username and valkey-password in ValkeyCredentialsDirectory on every
+	// new connection, and ValkeyURL is not used.
+	ValkeyAddress              string
+	ValkeyCredentialsDirectory string
+	ValkeyTLS                  bool
+	ValkeyURL                  string
 	// ValkeyURLFile, when set, is read again for the user name and password of every new Valkey
 	// connection, so a rotated password takes effect on reconnect without a restart. A changed
 	// host or scheme in the file is ignored until the next start.
@@ -51,6 +60,11 @@ type BrowserConfig struct {
 	SignInRate    rate.Limit
 	SignInBurst   int
 }
+
+const (
+	valkeyUsernameFile = "valkey-username"
+	valkeyPasswordFile = "valkey-password"
+)
 
 type Browser struct {
 	service       *Service
@@ -104,26 +118,16 @@ type browserSession struct {
 }
 
 func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error) {
-	if configuration.ClientID == "" || configuration.ClientSecret == "" || configuration.KubernetesAudience == "" || configuration.ValkeyURL == "" {
+	if configuration.ClientID == "" || configuration.ClientSecret == "" || configuration.KubernetesAudience == "" {
 		return nil, errMalformedRequest
 	}
 	sealer, err := security.NewEncryptor(configuration.EncryptionKey)
 	if err != nil || !sealer.IsEnabled() {
 		return nil, errMalformedRequest
 	}
-	options, err := valkey.ParseURL(configuration.ValkeyURL)
+	options, err := valkeyOptions(configuration)
 	if err != nil {
-		return nil, errMalformedRequest
-	}
-	options.DisableCache = true
-	if configuration.ValkeyURLFile != "" {
-		options.AuthCredentialsFn = valkeyCredentials(configuration.ValkeyURLFile)
-	}
-	if configuration.ValkeyRootCAs != nil {
-		if options.TLSConfig == nil {
-			return nil, errMalformedRequest
-		}
-		options.TLSConfig.RootCAs = configuration.ValkeyRootCAs
+		return nil, err
 	}
 	if configuration.SignInRate <= 0 || configuration.SignInBurst < 1 {
 		return nil, errMalformedRequest
@@ -146,6 +150,72 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 }
 
 func (b *Browser) Close() { b.cache.Close() }
+
+// valkeyOptions connects to ValkeyAddress with the credentials files when it is set, and to
+// ValkeyURL otherwise.
+func valkeyOptions(configuration BrowserConfig) (valkey.ClientOption, error) {
+	var options valkey.ClientOption
+	switch {
+	case configuration.ValkeyAddress != "":
+		if configuration.ValkeyCredentialsDirectory == "" {
+			return valkey.ClientOption{}, errMalformedRequest
+		}
+		host, _, err := net.SplitHostPort(configuration.ValkeyAddress)
+		if err != nil {
+			return valkey.ClientOption{}, errMalformedRequest
+		}
+		options.InitAddress = []string{configuration.ValkeyAddress}
+		options.AuthCredentialsFn = valkeyCredentialFiles(configuration.ValkeyCredentialsDirectory)
+		if configuration.ValkeyTLS {
+			options.TLSConfig = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+		}
+	case configuration.ValkeyURL != "":
+		parsed, err := valkey.ParseURL(configuration.ValkeyURL)
+		if err != nil {
+			return valkey.ClientOption{}, errMalformedRequest
+		}
+		options = parsed
+		if configuration.ValkeyURLFile != "" {
+			options.AuthCredentialsFn = valkeyCredentials(configuration.ValkeyURLFile)
+		}
+	default:
+		return valkey.ClientOption{}, errMalformedRequest
+	}
+	options.DisableCache = true
+	if configuration.ValkeyRootCAs != nil {
+		if options.TLSConfig == nil {
+			return valkey.ClientOption{}, errMalformedRequest
+		}
+		options.TLSConfig.RootCAs = configuration.ValkeyRootCAs
+	}
+	return options, nil
+}
+
+// valkeyCredentialFiles reads the user name and password from their files in directory for every
+// new connection, so a rotated password takes effect on reconnect without a restart. Without a
+// valkey-username file it reads them from valkey-url, whose host is not used.
+func valkeyCredentialFiles(directory string) func(valkey.AuthCredentialsContext) (valkey.AuthCredentials, error) {
+	fromURL := valkeyCredentials(filepath.Join(directory, "valkey-url"))
+	return func(connection valkey.AuthCredentialsContext) (valkey.AuthCredentials, error) {
+		root, err := os.OpenRoot(directory)
+		if err != nil {
+			return valkey.AuthCredentials{}, fmt.Errorf("read Valkey credentials: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+		username, err := root.ReadFile(valkeyUsernameFile)
+		if errors.Is(err, fs.ErrNotExist) {
+			return fromURL(connection)
+		}
+		if err != nil {
+			return valkey.AuthCredentials{}, fmt.Errorf("read Valkey credentials: %w", err)
+		}
+		password, err := root.ReadFile(valkeyPasswordFile)
+		if err != nil {
+			return valkey.AuthCredentials{}, fmt.Errorf("read Valkey credentials: %w", err)
+		}
+		return valkey.AuthCredentials{Username: strings.TrimSpace(string(username)), Password: strings.TrimSpace(string(password))}, nil
+	}
+}
 
 // valkeyCredentials reads the user name and password from the Valkey URL in name. Errors never
 // carry the URL, which holds the password.
