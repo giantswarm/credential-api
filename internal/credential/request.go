@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 const (
@@ -101,8 +103,8 @@ func validateCreate(request Create, prefixes []string) error {
 			return errMalformedRequest
 		}
 		for _, destination := range consumer.Destinations {
-			if _, err := normalizeDestination(destination); err != nil {
-				return err
+			if _, err := destinations.Normalize(destination); err != nil {
+				return errMalformedRequest
 			}
 		}
 	}

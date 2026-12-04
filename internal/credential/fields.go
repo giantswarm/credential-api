@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/giantswarm/credential-api/client"
 )
 
 func validateFields(fields Fields) error {
@@ -34,7 +36,7 @@ func validateFields(fields Fields) error {
 		if !slices.Contains([]string{fieldTypeString, fieldTypeFile, fieldTypeNumber, fieldTypeInteger, fieldTypeBoolean}, field.Type) {
 			return errMalformedRequest
 		}
-		if field.Format != "" && (field.Type != fieldTypeFile || field.Format != "google-service-account") {
+		if field.Format != "" && (field.Type != fieldTypeFile || field.Format != client.FormatGoogleServiceAccount) {
 			return errMalformedRequest
 		}
 		if field.Minimum != nil && field.Maximum != nil && *field.Minimum > *field.Maximum {
@@ -72,7 +74,7 @@ func fieldValues(fields Fields, values map[string]json.RawMessage) (map[string][
 			if length < field.MinLength || (field.MaxLength > 0 && length > field.MaxLength) || (len(field.Enum) > 0 && !slices.Contains(field.Enum, value)) {
 				return nil, errMalformedRequest
 			}
-			if field.Format == "google-service-account" && !validGoogleCredential(value) {
+			if field.Format == client.FormatGoogleServiceAccount && !validGoogleCredential(value) {
 				return nil, errMalformedRequest
 			}
 		case fieldTypeBoolean:
