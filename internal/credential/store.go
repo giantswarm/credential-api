@@ -18,17 +18,14 @@ import (
 	"k8s.io/client-go/util/retry"
 )
 
-// Store owns every object in the service namespace: operations, the capacity ledger, audit
-// records and commit operations' encrypted files. Operations hold metadata only; resource
-// versions serialize transitions across replicas.
+// Store owns every object in the service namespace: operation records and the capacity ledger. A
+// record holds its operation's metadata and, for a complete commit operation, the encrypted file;
+// never a value or a token. Resource versions serialize transitions across replicas.
 type Store struct {
-	maps           typedcore.ConfigMapInterface
-	secrets        typedcore.SecretInterface
-	namespace      string
-	operations     cache.SharedIndexInformer
-	capacity       int64
-	auditCapacity  int64
-	auditRetention time.Duration
+	maps       typedcore.ConfigMapInterface
+	namespace  string
+	operations cache.SharedIndexInformer
+	capacity   int64
 }
 
 func newStore(admin kubernetes.Interface, names metadata.Interface, configuration Config) (*Store, error) {
@@ -43,11 +40,11 @@ func newStore(admin kubernetes.Interface, names metadata.Interface, configuratio
 	}); err != nil {
 		return nil, errDependencyUnavailable
 	}
-	return &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), secrets: admin.CoreV1().Secrets(configuration.Namespace), namespace: configuration.Namespace, operations: operations, capacity: configuration.Capacity, auditCapacity: configuration.AuditCapacity, auditRetention: configuration.AuditRetention}, nil
+	return &Store{maps: admin.CoreV1().ConfigMaps(configuration.Namespace), namespace: configuration.Namespace, operations: operations, capacity: configuration.Capacity}, nil
 }
 
-// Run keeps the names of stored operations in memory and removes expired operations and audit
-// records every interval, until ctx ends.
+// Run keeps the names of stored operations in memory and removes expired operations every
+// interval, until ctx ends.
 func (s *Store) Run(ctx context.Context, interval time.Duration) {
 	go s.operations.RunWithContext(ctx)
 	ticker := time.NewTicker(interval)
@@ -58,7 +55,6 @@ func (s *Store) Run(ctx context.Context, interval time.Duration) {
 			return
 		case <-ticker.C:
 			s.expireOperations(ctx)
-			s.pruneAudit(ctx)
 		}
 	}
 }
@@ -116,16 +112,44 @@ func (s *Store) read(ctx context.Context, id string) (*Operation, error) {
 	if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.ID != id || item.Labels[operationLabel] != labelEnabled {
 		return nil, errDependencyUnavailable
 	}
-	operation.Version = item.ResourceVersion
+	operation.Version, operation.File = item.ResourceVersion, item.Data[fileKey]
 	return &operation, nil
 }
 
-func (s *Store) put(ctx context.Context, operation *Operation) error {
+const (
+	// maxOperation bounds an operation's JSON in its record.
+	maxOperation = 128 * 1024
+	// recordSlack leaves room in a record for its metadata and what a save adds to the operation
+	// after recordFits checked it.
+	recordSlack = 16 * 1024
+)
+
+// recordFits refuses an operation whose record, its JSON and file, would not stay within the
+// 1 MiB limit the API server sets on a ConfigMap, as on a Secret.
+func recordFits(operation *Operation, file []byte) error {
 	body, err := json.Marshal(operation)
-	if err != nil || len(body) > 128*1024 {
+	if err != nil || len(body) > maxOperation {
 		return errMalformedRequest
 	}
-	item := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-" + operation.ID, ResourceVersion: operation.Version, Labels: map[string]string{operationLabel: labelEnabled}}, Data: map[string]string{operationKey: string(body)}}
+	if len(body)+len(file)+recordSlack > corev1.MaxSecretSize {
+		return refused(errFileTooLarge, "operation record with the encrypted file above the ConfigMap size limit")
+	}
+	return nil
+}
+
+func (s *Store) put(ctx context.Context, operation *Operation) error {
+	if err := recordFits(operation, []byte(operation.File)); err != nil {
+		return err
+	}
+	body, err := json.Marshal(operation)
+	if err != nil {
+		return errMalformedRequest
+	}
+	data := map[string]string{operationKey: string(body)}
+	if operation.File != "" {
+		data[fileKey] = operation.File
+	}
+	item := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-" + operation.ID, ResourceVersion: operation.Version, Labels: map[string]string{operationLabel: labelEnabled}}, Data: data}
 	if operation.Version == "" {
 		item, err = s.maps.Create(ctx, item, metav1.CreateOptions{})
 	} else {
@@ -157,30 +181,31 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 	if err := s.reserve(ctx, operation); err != nil {
 		return nil, err
 	}
-	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true", Limit: (1+retainedPerCapacity)*s.capacity + 2})
-	if err != nil {
-		return nil, errDependencyUnavailable
-	}
-	active := int64(0)
+	active, records := int64(0), int64(0)
 	var retained []corev1.ConfigMap
-	for _, item := range items.Items {
+	err = s.eachOperation(ctx, func(item corev1.ConfigMap) {
+		records++
 		if item.Name == "credential-"+operation.ID {
-			continue
+			return
 		}
 		var existing Operation
 		if json.Unmarshal([]byte(item.Data[operationKey]), &existing) != nil || existing.active(time.Now()) {
 			active++
-			continue
+			return
 		}
 		if !existing.removable(time.Now()) {
-			retained = append(retained, item)
-			continue
+			// Only the operation is kept for trimming, not the file beside it.
+			retained = append(retained, corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: item.Name, ResourceVersion: item.ResourceVersion}, Data: map[string]string{operationKey: item.Data[operationKey]}})
+			return
 		}
 		version := item.ResourceVersion
 		_ = s.maps.Delete(ctx, item.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
+	})
+	if err != nil {
+		return nil, errDependencyUnavailable
 	}
 	s.trimRetained(ctx, retained, retainedPerCapacity*s.capacity)
-	if active >= s.capacity || items.Continue != "" {
+	if active >= s.capacity || records > (1+retainedPerCapacity)*s.capacity+2 {
 		return nil, errRateLimited
 	}
 	if err := s.put(ctx, operation); err != nil {
@@ -239,17 +264,38 @@ func (s *Store) reserve(ctx context.Context, operation *Operation) error {
 	return nil
 }
 
+// operationPage bounds the records one list call returns, since each can hold a file of up to
+// 1 MiB.
+const operationPage = 32
+
+// eachOperation visits every operation record, a page at a time.
+func (s *Store) eachOperation(ctx context.Context, visit func(corev1.ConfigMap)) error {
+	options := metav1.ListOptions{LabelSelector: operationLabel + "=" + labelEnabled, Limit: operationPage}
+	for {
+		items, err := s.maps.List(ctx, options)
+		if err != nil {
+			return err
+		}
+		for _, item := range items.Items {
+			visit(item)
+		}
+		if items.Continue == "" {
+			return nil
+		}
+		options.Continue = items.Continue
+	}
+}
+
 // trimRetained is a safety net for the ConfigMap quota. The capacity ledger admits capacity
 // operations per lifetime and outcomes stay for the retention after it, so retainedPerCapacity
 // times capacity outcomes fit without trimming; anything beyond is removed longest expired
-// first. Saving and uncertain records are never removed: they guard against a second write. Nor
-// is a record whose file may exist: the file is deleted by the name the record gives.
+// first. Saving and uncertain records are never removed: they guard against a second write.
 func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, limit int64) {
 	var finished []corev1.ConfigMap
 	expiry := map[string]time.Time{}
 	for _, item := range retained {
 		var operation Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.guarded() || operation.FileState == fileWaiting {
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || operation.guarded() {
 			continue
 		}
 		expiry[item.Name] = operation.ExpiresAt
@@ -267,166 +313,15 @@ func (s *Store) trimRetained(ctx context.Context, retained []corev1.ConfigMap, l
 }
 
 func (s *Store) expireOperations(ctx context.Context) {
-	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: operationLabel + "=true"})
-	if err != nil {
-		slog.Warn("list credential operations", "error", err)
-		return
-	}
-	for _, item := range items.Items {
+	err := s.eachOperation(ctx, func(item corev1.ConfigMap) {
 		var operation Operation
-		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil {
-			continue
-		}
-		if operation.fileDue(time.Now()) {
-			operation.Version = item.ResourceVersion
-			s.expireFile(ctx, &operation)
-			continue
-		}
-		if !operation.removable(time.Now()) {
-			continue
+		if json.Unmarshal([]byte(item.Data[operationKey]), &operation) != nil || !operation.removable(time.Now()) {
+			return
 		}
 		version := item.ResourceVersion
 		_ = s.maps.Delete(ctx, item.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
-	}
-}
-
-// expireFile deletes an operation's file by name and records that it is gone. A failure leaves
-// the record waiting, so the next pass tries again.
-func (s *Store) expireFile(ctx context.Context, operation *Operation) {
-	if err := s.deleteFile(ctx, operation); err != nil {
-		slog.Warn("delete expired credential file", "operation", operation.ID, "error", reasonOf(err))
-		return
-	}
-	operation.FileState = fileExpired
-	_ = s.put(ctx, operation)
-}
-
-func fileName(id string) string { return "credential-file-" + id }
-
-// keepFile stores a commit operation's encrypted file for its current attempt and returns the
-// file's resource version as the receipt. The file is immutable. A file an earlier attempt left
-// was never handed out, since only a complete operation's file is, and is replaced. When the API
-// server's answer leaves the create open, reading the file decides; it never leaves the outcome
-// uncertain, as an absent file lets the operation go back to pending.
-func (s *Store) keepFile(ctx context.Context, operation *Operation, file []byte) (string, error) {
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fileName(operation.ID), Annotations: map[string]string{
-			operationAnnotation: operation.ID,
-			attemptAnnotation:   operation.attempt(),
-			expiresAtAnnotation: operation.fileExpiresAt().UTC().Format(time.RFC3339),
-		}},
-		Immutable: new(true),
-		Type:      corev1.SecretTypeOpaque,
-		Data:      map[string][]byte{fileKey: file},
-	}
-	created, err := s.secrets.Create(ctx, secret, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		version, found, readErr := s.fileOf(ctx, operation)
-		if readErr != nil || found {
-			return version, readErr
-		}
-		if err := s.deleteFile(ctx, operation); err != nil {
-			return "", err
-		}
-		created, err = s.secrets.Create(ctx, secret, metav1.CreateOptions{})
-	}
-	if err == nil {
-		return created.ResourceVersion, nil
-	}
-	reason := "file write: " + statusReason(err)
-	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || apierrors.IsUnauthorized(err) {
-		return "", refused(errDependencyUnavailable, reason)
-	}
-	if version, found, readErr := s.fileOf(ctx, operation); readErr == nil && found {
-		return version, nil
-	}
-	return "", refused(errDependencyUnavailable, reason)
-}
-
-// fileOf reads whether the operation's current attempt stored its file, and the file's version.
-// A file of an earlier attempt is not this attempt's.
-func (s *Store) fileOf(ctx context.Context, operation *Operation) (version string, found bool, err error) {
-	secret, err := s.secrets.Get(ctx, fileName(operation.ID), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return "", false, nil
-	}
+	})
 	if err != nil {
-		return "", false, refused(errDependencyUnavailable, "file read: "+statusReason(err))
+		slog.Warn("list credential operations", "error", err)
 	}
-	if secret.Annotations[attemptAnnotation] != operation.attempt() {
-		return "", false, nil
-	}
-	return secret.ResourceVersion, true, nil
-}
-
-// readFile returns the operation's file stored by its attempt.
-func (s *Store) readFile(ctx context.Context, operation *Operation) ([]byte, error) {
-	secret, err := s.secrets.Get(ctx, fileName(operation.ID), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, refused(errOperationGone, "file not found")
-	}
-	if err != nil {
-		return nil, refused(errDependencyUnavailable, "file read: "+statusReason(err))
-	}
-	if secret.Annotations[attemptAnnotation] != operation.attempt() || len(secret.Data[fileKey]) == 0 {
-		return nil, refused(errOperationGone, "file of another attempt")
-	}
-	return secret.Data[fileKey], nil
-}
-
-// deleteFile fences the operation record and the file instance, so a stale caller cannot delete
-// a file belonging to a later save under the same operation ID.
-func (s *Store) deleteFile(ctx context.Context, operation *Operation) error {
-	secret, err := s.secrets.Get(ctx, fileName(operation.ID), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return refused(errDependencyUnavailable, "file read before delete: "+statusReason(err))
-	}
-	current, err := s.read(ctx, operation.ID)
-	if err != nil {
-		return err
-	}
-	if current.Version != operation.Version {
-		return refused(errDependencyUnavailable, "operation changed before file deletion")
-	}
-	err = s.secrets.Delete(ctx, secret.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion}})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return refused(errDependencyUnavailable, "file delete: "+statusReason(err))
-	}
-	return nil
-}
-
-// pruneAudit keeps the audit records within their retention and their count within the share of
-// the namespace's ConfigMap quota reserved for them, so audit growth never blocks operations.
-// Every record is also in the service log, which is the durable trail.
-func (s *Store) pruneAudit(ctx context.Context) {
-	items, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: auditLabel + "=true"})
-	if err != nil {
-		slog.Warn("list credential audit records", "error", err)
-		return
-	}
-	records := items.Items
-	slices.SortFunc(records, func(a, b corev1.ConfigMap) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
-	cutoff := time.Now().Add(-s.auditRetention)
-	excess := int64(len(records)) - s.auditCapacity
-	for index, item := range records {
-		if int64(index) >= excess && item.CreationTimestamp.After(cutoff) {
-			break
-		}
-		if err := s.maps.Delete(ctx, item.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			slog.Warn("delete credential audit record", "error", err)
-		}
-	}
-}
-
-// keepAudit stores a claimed write's audit event.
-func (s *Store) keepAudit(ctx context.Context, entry audit) error {
-	body, _ := json.Marshal(entry)
-	_, err := s.maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "audit-", Labels: map[string]string{auditLabel: labelEnabled, auditOperationLabel: entry.Operation}}, Immutable: new(true), Data: map[string]string{"audit": string(body)}}, metav1.CreateOptions{})
-	if err != nil {
-		return errDependencyUnavailable
-	}
-	return nil
 }

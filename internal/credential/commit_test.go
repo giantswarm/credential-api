@@ -7,6 +7,7 @@ import (
 	"filippo.io/age"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 )
 
 func commitOperation(t *testing.T, recipients ...string) *Operation {
@@ -28,7 +29,6 @@ func TestSealEncryptsEveryValueForTheOperationsRecipients(t *testing.T) {
 	file, err := seal(operation, data)
 	require.NoError(t, err)
 	require.NotContains(t, string(file), sentinel)
-	require.NotContains(t, string(file), "credential.giantswarm.io/allowed-destinations", "the destinations go to the manager beside the file")
 	found, err := sopsenc.InspectSecret(file)
 	require.NoError(t, err)
 	require.Equal(t, []string{"client_id", "client_secret"}, found.Keys)
@@ -63,4 +63,13 @@ func TestInspectRefusesAFileThatDoesNotMatchTheOperation(t *testing.T) {
 		})
 	}
 	require.NoError(t, inspect(operation, data, encrypted))
+}
+
+func TestRecordFitsBoundsTheWholeRecord(t *testing.T) {
+	operation := commitOperation(t)
+	require.NoError(t, recordFits(operation, make([]byte, 512*1024)))
+	err := recordFits(operation, make([]byte, corev1.MaxSecretSize-recordSlack))
+	require.ErrorIs(t, err, errFileTooLarge, "the operation's JSON counts with the file")
+	operation.Description = strings.Repeat("d", maxOperation)
+	require.ErrorIs(t, recordFits(operation, nil), errMalformedRequest, "the operation alone stays within its own bound")
 }

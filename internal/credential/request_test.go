@@ -1,7 +1,6 @@
 package credential
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -13,7 +12,7 @@ func validRequest() Create {
 	return Create{
 		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply, Verb: verbCreate,
 		Fields:    Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true}}, Required: []string{"key"}},
-		Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}}},
+		Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet"}},
 	}
 }
 
@@ -32,8 +31,6 @@ func TestSecretNameAddsARandomSuffixOnlyToANewCredential(t *testing.T) {
 	require.Greater(t, len(names), 60, "every operation draws its own suffix")
 	request.Verb = verbUpdate
 	require.Equal(t, request.Secret, secretName(request), "an update names the existing Secret")
-	request.Fields = Fields{}
-	require.Equal(t, request.Secret, secretName(request), "adding destinations names the existing Secret")
 }
 
 func TestValidateCreateBoundsTheStemOfANewCredential(t *testing.T) {
@@ -63,47 +60,25 @@ func TestValidateCreateTakesTheVerbEnum(t *testing.T) {
 	}
 }
 
-func TestUpdateWithoutFieldsOnlyAddsDestinations(t *testing.T) {
-	request := validRequest()
-	request.Verb = verbUpdate
-	require.True(t, request.replacesSecret())
-	require.False(t, request.addsDestinations())
-	require.False(t, request.createsSecret())
-	request.Fields = Fields{}
-	require.False(t, request.replacesSecret())
-	require.True(t, request.addsDestinations())
-	require.NoError(t, validateCreate(request))
-	request.Consumers = nil
-	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "the destinations to add are required")
-	request = validRequest()
-	request.Fields = Fields{}
-	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "entering a value needs fields")
+func TestEveryVerbNeedsTheValue(t *testing.T) {
+	for _, verb := range []string{verbCreate, verbUpdate} {
+		request := validRequest()
+		request.Verb, request.Fields = verb, Fields{}
+		require.ErrorIs(t, validateCreate(request), errMalformedRequest, "%s without fields", verb)
+	}
 }
 
-func TestValidateCreateTreatsDestinationsAsOpaquePrintableASCII(t *testing.T) {
+func TestValidateCreateTakesConsumersAsText(t *testing.T) {
 	for name, test := range map[string]struct {
 		consumer Consumer
 		valid    bool
 	}{
-		"an HTTPS address":                {Consumer{Kind: "MCPServer", Name: "jira", Destinations: []string{"https://mcp.example.test/path?query"}}, true},
-		"any scheme the platform chooses": {Consumer{Kind: "Anything", Name: "x", Destinations: []string{"provider:Anthropic", "endpoint:acme", "s3://bucket"}}, true},
-		"the longest destination":         {Consumer{Kind: "K", Name: "x", Destinations: []string{strings.Repeat("a", maxDestination)}}, true},
-		"a destination too long":          {Consumer{Kind: "K", Name: "x", Destinations: []string{strings.Repeat("a", maxDestination+1)}}, false},
-		"an empty destination":            {Consumer{Kind: "K", Name: "x", Destinations: []string{""}}, false},
-		"no destination":                  {Consumer{Kind: "K", Name: "x"}, false},
-		"a space":                         {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test b"}}, false},
-		"a tab":                           {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test\t"}}, false},
-		"a newline":                       {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test\n"}}, false},
-		"a control character":             {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test\x7f"}}, false},
-		"a Cyrillic homograph":            {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://\u0430pi.example.test"}}, false},
-		"a zero-width character":          {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://api.example.test\u200b"}}, false},
-		"a comma":                         {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test,https://b.example.test"}}, false},
-		"65 destinations":                 {Consumer{Kind: "K", Name: "x", Destinations: make([]string, 65)}, false},
-		"a kind with a space":             {Consumer{Kind: "Model Config", Name: "x", Destinations: []string{"d"}}, false},
-		"a kind too long":                 {Consumer{Kind: strings.Repeat("K", 129), Name: "x", Destinations: []string{"d"}}, false},
-		"a name with non-ASCII":           {Consumer{Kind: "K", Name: "j\u00edra", Destinations: []string{"d"}}, false},
-		"a name too long":                 {Consumer{Kind: "K", Name: strings.Repeat("n", 254), Destinations: []string{"d"}}, false},
-		"an empty kind":                   {Consumer{Name: "x", Destinations: []string{"d"}}, false},
+		"a kind and a name":     {Consumer{Kind: "MCPServer", Name: "jira"}, true},
+		"a kind with a space":   {Consumer{Kind: "Model Config", Name: "x"}, false},
+		"a kind too long":       {Consumer{Kind: strings.Repeat("K", 129), Name: "x"}, false},
+		"a name with non-ASCII": {Consumer{Kind: "K", Name: "j\u00edra"}, false},
+		"a name too long":       {Consumer{Kind: "K", Name: strings.Repeat("n", 254)}, false},
+		"an empty kind":         {Consumer{Name: "x"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			request := validRequest()
@@ -115,13 +90,7 @@ func TestValidateCreateTreatsDestinationsAsOpaquePrintableASCII(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSaveValuesTakesNoneWhenOnlyAllowingDestinations(t *testing.T) {
-	operation := &Operation{Create: Create{Verb: verbUpdate}}
-	data, err := saveValues(operation, nil)
-	require.NoError(t, err)
-	require.Nil(t, data)
-	_, err = saveValues(operation, map[string]json.RawMessage{"key": json.RawMessage(`"value"`)})
-	require.ErrorIs(t, err, errMalformedRequest, "a value sent anyway is refused, never written")
+	request := validRequest()
+	request.Consumers = nil
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "every object that uses the Secret is shown")
 }

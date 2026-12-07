@@ -11,7 +11,7 @@ func TestRequestEncodesTheVerbAndTheContentVocabulary(t *testing.T) {
 		Fields: Fields{Type: "object", Properties: map[string]Field{"key": {
 			Type: "string", WriteOnly: true, ContentMediaType: MediaTypeJSON,
 		}}, Required: []string{"key"}},
-		Consumers: []Consumer{{Kind: "Example", Name: "x", Destinations: []string{"https://api.example.test", "opaque:value"}}},
+		Consumers: []Consumer{{Kind: "Example", Name: "x"}},
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
@@ -24,7 +24,10 @@ func TestRequestEncodesTheVerbAndTheContentVocabulary(t *testing.T) {
 	if sent["verb"] != "create" {
 		t.Fatalf("verb = %v", sent["verb"])
 	}
-	for _, removed := range []string{"action", "replace", "destinationsOnly", "organization"} {
+	if consumer := sent["consumers"].([]any)[0].(map[string]any); len(consumer) != 2 {
+		t.Fatalf("a consumer is its kind and name only: %v", consumer)
+	}
+	for _, removed := range []string{"action", "replace", "destinationsOnly", "organization", "destinations", "destinationsInUse"} {
 		if _, found := sent[removed]; found {
 			t.Fatalf("%s is not part of the request", removed)
 		}

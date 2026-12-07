@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -58,7 +57,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 
 	t.Run("a RoleBinding scopes a manager to its namespace", func(t *testing.T) {
 		logged := auditLog(t)
-		f.servedNamespace(t, "scoped", true, "connectors")
+		f.credentialNamespace(t, "scoped", "connectors")
 		_, err := models.Open(t.Context(), in("scoped-models", "scoped"))
 		refusedManager(t, err)
 		refusals := logged("", string(outcomeRefusedManager))
@@ -74,7 +73,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 
 	t.Run("a Role with resourceNames scopes a manager to named Secrets", func(t *testing.T) {
 		logged := auditLog(t)
-		f.servedNamespace(t, "named", true)
+		f.credentialNamespace(t, "named")
 		named := f.managerClient(t, f.manager(t, "named", "credential-api"))
 		allowed := f.request("named-allowed", "alice")
 		allowed.Namespace = "named"
@@ -104,9 +103,9 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		require.True(t, strings.HasPrefix(saved.Secret, allowed.Secret+"-"), "a create's access review names its stem")
 	})
 
-	t.Run("a ClusterRoleBinding lets a manager into every served namespace", func(t *testing.T) {
+	t.Run("a ClusterRoleBinding lets a manager into every namespace", func(t *testing.T) {
 		everywhere := f.managerClient(t, f.manager(t, "everywhere", "credential-api"))
-		f.servedNamespace(t, "anywhere", true)
+		f.credentialNamespace(t, "anywhere")
 		_, err := everywhere.Open(t.Context(), in("before-binding", "anywhere"))
 		refusedManager(t, err)
 		_, err = f.admin.RbacV1().ClusterRoleBindings().Create(t.Context(), &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "everywhere"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: managerRole}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "everywhere", Namespace: "managers"}}}, metav1.CreateOptions{})
@@ -120,30 +119,29 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 	})
 
 	t.Run("an operation belongs to the manager that opened it", func(t *testing.T) {
-		f.servedNamespace(t, "shared", true, "models", "connectors")
+		f.credentialNamespace(t, "shared", "models", "connectors")
 		creation := f.commitRequest("shared", "alice")
 		creation.Namespace = "shared"
 		opened, err := models.Open(t.Context(), clientRequest(t, creation))
 		require.NoError(t, err)
 		_, err = connectors.Status(t.Context(), opened.ID)
 		require.ErrorIs(t, err, client.ErrNotFound, "another manager bound in the same namespace")
-		status, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+managerAPI+"/"+opened.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
-		require.Equal(t, http.StatusNotFound, status)
+		cancelled, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+managerAPI+"/"+opened.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
+		require.Equal(t, http.StatusNotFound, cancelled)
 		_, err = f.commitSave(t, f.service, "alice", opened.ID, values)
 		require.NoError(t, err)
-		_, err = connectors.FetchFile(t.Context(), opened.ID)
-		require.ErrorIs(t, err, client.ErrNotFound)
-		file, err := models.FetchFile(t.Context(), opened.ID)
+		_, err = connectors.Status(t.Context(), opened.ID)
+		require.ErrorIs(t, err, client.ErrNotFound, "another manager bound in the same namespace gets no file")
+		status, err := models.Status(t.Context(), opened.ID)
 		require.NoError(t, err)
-		require.ErrorIs(t, connectors.AcknowledgeFile(t.Context(), opened.ID, file.ETag), client.ErrNotFound)
-		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID, file.ETag))
+		require.NotEmpty(t, status.File)
 		reopened, err := connectors.Open(t.Context(), clientRequest(t, creation))
 		require.NoError(t, err)
 		require.NotEqual(t, opened.ID, reopened.ID, "the same request from another manager is another operation")
 	})
 
 	t.Run("revoking the binding stops the manager's operations", func(t *testing.T) {
-		f.servedNamespace(t, "revoked", true, "models")
+		f.credentialNamespace(t, "revoked", "models")
 		opened, err := models.Open(t.Context(), in("revoked", "revoked"))
 		require.NoError(t, err)
 		require.NoError(t, f.admin.RbacV1().RoleBindings("revoked").Delete(t.Context(), "credential-managers", metav1.DeleteOptions{}))
@@ -158,7 +156,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 	})
 
 	t.Run("a recreated ServiceAccount cannot collect an earlier account's file", func(t *testing.T) {
-		f.servedNamespace(t, "account-identity", true, "disposable")
+		f.credentialNamespace(t, "account-identity", "disposable")
 		original := f.managerClient(t, f.manager(t, "disposable", "credential-api"))
 		creation := f.commitRequest("account-identity", "alice")
 		creation.Namespace = "account-identity"
@@ -166,13 +164,12 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		require.NoError(t, err)
 		_, err = f.commitSave(t, f.service, "alice", opened.ID, values)
 		require.NoError(t, err)
-		_, err = original.FetchFile(t.Context(), opened.ID)
+		collected, err := original.Status(t.Context(), opened.ID)
 		require.NoError(t, err)
+		require.NotEmpty(t, collected.File)
 		require.NoError(t, f.admin.CoreV1().ServiceAccounts("managers").Delete(t.Context(), "disposable", metav1.DeleteOptions{}))
 		recreated := f.managerClient(t, f.manager(t, "disposable", "credential-api"))
 		_, err = recreated.Status(t.Context(), opened.ID)
-		require.ErrorIs(t, err, client.ErrNotFound)
-		_, err = recreated.FetchFile(t.Context(), opened.ID)
 		require.ErrorIs(t, err, client.ErrNotFound)
 		reopened, err := recreated.Open(t.Context(), clientRequest(t, creation))
 		require.NoError(t, err, "the recreated account's retry is its own operation")
@@ -181,61 +178,6 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), opened.ID)
 		require.NoError(t, err)
 		require.Equal(t, complete, stored.State, "the earlier account's operation is left as it was")
-		_, err = recreated.FetchFile(t.Context(), opened.ID)
-		require.ErrorIs(t, err, client.ErrNotFound)
-	})
-}
-
-// TestNamespacesAreServedBySelectorAndBoundByUID covers which namespaces take operations.
-func TestNamespacesAreServedBySelectorAndBoundByUID(t *testing.T) {
-	f := protocolSetup(t)
-	models := f.managerClient(t, f.managerToken)
-	open := func(namespace string) error {
-		creation := f.request("in-"+namespace, "alice")
-		creation.Namespace = namespace
-		_, err := models.Open(t.Context(), clientRequest(t, creation))
-		return err
-	}
-
-	t.Run("a selected namespace opens", func(t *testing.T) {
-		require.NoError(t, open("tenant"))
-	})
-	t.Run("a namespace the selector does not select is not served", func(t *testing.T) {
-		_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "unselected", Labels: map[string]string{testServedLabel: "false"}}}, metav1.CreateOptions{})
-		require.NoError(t, err)
-		f.bindManagers(t, "unselected", "models")
-		err = open("unselected")
-		require.ErrorIs(t, err, client.ErrNamespaceNotServed)
-		var problem *client.Error
-		require.ErrorAs(t, err, &problem)
-		require.Equal(t, http.StatusForbidden, problem.Status)
-		require.Equal(t, namespaceNotServedType, problem.Type)
-		require.NotErrorIs(t, err, client.ErrNotFound)
-	})
-	t.Run("a namespace that stops being selected refuses the save", func(t *testing.T) {
-		f.servedNamespace(t, "deselected", true, "models")
-		creation := f.request("deselected", "alice")
-		creation.Namespace = "deselected"
-		operation := f.open(t, creation)
-		namespace, err := f.admin.CoreV1().Namespaces().Get(t.Context(), "deselected", metav1.GetOptions{})
-		require.NoError(t, err)
-		namespace.Labels[testServedLabel] = "false"
-		_, err = f.admin.CoreV1().Namespaces().Update(t.Context(), namespace, metav1.UpdateOptions{})
-		require.NoError(t, err)
-		_, err = f.saveAs(t, "alice", operation.ID, map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)})
-		require.ErrorIs(t, err, errNamespaceNotServed)
-	})
-	t.Run("an operation binds the namespace UID only", func(t *testing.T) {
-		operation := f.open(t, f.request("bound-uid", "alice"))
-		namespace, err := f.admin.CoreV1().Namespaces().Get(t.Context(), "tenant", metav1.GetOptions{})
-		require.NoError(t, err)
-		stored, err := f.service.store.read(t.Context(), operation.ID)
-		require.NoError(t, err)
-		require.Equal(t, string(namespace.UID), stored.NamespaceUID)
-		stored.NamespaceUID = "00000000-0000-0000-0000-000000000000"
-		require.NoError(t, f.service.store.put(t.Context(), stored))
-		_, err = f.saveAs(t, "alice", operation.ID, map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)})
-		require.ErrorIs(t, err, errOperationChanged, "a namespace recreated under the same name is another namespace")
 	})
 }
 

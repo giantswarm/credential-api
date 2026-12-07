@@ -28,7 +28,7 @@ func TestClientTypesMatchTheAPI(t *testing.T) {
 		RequestID: "request", Person: client.Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Actor: &client.Actor{Issuer: "https://issuer.example.test", Subject: "agent"},
 		Namespace: "tenant", Secret: "tenant-credential-model-x", Mode: client.ModeCommit, Verb: client.VerbUpdate, Recipients: []string{"age1"},
 		Fields:    client.Fields{Type: "object", Properties: map[string]client.Field{"key": {Type: "number", Title: "t", Description: "d", WriteOnly: true, MinLength: 1, MaxLength: 2, Minimum: &limit, Maximum: &limit, Enum: []string{"a"}, ContentMediaType: client.MediaTypeJSON}}, Required: []string{"key"}},
-		Consumers: []client.Consumer{{Kind: "Model", Name: "x", Destinations: []string{"https://provider.example.test"}}}, Description: "note",
+		Consumers: []client.Consumer{{Kind: "Model", Name: "x"}}, Description: "note",
 	}
 	sent, err := json.Marshal(request)
 	require.NoError(t, err)
@@ -38,75 +38,38 @@ func TestClientTypesMatchTheAPI(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(sent), string(received))
 
-	status, err := json.Marshal(Status{ID: "id", State: complete, Mode: modeCommit, FileState: fileWaiting, ExpiresAt: time.Now().UTC(), URL: "https://credentials.example.test", Secret: "tenant-credential-model-x-b2c4d", Destinations: []string{"provider:Anthropic"}})
+	status, err := json.Marshal(Status{ID: "id", State: complete, Mode: modeCommit, ExpiresAt: time.Now().UTC(), URL: "https://credentials.example.test", Secret: "tenant-credential-model-x-b2c4d", File: "apiVersion: v1\nkind: Secret\n"})
 	require.NoError(t, err)
 	var read client.Status
 	strict(t, status, &read)
 	again, err := json.Marshal(read)
 	require.NoError(t, err)
 	require.JSONEq(t, string(status), string(again))
-	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.FileWaiting, fileWaiting}, {client.FileAcknowledged, fileAcknowledged}, {client.FileExpired, fileExpired}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}, {client.VerbCreate, verbCreate}, {client.VerbUpdate, verbUpdate}, {client.MediaTypeJSON, mediaTypeJSON}} {
+	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}, {client.VerbCreate, verbCreate}, {client.VerbUpdate, verbUpdate}, {client.MediaTypeJSON, mediaTypeJSON}} {
 		require.Equal(t, constant[1], constant[0])
 	}
 }
 
-func TestClientRecognizesTheProblemTypes(t *testing.T) {
-	for name, test := range map[string]struct {
-		refusal error
-		target  error
-		status  int
-		kind    string
-		title   string
-	}{
-		"an unserved namespace":      {refusal: refused(errNamespaceNotServed, "namespace not selected"), target: client.ErrNamespaceNotServed, status: http.StatusForbidden, kind: namespaceNotServedType, title: "Namespace not served"},
-		"a missing destination list": {refusal: refused(errDestinationListMissing, "destination list missing"), target: client.ErrDestinationListMissing, status: http.StatusConflict, kind: destinationListMissingType, title: "Destination list missing"},
-		"a full destination list":    {refusal: refused(errDestinationListFull, "destination list entry above its limit"), target: client.ErrDestinationListFull, status: http.StatusConflict, kind: destinationListFullType, title: "Destination list full"},
+func TestClientRecognizesAGoneOperation(t *testing.T) {
+	for name, write := range map[string]func(http.ResponseWriter){
+		"a handler's problem": func(writer http.ResponseWriter) { respondError(writer, errOperationGone) },
+		"the API's problem": func(writer http.ResponseWriter) {
+			model := apiError(errOperationGone)
+			writer.WriteHeader(model.(interface{ GetStatus() int }).GetStatus())
+			require.NoError(t, json.NewEncoder(writer).Encode(model))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-				respondError(writer, test.refusal)
-			}))
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) { write(writer) }))
 			t.Cleanup(server.Close)
 			managers, err := client.New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())
 			require.NoError(t, err)
-			_, err = managers.Open(t.Context(), client.Request{RequestID: "request"})
-			require.ErrorIs(t, err, test.target)
-			for _, other := range []error{client.ErrNamespaceNotServed, client.ErrDestinationListMissing, client.ErrDestinationListFull, client.ErrNotFound} {
-				if other != test.target {
-					require.NotErrorIs(t, err, other)
-				}
-			}
+			_, err = managers.Status(t.Context(), "id")
+			require.ErrorIs(t, err, client.ErrNotFound)
 			var problem *client.Error
 			require.ErrorAs(t, err, &problem)
-			require.Equal(t, test.status, problem.Status)
-			require.Equal(t, test.kind, problem.Type)
-
-			for _, written := range []func() *httptest.ResponseRecorder{
-				func() *httptest.ResponseRecorder {
-					recorder := httptest.NewRecorder()
-					respondError(recorder, test.refusal)
-					return recorder
-				},
-				func() *httptest.ResponseRecorder {
-					recorder := httptest.NewRecorder()
-					model := apiError(test.refusal)
-					recorder.WriteHeader(model.(interface{ GetStatus() int }).GetStatus())
-					require.NoError(t, json.NewEncoder(recorder).Encode(model))
-					return recorder
-				},
-			} {
-				recorder := written()
-				var body struct {
-					Type   string `json:"type"`
-					Title  string `json:"title"`
-					Status int    `json:"status"`
-				}
-				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
-				require.Equal(t, test.status, recorder.Code)
-				require.Equal(t, test.kind, body.Type)
-				require.Equal(t, test.title, body.Title)
-				require.Equal(t, test.status, body.Status)
-			}
+			require.Equal(t, http.StatusNotFound, problem.Status)
+			require.Equal(t, errOperationGone.Error(), problem.Detail)
 		})
 	}
 }

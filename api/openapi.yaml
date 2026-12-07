@@ -42,7 +42,7 @@ components:
           description: Digest of what the person confirms; send back on save.
           type: string
         consumers:
-          description: Every object that uses the Secret and where each sends it.
+          description: Every object that uses the Secret, shown to the person as text.
           items:
             $ref: "#/components/schemas/Consumer"
           maxItems: 64
@@ -58,7 +58,7 @@ components:
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for. Required with verb create; with verb update, empty keeps the existing value and only adds destinations.
+          description: The values to ask for.
         id:
           description: Operation ID.
           type: string
@@ -72,7 +72,7 @@ components:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
         namespace:
-          description: Namespace of the Secret; the installation's namespace selector must select it.
+          description: Namespace of the Secret.
           type: string
         person:
           $ref: "#/components/schemas/Person"
@@ -99,7 +99,7 @@ components:
             - uncertain
           type: string
         verb:
-          description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one or, with no fields, keeps its value. Both add the consumers' destinations to the Secret's entry in the namespace's destination list; nothing removes one.
+          description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one.
           enum:
             - create
             - update
@@ -121,6 +121,7 @@ components:
         - secret
         - mode
         - verb
+        - fields
         - consumers
       type: object
     ConfirmationOutputBody:
@@ -138,15 +139,6 @@ components:
     Consumer:
       additionalProperties: false
       properties:
-        destinations:
-          description: "Where the consumer sends the Secret, opaque to credential-api: each 1 to 512 printable ASCII characters without whitespace or comma, stored and shown as given."
-          items:
-            type: string
-          maxItems: 64
-          minItems: 1
-          type:
-            - array
-            - "null"
         kind:
           description: Kind of the consumer object referencing the Secret, 1 to 128 printable ASCII characters without whitespace.
           maxLength: 128
@@ -162,7 +154,6 @@ components:
       required:
         - kind
         - name
-        - destinations
       type: object
     Create:
       additionalProperties: false
@@ -171,7 +162,7 @@ components:
           $ref: "#/components/schemas/Actor"
           description: The agent acting for the person, as verified by the manager.
         consumers:
-          description: Every object that uses the Secret and where each sends it.
+          description: Every object that uses the Secret, shown to the person as text.
           items:
             $ref: "#/components/schemas/Consumer"
           maxItems: 64
@@ -184,12 +175,12 @@ components:
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for. Required with verb create; with verb update, empty keeps the existing value and only adds destinations.
+          description: The values to ask for.
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
         namespace:
-          description: Namespace of the Secret; the installation's namespace selector must select it.
+          description: Namespace of the Secret.
           type: string
         person:
           $ref: "#/components/schemas/Person"
@@ -208,7 +199,7 @@ components:
           description: Name of the Secret. With verb create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; with verb update it names the existing Secret. The manager's access review carries this name, so RBAC resourceNames on operations can scope a manager to it.
           type: string
         verb:
-          description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one or, with no fields, keeps its value. Both add the consumers' destinations to the Secret's entry in the namespace's destination list; nothing removes one.
+          description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one.
           enum:
             - create
             - update
@@ -220,41 +211,8 @@ components:
         - secret
         - mode
         - verb
+        - fields
         - consumers
-      type: object
-    CredentialEntry:
-      additionalProperties: false
-      properties:
-        destinations:
-          description: Destinations the entry allows, as stored, not OAuth resource indicators or token audiences.
-          items:
-            type: string
-          type:
-            - array
-            - "null"
-        secret:
-          description: Secret name registered in the namespace's destination list; the Secret's existence is not checked.
-          type: string
-      required:
-        - secret
-        - destinations
-      type: object
-    CredentialListing:
-      additionalProperties: false
-      properties:
-        entries:
-          description: The destination list's entries, sorted by Secret name. No values are returned.
-          items:
-            $ref: "#/components/schemas/CredentialEntry"
-          type:
-            - array
-            - "null"
-        namespace:
-          description: The namespace.
-          type: string
-      required:
-        - namespace
-        - entries
       type: object
     ErrorDetail:
       additionalProperties: false
@@ -416,23 +374,12 @@ components:
     Status:
       additionalProperties: false
       properties:
-        destinations:
-          description: "A complete operation's entry in the namespace's destination list: the confirmed destinations added to the entry it held. In apply mode credential-api wrote it; in commit mode the manager commits it under the Secret's name in the list, added to the entry its repository holds, since another pending pull request may add to the same entry."
-          items:
-            type: string
-          type:
-            - array
-            - "null"
         expiresAt:
           description: When a pending operation expires.
           format: date-time
           type: string
-        fileState:
-          description: "A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."
-          enum:
-            - waiting
-            - acknowledged
-            - expired
+        file:
+          description: A complete commit operation's SOPS-encrypted v1 Secret, data encrypted for the operation's recipients, ready to commit at the Secret's path. Only the manager that opened the operation reads it, from this operation's status, until the record expires.
           type: string
         id:
           description: Operation ID.
@@ -479,7 +426,7 @@ info:
   description: |-
     Write-only credential entry into Kubernetes Secrets.
 
-    A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts them for the installation's SOPS key and hands the encrypted file to the manager for a pull request. Managers and whatever they serve only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
+    A manager opens an operation for a person; the person signs in on the page credential-api serves, confirms the Secret and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts the Secret for the installation's SOPS key and hands the encrypted file to the manager, in the operation's status, for a pull request. Managers and whatever they serve only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
     Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
 
@@ -488,69 +435,6 @@ info:
   version: v1
 openapi: 3.1.0
 paths:
-  /credentials/api/v1/namespaces/{namespace}/credentials:
-    get:
-      description: Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Reads namespace metadata and its destination list ConfigMap only. No Secret or consumer object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.
-      operationId: listCredentials
-      parameters:
-        - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.
-          in: header
-          name: X-Credential-Request
-          required: true
-          schema:
-            enum:
-              - "1"
-            type: string
-        - description: Namespace.
-          in: path
-          name: namespace
-          required: true
-          schema:
-            description: Namespace.
-            maxLength: 63
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CredentialListing"
-          description: OK
-        "400":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Bad Request
-        "403":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Forbidden
-        "422":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Unprocessable Entity
-        "500":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Internal Server Error
-        "503":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Service Unavailable
-      security:
-        - browserSession: []
-      summary: The namespace's destination list entries, never values.
-      tags:
-        - browser
   /credentials/api/v1/operations/{id}:
     get:
       operationId: getConfirmation
@@ -842,73 +726,19 @@ paths:
           description: Sign-in refused.
         "404":
           description: Unknown operation.
-      summary: OIDC redirect URI. Creates a browser session after validating the sign-in and, for an operation, its owner.
-      tags:
-        - browser
-  /credentials/listing.js:
-    get:
-      operationId: listingScript
-      responses:
-        "200":
-          content:
-            text/javascript: {}
-          description: Script.
-          headers:
-            Content-Type:
-              schema:
-                type: string
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: The credentials page's script.
-      tags:
-        - browser
-  /credentials/namespaces/{namespace}:
-    get:
-      operationId: credentialListingPage
-      parameters:
-        - in: path
-          name: namespace
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          content:
-            text/html: {}
-          description: Page.
-        "303":
-          description: No session; redirect to sign-in for the namespace.
-          headers:
-            Location:
-              schema:
-                type: string
-        "400":
-          content:
-            text/html: {}
-          description: Not a namespace name.
-      summary: The page that lists a namespace's credentials.
+      summary: OIDC redirect URI. Creates a browser session after validating the sign-in and the operation's owner.
       tags:
         - browser
   /credentials/signin:
     get:
-      description: Name either an operation or a namespace. A namespace sign-in is bound to no operation and has a rate limit of its own, so it cannot drain the one operation sign-ins spend.
       operationId: signIn
       parameters:
         - description: The operation to sign in for.
           in: query
           name: operation
+          required: true
           schema:
             pattern: ^[0-9a-f]{48}$
-            type: string
-        - description: The namespace whose credentials to list, without an operation.
-          in: query
-          name: namespace
-          schema:
-            maxLength: 63
             type: string
       responses:
         "200":
@@ -925,7 +755,7 @@ paths:
           description: Unknown operation.
         "429":
           description: Too many sign-ins.
-      summary: Start sign-in for an operation, or to list a namespace's credentials (authorization code with S256 PKCE).
+      summary: Start sign-in for an operation (authorization code with S256 PKCE).
       tags:
         - browser
   /credentials/signout:
@@ -1080,6 +910,7 @@ paths:
         - manager
   /v1/operations/{id}:
     get:
+      description: A complete commit operation's status carries the encrypted file in file, on every read until the record expires, an hour after expiresAt. Another manager's operation, an apply operation and an operation that is not complete get no file.
       operationId: getOperation
       parameters:
         - description: Operation ID.
@@ -1201,154 +1032,5 @@ paths:
       security:
         - managerToken: []
       summary: End a pending operation, for example after the person declined.
-      tags:
-        - manager
-  /v1/operations/{id}/file:
-    delete:
-      description: Send the fetched file's strong ETag in If-Match. A missing precondition answers 428; wildcard acknowledgements are unsupported and answer 400; a different or weak ETag answers 412. Acknowledging the same file again answers 204. Unknown, other-manager, incomplete, apply-mode and expired files answer 404.
-      operationId: acknowledgeFile
-      parameters:
-        - description: Operation ID.
-          in: path
-          name: id
-          required: true
-          schema:
-            description: Operation ID.
-            type: string
-        - description: The explicit strong ETag returned by the file fetch. A wildcard is insufficient.
-          in: header
-          name: If-Match
-          schema:
-            description: The explicit strong ETag returned by the file fetch. A wildcard is insufficient.
-            items:
-              type: string
-            type:
-              - array
-              - "null"
-      responses:
-        "204":
-          description: No Content
-        "400":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Bad Request
-        "401":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Unauthorized
-        "403":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Forbidden
-        "404":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Not Found
-        "412":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Precondition Failed
-        "422":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Unprocessable Entity
-        "428":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Precondition Required
-        "500":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Internal Server Error
-        "503":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Service Unavailable
-      security:
-        - managerToken: []
-      summary: Acknowledge receipt of the encrypted file once the pull request carrying it is open; the file is deleted.
-      tags:
-        - manager
-    get:
-      description: The SOPS-encrypted v1 Secret, data encrypted for the operation's recipients, ready to commit at the Secret's path. The manager may fetch it again until it acknowledges receipt or it expires, five minutes after the operation's expiresAt. Another manager's operation, an acknowledged or expired file, an operation that is not complete and an apply operation all get the same 404.
-      operationId: fetchFile
-      parameters:
-        - description: Operation ID.
-          in: path
-          name: id
-          required: true
-          schema:
-            description: Operation ID.
-            type: string
-      responses:
-        "200":
-          content:
-            application/yaml: {}
-          description: The encrypted file.
-          headers:
-            Content-Type:
-              schema:
-                type: string
-            ETag:
-              schema:
-                description: Strong validator identifying this encrypted file; send it in If-Match when acknowledging receipt.
-                type: string
-        "401":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Unauthorized
-        "403":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Forbidden
-        "404":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Not Found
-        "422":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Unprocessable Entity
-        "500":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Internal Server Error
-        "503":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Service Unavailable
-      security:
-        - managerToken: []
-      summary: A complete commit operation's encrypted file, for the manager that opened it.
       tags:
         - manager

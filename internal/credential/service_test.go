@@ -14,7 +14,6 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -139,7 +138,7 @@ func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
 	key := commitIdentity(t)
 	hybridKey, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
-	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", NamespaceSelector: testSelector, Capacity: 1, AuditCapacity: 1, AuditRetention: time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", Capacity: 1, IdentifierKey: []byte(strings.Repeat("k", 32))}
 	for name, test := range map[string]struct {
 		recipients []string
 		valid      bool
@@ -160,24 +159,6 @@ func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
 			} else {
 				require.ErrorIs(t, err, errMalformedRequest)
 			}
-		})
-	}
-}
-
-func TestNewTakesTheNamespaceSelector(t *testing.T) {
-	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", NamespaceSelector: testSelector, Capacity: 1, AuditCapacity: 1, AuditRetention: time.Hour, IdentifierKey: []byte(strings.Repeat("k", 32))}
-	base := &rest.Config{Host: "https://kubernetes.example.test"}
-	_, err := New(configuration, base)
-	require.NoError(t, err)
-	for name, change := range map[string]func(*Config){
-		"no selector":       func(c *Config) { c.NamespaceSelector = nil },
-		"an empty selector": func(c *Config) { c.NamespaceSelector = &metav1.LabelSelector{} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			changed := configuration
-			change(&changed)
-			_, err := New(changed, base)
-			require.ErrorIs(t, err, errMalformedRequest)
 		})
 	}
 }

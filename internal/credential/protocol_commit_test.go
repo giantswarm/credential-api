@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,7 +26,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/credential-api/client"
-	"github.com/giantswarm/credential-api/destinations"
 )
 
 func (f *protocolFixture) commitRequest(name, subject string) Create {
@@ -43,6 +44,14 @@ func (f *protocolFixture) commitSave(t *testing.T, service *Service, subject, id
 	return service.Save(t.Context(), person, token, id, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: values})
 }
 
+// noFile requires the operation's record to hold no encrypted file.
+func (f *protocolFixture) noFile(t *testing.T, id string) {
+	t.Helper()
+	stored, err := f.service.store.read(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, stored.File, "no file for %s", id)
+}
+
 // abandon stores the operation as claimed by an attempt that outlived the save, as a replica that
 // stopped mid-save leaves it.
 func (f *protocolFixture) abandon(t *testing.T, id string) *Operation {
@@ -57,15 +66,8 @@ func (f *protocolFixture) abandon(t *testing.T, id string) *Operation {
 func (f *protocolFixture) commitMode(t *testing.T) {
 	t.Run("recovery failures", f.commitRecovery)
 	t.Run("admission and authorization", f.commitAdmission)
-	t.Run("file recovery", f.fileRecovery)
-	files := f.admin.CoreV1().Secrets("agent-platform-credential-api")
 	tenant := f.admin.CoreV1().Secrets("tenant")
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
-	noFile := func(t *testing.T, id string) {
-		t.Helper()
-		_, err := files.Get(t.Context(), fileName(id), metav1.GetOptions{})
-		require.True(t, apierrors.IsNotFound(err), "no file for %s: %v", id, err)
-	}
 
 	t.Run("an editor without Secret rights is refused before any file exists", func(t *testing.T) {
 		logged := auditLog(t)
@@ -77,11 +79,10 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.NoError(t, err)
 		_, err = f.service.Save(t.Context(), editor, token, operation.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: values})
 		require.ErrorIs(t, err, errSecretWriteDenied)
-		noFile(t, operation.ID)
+		f.noFile(t, operation.ID)
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, pending, stored.State)
-		require.Empty(t, stored.FileState)
 		refusals := logged(operation.ID, "refused")
 		require.Len(t, refusals, 2)
 		for index, refusal := range refusals {
@@ -119,7 +120,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, pending, stored.State, "refused before the claim")
-		noFile(t, operation.ID)
+		f.noFile(t, operation.ID)
 	})
 
 	t.Run("values above the Secret limit are refused before the claim", func(t *testing.T) {
@@ -140,38 +141,87 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, pending, stored.State)
-		require.Empty(t, stored.FileState)
-		noFile(t, operation.ID)
+		f.noFile(t, operation.ID)
 	})
 
-	t.Run("a saved commit operation keeps one encrypted file for its manager", func(t *testing.T) {
+	t.Run("a record above 1 MiB with its file is refused before the claim", func(t *testing.T) {
 		logged := auditLog(t)
-		operation := f.open(t, f.commitRequest("commit-saved", "alice"))
+		creation := f.commitRequest("commit-large-record", "alice")
+		creation.Fields = Fields{Type: "object", Properties: map[string]Field{"padding": {Type: fieldTypeString, WriteOnly: true, Enum: []string{}}}}
+		for index := range 56 {
+			padding := creation.Fields.Properties["padding"]
+			padding.Enum = append(padding.Enum, fmt.Sprintf("%02d", index)+strings.Repeat("p", 2046))
+			creation.Fields.Properties["padding"] = padding
+		}
+		parts := 9
+		for index := range parts {
+			creation.Fields.Properties[fmt.Sprintf("part_%02d", index)] = Field{Type: fieldTypeString, WriteOnly: true, MaxLength: 65536}
+		}
+		operation := f.open(t, creation)
+		stored, err := f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		body, err := json.Marshal(stored)
+		require.NoError(t, err)
+		// The file must pass the 1 MiB Secret limit on its own and fail it with the operation.
+		window := func(size int) map[string][]byte {
+			data := map[string][]byte{}
+			for index := range parts {
+				data[fmt.Sprintf("part_%02d", index)] = []byte(strings.Repeat("a", size/parts))
+			}
+			return data
+		}
+		size := 560 * 1024
+		file, err := seal(stored, window(size))
+		require.NoError(t, err)
+		target := corev1.MaxSecretSize - (len(body)+recordSlack)/2
+		size = size * target / len(file)
+		file, err = seal(stored, window(size))
+		require.NoError(t, err)
+		require.Less(t, len(file), corev1.MaxSecretSize, "the file alone fits")
+		require.Greater(t, len(body)+len(file)+recordSlack, corev1.MaxSecretSize, "the record does not")
+		large := map[string]json.RawMessage{}
+		for key, value := range window(size) {
+			large[key] = json.RawMessage(`"` + string(value) + `"`)
+		}
+		_, err = f.commitSave(t, f.service, "alice", operation.ID, large)
+		require.ErrorIs(t, err, errFileTooLarge)
+		require.Contains(t, reasonOf(err), "operation record")
+		stored, err = f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		require.Equal(t, pending, stored.State)
+		require.Empty(t, logged(operation.ID, string(outcomeAttempt)), "refused before the claim")
+		f.noFile(t, operation.ID)
+	})
+
+	t.Run("a saved commit operation keeps one encrypted file in its record for its manager", func(t *testing.T) {
+		logged := auditLog(t)
+		creation := f.commitRequest("commit-saved", "alice")
+		operation := f.open(t, creation)
 		saved, err := f.commitSave(t, f.service, "alice", operation.ID, values)
 		require.NoError(t, err)
 		require.Equal(t, complete, saved.State)
+		require.Empty(t, saved.File, "the person's save answer never carries the file")
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		require.Equal(t, fileWaiting, stored.FileState)
-		file, err := files.Get(t.Context(), fileName(operation.ID), metav1.GetOptions{})
+		require.NotEmpty(t, stored.File)
+		require.NotContains(t, stored.File, sentinel)
+		record, err := f.admin.CoreV1().ConfigMaps(f.service.configuration.Namespace).Get(t.Context(), "credential-"+operation.ID, metav1.GetOptions{})
 		require.NoError(t, err)
-		require.True(t, *file.Immutable)
-		require.Equal(t, stored.ExpiresAt.Add(fileGrace).UTC().Format(time.RFC3339), file.Annotations[expiresAtAnnotation])
-		require.Equal(t, stored.attempt(), file.Annotations[attemptAnnotation])
-		require.NotContains(t, string(file.Data[fileKey]), sentinel)
+		require.Equal(t, stored.File, record.Data[fileKey], "the file is text in the record, beside the operation")
+		require.NotContains(t, record.Data[operationKey], stored.File)
+		status, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
+		require.NoError(t, err)
+		require.Equal(t, stored.File, status.File)
+
+		found, err := sopsenc.InspectSecret([]byte(status.File))
+		require.NoError(t, err)
+		require.Equal(t, saved.Secret, found.Name, "the manager learns the name with the outcome")
+		require.Equal(t, "tenant", found.Namespace)
 		t.Setenv("SOPS_AGE_KEY", f.commitKey.String())
-		plain, err := decrypt.DataWithFormat(file.Data[fileKey], formats.Yaml)
+		plain, err := decrypt.DataWithFormat([]byte(status.File), formats.Yaml)
 		require.NoError(t, err)
 		var secret corev1.Secret
 		require.NoError(t, yaml.Unmarshal(plain, &secret))
-		require.Equal(t, stored.Name, secret.Name)
-		require.Equal(t, saved.Secret, secret.Name, "the manager learns the name with the outcome")
-		require.Equal(t, []string{"https://provider.example.test"}, saved.Destinations, "the manager commits the entry with the file")
-		require.Equal(t, "tenant", secret.Namespace)
-		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			require.NoError(t, err)
-			require.NotContains(t, list.Data, secret.Name, "commit mode leaves the list to the pull request")
-		}
 		require.Equal(t, sentinel, string(secret.Data["client_secret"]))
 		_, err = tenant.Get(t.Context(), secret.Name, metav1.GetOptions{})
 		require.True(t, apierrors.IsNotFound(err), "commit mode never writes the Secret in the cluster")
@@ -183,10 +233,11 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		again, err := f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), operation.ID, Save{})
 		require.NoError(t, err)
 		require.Equal(t, complete, again.State)
+		require.Empty(t, again.File)
 		require.Len(t, logged(operation.ID, "attempt"), 1, "a saved operation never writes again")
 	})
 
-	t.Run("recovery reads the file by name", func(t *testing.T) {
+	t.Run("recovery reads the receipt in the record", func(t *testing.T) {
 		logged := auditLog(t)
 		restarted, err := New(f.service.configuration, f.base)
 		require.NoError(t, err)
@@ -195,44 +246,34 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		f.abandon(t, before.ID)
 		status, err := restarted.ManagerStatus(t.Context(), f.modelManager, before.ID)
 		require.NoError(t, err)
-		require.Equal(t, pending, status.State, "no file: the operation goes back to pending")
+		require.Equal(t, pending, status.State, "no receipt: the operation goes back to pending")
+		require.Empty(t, status.File)
+		require.Len(t, logged(before.ID, string(outcomeRefused)), 1)
 		saved, err := f.commitSave(t, restarted, "alice", before.ID, values)
 		require.NoError(t, err)
 		require.Equal(t, complete, saved.State)
 
 		after := f.open(t, f.commitRequest("commit-crash-after", "alice"))
 		stored := f.abandon(t, after.ID)
-		_, err = files.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: fileName(after.ID), Annotations: map[string]string{attemptAnnotation: stored.attempt()}}, Data: map[string][]byte{fileKey: []byte("sealed")}}, metav1.CreateOptions{})
-		require.NoError(t, err)
+		stored.File = "sealed"
+		stored.receipt(stored.attempt())
+		require.NoError(t, f.service.store.put(t.Context(), stored))
 		status, err = restarted.ManagerStatus(t.Context(), f.modelManager, after.ID)
 		require.NoError(t, err)
-		require.Equal(t, complete, status.State, "the attempt's file: the operation completes")
+		require.Equal(t, complete, status.State, "the receipt and its file: the operation completes")
+		require.Equal(t, "sealed", status.File)
 		require.Len(t, logged(after.ID, "complete"), 1)
-
-		stale := f.open(t, f.commitRequest("commit-crash-stale", "alice"))
-		f.abandon(t, stale.ID)
-		_, err = files.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: fileName(stale.ID), Annotations: map[string]string{attemptAnnotation: "an earlier attempt"}}, Data: map[string][]byte{fileKey: []byte("stale")}}, metav1.CreateOptions{})
-		require.NoError(t, err)
-		status, err = restarted.ManagerStatus(t.Context(), f.modelManager, stale.ID)
-		require.NoError(t, err)
-		require.Equal(t, pending, status.State, "an earlier attempt's file is not this attempt's")
-		saved, err = f.commitSave(t, restarted, "alice", stale.ID, values)
-		require.NoError(t, err)
-		require.Equal(t, complete, saved.State)
-		stored, err = f.service.store.read(t.Context(), stale.ID)
-		require.NoError(t, err)
-		replaced, err := files.Get(t.Context(), fileName(stale.ID), metav1.GetOptions{})
-		require.NoError(t, err)
-		require.Equal(t, stored.attempt(), replaced.Annotations[attemptAnnotation])
-		require.NotEqual(t, "stale", string(replaced.Data[fileKey]))
 	})
 
-	t.Run("a lost answer to the file write is read back, never uncertain", func(t *testing.T) {
+	t.Run("a lost answer to the receipt is read back, never uncertain", func(t *testing.T) {
+		operation := f.open(t, f.commitRequest("commit-lost-answer", "alice"))
+		var updates atomic.Int32
 		base := rest.CopyConfig(f.base)
 		base.WrapTransport = func(next http.RoundTripper) http.RoundTripper {
 			return transportFunc(func(request *http.Request) (*http.Response, error) {
 				response, err := next.RoundTrip(request)
-				if request.Method == http.MethodPost && request.URL.Path == "/api/v1/namespaces/agent-platform-credential-api/secrets" {
+				// The claim is the record's first update, the receipt with the file its second.
+				if request.Method == http.MethodPut && strings.HasSuffix(request.URL.Path, "/configmaps/credential-"+operation.ID) && updates.Add(1) == 2 {
 					if response != nil {
 						_, _ = io.Copy(io.Discard, response.Body)
 						_ = response.Body.Close()
@@ -244,102 +285,100 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		}
 		interrupted, err := New(f.service.configuration, base)
 		require.NoError(t, err)
-		operation := f.open(t, f.commitRequest("commit-lost-answer", "alice"))
-		saved, err := f.commitSave(t, interrupted, "alice", operation.ID, values)
+		_, err = f.commitSave(t, interrupted, "alice", operation.ID, values)
+		require.ErrorIs(t, err, errDependencyUnavailable)
+		require.NotErrorIs(t, err, errOutcomeUncertain)
+		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
+		require.Equal(t, saving, stored.State)
+		require.NotEmpty(t, stored.WriteResourceVersion, "the update was applied, only its answer lost")
+		require.NotEmpty(t, stored.File, "with its file")
+		status, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
+		require.NoError(t, err)
+		require.Equal(t, saving, status.State, "a commit operation is never uncertain")
+		require.Empty(t, status.File)
+		saved, err := f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), operation.ID, Save{})
+		require.NoError(t, err, "a retried save finishes from the receipt")
 		require.Equal(t, complete, saved.State)
+		status, err = f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
+		require.NoError(t, err)
+		require.Equal(t, stored.File, status.File, "the file written with the receipt, not encrypted again")
 	})
 
-	t.Run("a manager fetches the file until it acknowledges receipt and commits it as given", func(t *testing.T) {
-		logged := auditLog(t)
+	t.Run("a manager reads the file from its status and commits it as given", func(t *testing.T) {
 		models := f.managerClient(t, f.managerToken)
 		connectors := f.managerClient(t, f.otherToken)
 		creation := f.commitRequest("commit-fetch", "alice")
 		opened, err := models.Open(t.Context(), clientRequest(t, creation))
 		require.NoError(t, err)
 		require.Equal(t, client.ModeCommit, opened.Mode)
-		require.Empty(t, opened.FileState)
-		_, err = models.FetchFile(t.Context(), opened.ID)
-		gone := notFound(t, err)
+		require.Empty(t, opened.File)
+		waiting, err := models.Status(t.Context(), opened.ID)
+		require.NoError(t, err)
+		require.Empty(t, waiting.File, "an incomplete operation has no file")
 		_, err = f.commitSave(t, f.service, "alice", opened.ID, values)
 		require.NoError(t, err)
 		status, err := models.Status(t.Context(), opened.ID)
 		require.NoError(t, err)
 		require.Equal(t, client.StateComplete, status.State)
-		require.Equal(t, client.FileWaiting, status.FileState)
+		require.NotEmpty(t, status.File)
+		again, err := models.Status(t.Context(), opened.ID)
+		require.NoError(t, err)
+		require.Equal(t, status.File, again.File, "a retried tool call reads the same file")
+		_, err = connectors.Status(t.Context(), opened.ID)
+		require.ErrorIs(t, err, client.ErrNotFound, "another manager gets nothing")
+		reopened, err := models.Open(t.Context(), clientRequest(t, creation))
+		require.NoError(t, err)
+		require.Equal(t, client.StateComplete, reopened.State)
+		require.Empty(t, reopened.File, "only the status call carries the file")
+		withdrawn, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+managerAPI+"/"+opened.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusOK, withdrawn)
+		require.NotContains(t, string(body), `"file"`, "only the status call carries the file")
 
-		file, err := models.FetchFile(t.Context(), opened.ID)
+		found, err := sopsenc.InspectSecret([]byte(status.File))
 		require.NoError(t, err)
-		again, err := models.FetchFile(t.Context(), opened.ID)
-		require.NoError(t, err)
-		require.Equal(t, file, again, "a retried tool call fetches the same file")
-		_, err = connectors.FetchFile(t.Context(), opened.ID)
-		require.Equal(t, gone, notFound(t, err), "another manager gets the same answer")
-		require.Len(t, logged(opened.ID, "file-fetched"), 2)
-
-		t.Setenv("SOPS_AGE_KEY", f.commitKey.String())
-		plain, err := decrypt.DataWithFormat(file.Content, formats.Yaml)
-		require.NoError(t, err)
-		var secret corev1.Secret
-		require.NoError(t, yaml.Unmarshal(plain, &secret))
-		require.Equal(t, sentinel, string(secret.Data["client_secret"]))
+		require.Equal(t, status.Secret, found.Name, "the manager checks the file's plaintext metadata against its request")
+		require.Equal(t, creation.Namespace, found.Namespace)
 
 		repository := forge.Repository{Owner: "giantswarm", Name: "installation-gitops"}
 		reader := forgetest.NewRemote()
 		reader.AddBranch(repository, "main", map[string][]byte{layout.SOPSConfigFile: []byte("creation_rules:\n  - path_regex: .*-secret\\.enc\\.yaml$\n    encrypted_regex: ^(data|stringData)$\n    age: " + f.commitKey.Recipient().String() + "\n")})
 		directory := layout.Directory{Location: provenance.Location{Repository: repository, Branch: "main", Directory: "management-clusters/protocol/organizations/example"}, Name: "model-manager"}
-		path := directory.ObjectFile("Secret", f.name(t, opened.ID))
-		plan, err := layout.Build(t.Context(), reader, directory, map[string][]byte{path: file.Content}, nil, layout.Encrypted(path))
+		path := directory.ObjectFile("Secret", status.Secret)
+		plan, err := layout.Build(t.Context(), reader, directory, map[string][]byte{path: []byte(status.File)}, nil, layout.Encrypted(path))
 		require.NoError(t, err)
-		require.Equal(t, file.Content, plan.Change().Files[path], "the file lands byte for byte")
+		require.Equal(t, []byte(status.File), plan.Change().Files[path], "the file lands byte for byte")
 
-		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID, file.ETag))
-		require.NoError(t, models.AcknowledgeFile(t.Context(), opened.ID, file.ETag), "acknowledging again changes nothing")
-		noFile(t, opened.ID)
-		_, err = models.FetchFile(t.Context(), opened.ID)
-		require.Equal(t, gone, notFound(t, err), "a acknowledged file gets the same answer")
-		require.Error(t, connectors.AcknowledgeFile(t.Context(), opened.ID, file.ETag))
-		status, err = models.Status(t.Context(), opened.ID)
+		stored, err := f.service.store.read(t.Context(), opened.ID)
 		require.NoError(t, err)
-		require.Equal(t, client.FileAcknowledged, status.FileState)
-		require.Len(t, logged(opened.ID, "file-acknowledged"), 1)
-
-		expiring := f.open(t, f.commitRequest("commit-fetch-expired", "alice"))
-		_, err = f.commitSave(t, f.service, "alice", expiring.ID, values)
-		require.NoError(t, err)
-		stored, err := f.service.store.read(t.Context(), expiring.ID)
-		require.NoError(t, err)
-		stored.ExpiresAt = time.Now().Add(-fileGrace)
+		stored.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		_, err = models.FetchFile(t.Context(), expiring.ID)
-		require.Equal(t, gone, notFound(t, err), "an expired file gets the same answer")
-		status, err = models.Status(t.Context(), expiring.ID)
+		expired, err := models.Status(t.Context(), opened.ID)
 		require.NoError(t, err)
-		require.Equal(t, client.FileExpired, status.FileState)
+		require.Equal(t, status.File, expired.File, "the file stays readable while the record is")
 
 		applied := f.open(t, f.request("commit-fetch-apply", "alice"))
-		_, err = models.FetchFile(t.Context(), applied.ID)
-		require.Equal(t, gone, notFound(t, err), "an apply operation gets the same answer")
-		status, err = models.Status(t.Context(), applied.ID)
+		_, err = f.saveAs(t, "alice", applied.ID, values)
 		require.NoError(t, err)
-		require.Equal(t, client.ModeApply, status.Mode)
-		require.Empty(t, status.FileState)
+		appliedStatus, err := models.Status(t.Context(), applied.ID)
+		require.NoError(t, err)
+		require.Equal(t, client.StateComplete, appliedStatus.State)
+		require.Empty(t, appliedStatus.File, "an apply operation has no file")
 	})
 
-	t.Run("an expired file is deleted by name", func(t *testing.T) {
+	t.Run("the file goes with its record", func(t *testing.T) {
 		operation := f.open(t, f.commitRequest("commit-expiry", "alice"))
 		_, err := f.commitSave(t, f.service, "alice", operation.ID, values)
 		require.NoError(t, err)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		stored.ExpiresAt = time.Now().Add(-fileGrace - time.Second)
+		stored.ExpiresAt = time.Now().Add(-retention - time.Second)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
+		_, err = f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
+		require.ErrorIs(t, err, errOperationGone)
 		f.service.store.expireOperations(t.Context())
-		noFile(t, operation.ID)
-		stored, err = f.service.store.read(t.Context(), operation.ID)
-		require.NoError(t, err)
-		require.Equal(t, fileExpired, stored.FileState)
-		require.Equal(t, complete, stored.State)
+		_, err = f.service.store.read(t.Context(), operation.ID)
+		require.ErrorIs(t, err, errOperationGone)
 	})
 }
 
@@ -357,13 +396,4 @@ func clientRequest(t *testing.T, creation Create) client.Request {
 	var request client.Request
 	require.NoError(t, json.Unmarshal(raw, &request))
 	return request
-}
-
-// notFound returns the 404's detail, which every refused fetch shares.
-func notFound(t *testing.T, err error) string {
-	t.Helper()
-	var problem *client.Error
-	require.ErrorIs(t, err, client.ErrNotFound)
-	require.ErrorAs(t, err, &problem)
-	return problem.Detail
 }

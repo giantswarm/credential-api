@@ -2,7 +2,6 @@ package credential
 
 import (
 	"crypto/rand"
-	"reflect"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -12,8 +11,7 @@ const (
 	modeApply  = "apply"
 	modeCommit = "commit"
 	// verbCreate and verbUpdate are the Kubernetes verbs the person needs on the Secret: create
-	// writes a new Secret, update writes new values over an existing one or, with no fields, only
-	// adds destinations to its entry.
+	// writes a new Secret, update writes new values over an existing one.
 	verbCreate = "create"
 	verbUpdate = "update"
 	// suffixLength random characters and a dash follow a new credential's stem, which leaves the
@@ -27,13 +25,8 @@ const (
 
 func (c Create) createsSecret() bool { return c.Verb == verbCreate }
 
-// replacesSecret is an update that writes values.
-func (c Create) replacesSecret() bool { return c.Verb == verbUpdate && !c.addsDestinations() }
-
-// addsDestinations is an update without fields: it keeps the Secret's value.
-func (c Create) addsDestinations() bool {
-	return c.Verb == verbUpdate && reflect.ValueOf(c.Fields).IsZero()
-}
+// replacesSecret is an update: new values over an existing Secret.
+func (c Create) replacesSecret() bool { return c.Verb == verbUpdate }
 
 // secretName is the Secret an operation for the request writes: a new credential's stem followed
 // by a random suffix, so nothing can name the credential before its save, or the existing Secret.
@@ -102,18 +95,28 @@ func validateCreate(request Create) error {
 	default:
 		return errMalformedRequest
 	}
-	if !request.addsDestinations() {
-		if err := validateFields(request.Fields); err != nil {
-			return err
-		}
+	if err := validateFields(request.Fields); err != nil {
+		return err
 	}
 	for _, consumer := range request.Consumers {
-		if !printable(consumer.Kind, 128) || !printable(consumer.Name, 253) || len(consumer.Destinations) == 0 || len(consumer.Destinations) > 64 {
-			return errMalformedRequest
-		}
-		if slices.ContainsFunc(consumer.Destinations, func(destination string) bool { return !validDestination(destination) }) {
+		if !printable(consumer.Kind, 128) || !printable(consumer.Name, 253) {
 			return errMalformedRequest
 		}
 	}
 	return nil
+}
+
+// printable reports whether value is 1 to limit bytes of printable ASCII without whitespace:
+// nothing that renders as something else, so a consumer the person reads is what the manager
+// sent.
+func printable(value string, limit int) bool {
+	if value == "" || len(value) > limit {
+		return false
+	}
+	for index := range len(value) {
+		if value[index] < 0x21 || value[index] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

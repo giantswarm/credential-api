@@ -52,8 +52,7 @@ func (f *protocolFixture) commitAdmission(t *testing.T) {
 				require.Len(t, refusals, 1)
 				require.Equal(t, "Secret write: Invalid (422)", refusals[0]["reason"])
 				require.Empty(t, logged(operation.ID, string(outcomeAttempt)))
-				_, err := f.admin.CoreV1().Secrets(f.service.configuration.Namespace).Get(t.Context(), fileName(operation.ID), metav1.GetOptions{})
-				require.True(t, apierrors.IsNotFound(err))
+				f.noFile(t, operation.ID)
 			}
 		}
 	})

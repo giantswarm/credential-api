@@ -11,21 +11,13 @@ import (
 	"testing"
 )
 
-func TestClientSendsTheTokenAndReadsProblems(t *testing.T) {
+func TestClientSendsTheTokenAndReadsTheFileFromTheStatus(t *testing.T) {
 	var seen []string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		seen = append(seen, request.Method+" "+request.URL.Path+" "+request.Header.Get("Authorization"))
 		switch request.Method + " " + request.URL.Path {
 		case "GET /v1/operations/abc":
-			_, _ = writer.Write([]byte(`{"id":"abc","state":"complete","mode":"commit","fileState":"waiting"}`))
-		case "GET /v1/operations/abc/file":
-			writer.Header().Set("ETag", `"file-version"`)
-			_, _ = writer.Write([]byte("apiVersion: v1\n"))
-		case "DELETE /v1/operations/abc/file":
-			if request.Header.Get("If-Match") != `"file-version"` {
-				t.Error("acknowledgement has no fetched ETag")
-			}
-			writer.WriteHeader(http.StatusNoContent)
+			_, _ = writer.Write([]byte(`{"id":"abc","state":"complete","mode":"commit","secret":"key-b2c4d","file":"apiVersion: v1\nkind: Secret\n"}`))
 		default:
 			writer.Header().Set("Content-Type", "application/problem+json")
 			writer.WriteHeader(http.StatusNotFound)
@@ -43,20 +35,13 @@ func TestClientSendsTheTokenAndReadsProblems(t *testing.T) {
 	}
 	ctx := t.Context()
 	status, err := client.Status(ctx, "abc")
-	if err != nil || status.State != StateComplete || status.Mode != ModeCommit || status.FileState != FileWaiting {
+	if err != nil || status.State != StateComplete || status.Mode != ModeCommit || status.Secret != "key-b2c4d" || status.File != "apiVersion: v1\nkind: Secret\n" {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
-	file, err := client.FetchFile(ctx, "abc")
-	if err != nil || string(file.Content) != "apiVersion: v1\n" || file.ETag != `"file-version"` {
-		t.Fatalf("fetch = %+v, %v", file, err)
-	}
-	if err := client.AcknowledgeFile(ctx, "abc", file.ETag); err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.FetchFile(ctx, "other")
+	_, err = client.Status(ctx, "other")
 	var problem *Error
 	if !errors.Is(err, ErrNotFound) || !errors.As(err, &problem) || problem.Detail != "operation unavailable" {
-		t.Fatalf("fetch of another operation = %v", err)
+		t.Fatalf("status of another operation = %v", err)
 	}
 	for _, request := range seen {
 		if !strings.HasSuffix(request, " Bearer synthetic-token") {
@@ -65,21 +50,16 @@ func TestClientSendsTheTokenAndReadsProblems(t *testing.T) {
 	}
 }
 
-func TestOpenRefusalsMatchTheirProblemTypes(t *testing.T) {
+func TestRefusalsKeepTheirStatusAndDetail(t *testing.T) {
 	for name, test := range map[string]struct {
-		status      int
-		body        string
-		notServed   bool
-		listMissing bool
-		listFull    bool
+		status int
+		body   string
+		detail string
 	}{
-		"the unserved namespace's problem type": {status: http.StatusForbidden, body: `{"type":"` + namespaceNotServedType + `","status":403,"detail":"not served"}`, notServed: true},
-		"the missing list's problem type":       {status: http.StatusConflict, body: `{"type":"` + destinationListMissingType + `","status":409,"detail":"no list"}`, listMissing: true},
-		"the full list's problem type":          {status: http.StatusConflict, body: `{"type":"` + destinationListFullType + `","status":409,"detail":"no room"}`, listFull: true},
-		"another conflict":                      {status: http.StatusConflict, body: `{"status":409,"detail":"changed"}`},
-		"another bad request":                   {status: http.StatusBadRequest, body: `{"status":400,"detail":"invalid credential request"}`},
-		"about:blank":                           {status: http.StatusBadRequest, body: `{"type":"about:blank","status":400}`},
-		"a not found":                           {status: http.StatusNotFound, body: `{"status":404}`},
+		"a conflict":    {status: http.StatusConflict, body: `{"status":409,"detail":"changed"}`, detail: "changed"},
+		"a bad request": {status: http.StatusBadRequest, body: `{"status":400,"detail":"invalid credential request"}`, detail: "invalid credential request"},
+		"about:blank":   {status: http.StatusBadRequest, body: `{"type":"about:blank","status":400}`},
+		"a not found":   {status: http.StatusNotFound, body: `{"status":404}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -94,17 +74,8 @@ func TestOpenRefusalsMatchTheirProblemTypes(t *testing.T) {
 			}
 			_, err = client.Open(t.Context(), Request{RequestID: "request"})
 			var problem *Error
-			if !errors.As(err, &problem) || problem.Status != test.status {
+			if !errors.As(err, &problem) || problem.Status != test.status || problem.Detail != test.detail {
 				t.Fatalf("open = %v", err)
-			}
-			if errors.Is(err, ErrNamespaceNotServed) != test.notServed {
-				t.Fatalf("errors.Is(%v, ErrNamespaceNotServed) = %v", err, !test.notServed)
-			}
-			if errors.Is(err, ErrDestinationListMissing) != test.listMissing {
-				t.Fatalf("errors.Is(%v, ErrDestinationListMissing) = %v", err, !test.listMissing)
-			}
-			if errors.Is(err, ErrDestinationListFull) != test.listFull {
-				t.Fatalf("errors.Is(%v, ErrDestinationListFull) = %v", err, !test.listFull)
 			}
 			if errors.Is(err, ErrNotFound) != (test.status == http.StatusNotFound) {
 				t.Fatalf("errors.Is(%v, ErrNotFound) mismatched", err)
@@ -166,21 +137,6 @@ func TestNewRefusesAnInvalidBase(t *testing.T) {
 	}
 }
 
-func TestFetchFileRequiresAnETag(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		_, _ = writer.Write([]byte("encrypted file"))
-	}))
-	t.Cleanup(server.Close)
-	client, err := New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := client.FetchFile(t.Context(), "abc")
-	if err == nil || file != nil {
-		t.Fatalf("file without ETag accepted: %+v, %v", file, err)
-	}
-}
-
 func TestClientRefusesRedirectsWithoutForwardingItsToken(t *testing.T) {
 	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -199,7 +155,7 @@ func TestClientRefusesRedirectsWithoutForwardingItsToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = client.AcknowledgeFile(t.Context(), "abc", `"file-version"`)
+			_, err = client.Status(t.Context(), "abc")
 			var problem *Error
 			if !errors.As(err, &problem) || problem.Status != status || redirected {
 				t.Fatalf("redirect result: error=%v, target called=%v", err, redirected)

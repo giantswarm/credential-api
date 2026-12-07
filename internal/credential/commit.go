@@ -24,33 +24,27 @@ func (s *Service) writer(token string, operation *Operation) (writer, error) {
 	switch {
 	case err != nil:
 		return nil, err
-	case operation.Mode == modeCommit && operation.addsDestinations():
-		return &commitDestinations{secretWrite: apply}, nil
 	case operation.Mode == modeCommit:
-		return &commitWrite{secretWrite: apply, store: s.store}, nil
-	case operation.addsDestinations():
-		return &destinationWrite{secretWrite: apply}, nil
+		return &commitWrite{secretWrite: apply}, nil
 	}
 	return apply, nil
 }
 
 // commitWrite encrypts one operation's values for a pull request and keeps the file in the
-// service's namespace for its manager. The Secret in the person's namespace is not written: the
+// operation's record for its manager. The Secret in the person's namespace is not written: the
 // person's dry runs prove they could write it, so a pull request cannot carry a credential its
 // person may not set.
 type commitWrite struct {
 	*secretWrite
-	store *Store
-	file  []byte
+	file []byte
 }
 
 func (w *commitWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	return false, w.review(ctx, w.operation.Verb)
 }
 
-// check proves the person's rights with the values, then encrypts them and checks the file. The
-// credential's list entry, the confirmed destinations added to the cluster's, goes to the manager
-// with the file, so the pull request carries both.
+// check proves the person's rights with the values, encrypts them, checks the file and that the
+// record holding it stays within the ConfigMap size limit, all before the claim.
 func (w *commitWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err := w.rights(ctx, data); err != nil {
 		return err
@@ -59,17 +53,18 @@ func (w *commitWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	current, err := w.lists.current(ctx, w.operation)
-	if err != nil {
+	if err := recordFits(w.operation, file); err != nil {
 		return err
 	}
 	w.file = file
-	w.operation.Destinations = nextEntry(w.operation, current)
 	return nil
 }
 
-func (w *commitWrite) write(ctx context.Context, _ map[string][]byte) (string, error) {
-	return w.store.keepFile(ctx, w.operation, w.file)
+// write puts the file into the operation, which the save stores in the same update as the
+// receipt, so a record holds a file exactly when it holds the receipt. The receipt names the claim.
+func (w *commitWrite) write(context.Context, map[string][]byte) (string, error) {
+	w.operation.File = string(w.file)
+	return w.operation.attempt(), nil
 }
 
 // rights dry-runs, as the person, the write the merged pull request makes: a create of a Secret
@@ -135,32 +130,4 @@ func sameRecipients(a, b []string) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(slices.Compact(a), slices.Compact(b))
-}
-
-// commitDestinations only adds destinations in commit mode: the person's save checks the Secret
-// exists and they may update it, and the manager commits the entry, added to the one the cluster's
-// list holds, for GitOps to apply. Nothing is written or kept.
-type commitDestinations struct {
-	*secretWrite
-}
-
-func (w *commitDestinations) prepareConfirmation(ctx context.Context) (bool, error) {
-	return false, w.existing(ctx)
-}
-
-func (w *commitDestinations) check(ctx context.Context, _ map[string][]byte) error {
-	if err := w.existing(ctx); err != nil {
-		return err
-	}
-	current, err := w.lists.current(ctx, w.operation)
-	if err != nil {
-		return err
-	}
-	w.operation.Destinations = nextEntry(w.operation, current)
-	return nil
-}
-
-// write has nothing to write; the receipt names the claim it completes.
-func (w *commitDestinations) write(context.Context, map[string][]byte) (string, error) {
-	return w.operation.attempt(), nil
 }
