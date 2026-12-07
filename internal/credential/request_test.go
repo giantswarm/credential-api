@@ -11,7 +11,7 @@ import (
 
 func validRequest() Create {
 	return Create{ // #nosec G101 -- Secret names, not credentials.
-		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply,
+		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply, Action: actionCreate,
 		Fields:    Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true}}, Required: []string{"key"}},
 		Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}}},
 	}
@@ -30,37 +30,91 @@ func TestSecretNameAddsARandomSuffixOnlyToANewCredential(t *testing.T) {
 		names[name] = true
 	}
 	require.Greater(t, len(names), 60, "every operation draws its own suffix")
-	request.Replace = true
+	request.Action = actionReplace
 	require.Equal(t, request.Secret, secretName(request), "a replacement names the existing Secret")
-	request.Replace, request.DestinationsOnly = false, true
-	require.Equal(t, request.Secret, secretName(request), "adding destinations names the existing Secret")
+	request.Action = actionAddDestinations
+	require.Equal(t, request.Secret, secretName(request), "allowing destinations names the existing Secret")
 }
 
 func TestValidateCreateBoundsTheStemOfANewCredential(t *testing.T) {
-	prefixes := []string{"tenant-credential-model-"}
 	request := validRequest()
-	request.Secret = "tenant-credential-model-" + strings.Repeat("a", maxStem-len("tenant-credential-model-"))
-	require.NoError(t, validateCreate(request, prefixes))
+	request.Secret = strings.Repeat("a", maxStem)
+	require.NoError(t, validateCreate(request))
 	require.Len(t, secretName(request), validation.DNS1123SubdomainMaxLength)
 	request.Secret += "a"
-	require.ErrorIs(t, validateCreate(request, prefixes), errMalformedRequest)
-	request.Replace = true
-	require.NoError(t, validateCreate(request, prefixes), "an existing Secret keeps its full name")
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest)
+	request.Action = actionReplace
+	require.NoError(t, validateCreate(request), "an existing Secret keeps its full name")
+	request.Secret = "Not_A_Secret"
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest)
 }
 
-func TestValidateCreateTakesNoFieldsWhenOnlyAddingDestinations(t *testing.T) {
-	prefixes := []string{"tenant-credential-model-"}
+func TestValidateCreateTakesTheActionEnum(t *testing.T) {
+	for action, valid := range map[string]bool{actionCreate: true, actionReplace: true, actionAddDestinations: false, "": false, "Enter": false, "destinationsOnly": false} {
+		t.Run(action, func(t *testing.T) {
+			request := validRequest()
+			request.Action = action
+			if valid {
+				require.NoError(t, validateCreate(request))
+			} else {
+				require.ErrorIs(t, validateCreate(request), errMalformedRequest)
+			}
+		})
+	}
+}
+
+func TestValidateCreateTakesNoFieldsWhenOnlyAllowingDestinations(t *testing.T) {
 	request := validRequest()
-	request.DestinationsOnly = true
-	require.ErrorIs(t, validateCreate(request, prefixes), errMalformedRequest, "no value is asked for")
+	request.Action = actionAddDestinations
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "no value is asked for")
 	request.Fields = Fields{}
-	require.NoError(t, validateCreate(request, prefixes))
+	require.NoError(t, validateCreate(request))
 	request.Consumers = nil
-	require.ErrorIs(t, validateCreate(request, prefixes), errMalformedRequest, "the destinations to add are required")
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "the destinations to add are required")
+	request = validRequest()
+	request.Fields = Fields{}
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "entering a value needs fields")
 }
 
-func TestSaveValuesTakesNoneWhenOnlyAddingDestinations(t *testing.T) {
-	operation := &Operation{Create: Create{DestinationsOnly: true}}
+func TestValidateCreateTreatsDestinationsAsOpaquePrintableASCII(t *testing.T) {
+	for name, test := range map[string]struct {
+		consumer Consumer
+		valid    bool
+	}{
+		"an HTTPS address":                {Consumer{Kind: "MCPServer", Name: "jira", Destinations: []string{"https://mcp.example.test/path?query"}}, true},
+		"any scheme the platform chooses": {Consumer{Kind: "Anything", Name: "x", Destinations: []string{"provider:Anthropic", "endpoint:acme", "s3://bucket"}}, true},
+		"the longest destination":         {Consumer{Kind: "K", Name: "x", Destinations: []string{strings.Repeat("a", maxDestination)}}, true},
+		"a destination too long":          {Consumer{Kind: "K", Name: "x", Destinations: []string{strings.Repeat("a", maxDestination+1)}}, false},
+		"an empty destination":            {Consumer{Kind: "K", Name: "x", Destinations: []string{""}}, false},
+		"no destination":                  {Consumer{Kind: "K", Name: "x"}, false},
+		"a space":                         {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test b"}}, false},
+		"a tab":                           {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test\t"}}, false},
+		"a newline":                       {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test\n"}}, false},
+		"a control character":             {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test\x7f"}}, false},
+		"a Cyrillic homograph":            {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://\u0430pi.example.test"}}, false},
+		"a zero-width character":          {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://api.example.test\u200b"}}, false},
+		"a comma":                         {Consumer{Kind: "K", Name: "x", Destinations: []string{"https://a.example.test,https://b.example.test"}}, false},
+		"65 destinations":                 {Consumer{Kind: "K", Name: "x", Destinations: make([]string, 65)}, false},
+		"a kind with a space":             {Consumer{Kind: "Model Config", Name: "x", Destinations: []string{"d"}}, false},
+		"a kind too long":                 {Consumer{Kind: strings.Repeat("K", 129), Name: "x", Destinations: []string{"d"}}, false},
+		"a name with non-ASCII":           {Consumer{Kind: "K", Name: "j\u00edra", Destinations: []string{"d"}}, false},
+		"a name too long":                 {Consumer{Kind: "K", Name: strings.Repeat("n", 254), Destinations: []string{"d"}}, false},
+		"an empty kind":                   {Consumer{Name: "x", Destinations: []string{"d"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := validRequest()
+			request.Consumers = []Consumer{test.consumer}
+			if test.valid {
+				require.NoError(t, validateCreate(request))
+			} else {
+				require.ErrorIs(t, validateCreate(request), errMalformedRequest)
+			}
+		})
+	}
+}
+
+func TestSaveValuesTakesNoneWhenOnlyAllowingDestinations(t *testing.T) {
+	operation := &Operation{Create: Create{Action: actionAddDestinations}}
 	data, err := saveValues(operation, nil)
 	require.NoError(t, err)
 	require.Nil(t, data)

@@ -2,6 +2,7 @@ package credential
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os/exec"
 	"slices"
@@ -135,4 +136,81 @@ func TestChartLetsTheServiceKeepFilesByNameWithinAQuota(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "264", hard["count/secrets"], "two lifetimes of files at full capacity, and room for the release's own Secrets")
 	require.Equal(t, "4096", hard["count/configmaps"])
+}
+
+// chartService decodes the service configuration the chart renders.
+func chartService(t *testing.T, objects map[string]*unstructured.Unstructured) Config {
+	t.Helper()
+	raw, _, err := unstructured.NestedString(objects["ConfigMap/credential-api-config"].Object, "data", "config.json")
+	require.NoError(t, err)
+	var rendered struct {
+		Service Config `json:"service"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &rendered))
+	return rendered.Service
+}
+
+func TestChartRendersTheServedNamespacesAndTheDestinationList(t *testing.T) {
+	objects, output, err := renderChart(t, "--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`, "--set", "destinationList=allowed-destinations")
+	require.NoError(t, err, output)
+	configuration := chartService(t, objects)
+	namespaces, err := newServedNamespaces(configuration.NamespaceSelector)
+	require.NoError(t, err)
+	require.Equal(t, "served.example.test/credentials=true", namespaces.selector.String())
+	require.Equal(t, "allowed-destinations", configuration.DestinationList)
+	rules, _, err := unstructured.NestedSlice(objects["ClusterRole/agent-platform-credential-api-credential-api"].Object, "rules")
+	require.NoError(t, err)
+	var lists []any
+	for _, rule := range rules {
+		if resources, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources"); slices.Contains(resources, "configmaps") {
+			require.Nil(t, lists, "one ConfigMap rule")
+			lists = []any{rule}
+			names, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resourceNames")
+			require.Equal(t, []string{"allowed-destinations"}, names)
+			verbs, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "verbs")
+			require.ElementsMatch(t, []string{"get", "update"}, verbs, "credential-api never creates a list")
+		}
+	}
+	require.NotNil(t, lists)
+
+	for name, arguments := range map[string][]string{
+		"without a selector":   {"--set", "namespaceSelector=null"},
+		"with an empty one":    {"--set-json", "namespaceSelector={}"},
+		"with a string":        {"--set-json", `namespaceSelector="served"`},
+		"with an invalid list": {"--set", "destinationList=Not_A_Name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, output, err := renderChart(t, arguments...)
+			require.Error(t, err, output)
+		})
+	}
+}
+
+func TestChartShipsTheRBACRolesAndNoPlatformKnowledge(t *testing.T) {
+	objects, output, err := renderChart(t)
+	require.NoError(t, err, output)
+	for name, want := range map[string]map[string]any{
+		"ClusterRole/credential-api:manager": {"apiGroups": []any{"credential.giantswarm.io"}, "resources": []any{"operations"}, "verbs": []any{"create"}},
+		"ClusterRole/credential-api:viewer":  {"apiGroups": []any{"credential.giantswarm.io"}, "resources": []any{"credentials"}, "verbs": []any{"list"}},
+	} {
+		role, found := objects[name]
+		require.True(t, found, name)
+		rules, _, err := unstructured.NestedSlice(role.Object, "rules")
+		require.NoError(t, err)
+		require.Equal(t, []any{want}, rules, name)
+	}
+	for key, object := range objects {
+		if object.GetKind() == "RoleBinding" || object.GetKind() == "ClusterRoleBinding" {
+			roleName, _, _ := unstructured.NestedString(object.Object, "roleRef", "name")
+			require.NotContains(t, roleName, "credential-api:", "%s: whoever deploys a manager or a viewer binds the role", key)
+		}
+	}
+	_, found := objects["Role/credential-managers"]
+	require.False(t, found)
+	for _, platform := range []string{"agent-platform.giantswarm.io", "muster.giantswarm.io", "kagent", "organization"} {
+		require.NotContains(t, output, platform)
+	}
+	validations, _, err := unstructured.NestedSlice(objects["ValidatingAdmissionPolicy/agent-platform-credential-api-credential-target"].Object, "spec", "validations")
+	require.NoError(t, err)
+	require.Len(t, validations, 1, "the namespace UID is the only identity compared")
 }

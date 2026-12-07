@@ -77,7 +77,7 @@ func TestExpiredCleanupCannotDeleteAReusedOperationsFile(t *testing.T) {
 			after, err := files.Get(t.Context(), fileName(reopened.ID), metav1.GetOptions{})
 			require.NoError(t, err)
 			require.Equal(t, before.UID, after.UID)
-			file, err := f.service.FetchFile(t.Context(), managerIdentity, reopened.ID)
+			file, err := f.service.FetchFile(t.Context(), f.modelManager, reopened.ID)
 			require.NoError(t, err)
 			require.Equal(t, before.Data[fileKey], file.Content)
 		})

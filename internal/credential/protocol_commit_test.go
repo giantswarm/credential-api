@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/credential-api/client"
-	"github.com/giantswarm/credential-api/destinations"
 )
 
 func (f *protocolFixture) commitRequest(name, subject string) Create {
@@ -101,7 +100,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.ErrorIs(t, err, errSecretExists)
 		status, _ := problem(err)
 		require.Equal(t, http.StatusConflict, status)
-		creation.RequestID, creation.Replace, creation.Secret = "commit-exists-replace", true, chosen
+		creation.RequestID, creation.Action, creation.Secret = "commit-exists-replace", actionReplace, chosen
 		operation = f.open(t, creation)
 		saved, err := f.commitSave(t, f.service, "alice", operation.ID, values)
 		require.NoError(t, err)
@@ -157,7 +156,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Equal(t, saved.Secret, secret.Name, "the manager learns the name with the outcome")
 		require.Equal(t, []string{"https://provider.example.test"}, saved.Destinations, "the manager commits the entry with the file")
 		require.Equal(t, "tenant", secret.Namespace)
-		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), defaultDestinationList, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			require.NoError(t, err)
 			require.NotContains(t, list.Data, secret.Name, "commit mode leaves the list to the pull request")
 		}
@@ -182,7 +181,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 
 		before := f.open(t, f.commitRequest("commit-crash-before", "alice"))
 		f.abandon(t, before.ID)
-		status, err := restarted.ManagerStatus(t.Context(), managerIdentity, before.ID)
+		status, err := restarted.ManagerStatus(t.Context(), f.modelManager, before.ID)
 		require.NoError(t, err)
 		require.Equal(t, pending, status.State, "no file: the operation goes back to pending")
 		saved, err := f.commitSave(t, restarted, "alice", before.ID, values)
@@ -193,7 +192,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		stored := f.abandon(t, after.ID)
 		_, err = files.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: fileName(after.ID), Annotations: map[string]string{attemptAnnotation: stored.attempt()}}, Data: map[string][]byte{fileKey: []byte("sealed")}}, metav1.CreateOptions{})
 		require.NoError(t, err)
-		status, err = restarted.ManagerStatus(t.Context(), managerIdentity, after.ID)
+		status, err = restarted.ManagerStatus(t.Context(), f.modelManager, after.ID)
 		require.NoError(t, err)
 		require.Equal(t, complete, status.State, "the attempt's file: the operation completes")
 		require.Len(t, logged(after.ID, "complete"), 1)
@@ -202,7 +201,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		f.abandon(t, stale.ID)
 		_, err = files.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: fileName(stale.ID), Annotations: map[string]string{attemptAnnotation: "an earlier attempt"}}, Data: map[string][]byte{fileKey: []byte("stale")}}, metav1.CreateOptions{})
 		require.NoError(t, err)
-		status, err = restarted.ManagerStatus(t.Context(), managerIdentity, stale.ID)
+		status, err = restarted.ManagerStatus(t.Context(), f.modelManager, stale.ID)
 		require.NoError(t, err)
 		require.Equal(t, pending, status.State, "an earlier attempt's file is not this attempt's")
 		saved, err = f.commitSave(t, restarted, "alice", stale.ID, values)

@@ -39,10 +39,9 @@ const signout = document.getElementById('signout');
 const reload = document.getElementById('reload');
 const id = location.pathname.split('/').pop();
 const endpoint = '/credentials/api/v1/operations/' + encodeURIComponent(id);
-const kinds = {ModelConfig:'Model', Model:'Model', model:'Model', RemoteMCPServer:'Connector', MCPServer:'Connector', Connector:'Connector', connector:'Connector', EgressPolicy:'Egress policy', egressPolicy:'Egress policy', Job:'Job'};
 const deadline = document.getElementById('deadline');
 let countdown;
-const startAgain = 'Start again from where you were asked for the credential: the Dev Portal, the agent or the command line.';
+const startAgain = 'Start again from where you were asked for the credential.';
 let operation, csrf;
 function show(tone, title, text) {
   message.className = 'alert ' + tone; message.replaceChildren();
@@ -51,7 +50,6 @@ function show(tone, title, text) {
 }
 function idle() { message.className = ''; message.replaceChildren(); }
 function offer(button) { after.hidden = false; button.hidden = false; }
-function host(destination) { try { return new URL(destination).host || destination; } catch (error) { return destination; } }
 function list(items) { return items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1]; }
 function remaining() {
   const left = new Date(operation.expiresAt) - Date.now();
@@ -73,7 +71,7 @@ async function request(path, options) {
   try { response = await fetch(path, options); } catch (error) { throw {status: 0}; }
   let body = {};
   try { body = await response.json(); } catch (error) { body = {}; }
-  if (!response.ok) throw {status: response.status, detail: body.detail || ''};
+  if (!response.ok) throw {status: response.status, type: body.type || '', detail: body.detail || ''};
   return body;
 }
 function failure(error, saving) {
@@ -81,13 +79,15 @@ function failure(error, saving) {
   case 403:
     if (error.detail.startsWith('this operation was opened for another sign-in')) return {otherLogin: true};
     if (error.detail.startsWith('the cluster did not accept this sign-in')) return {title: 'The cluster did not accept this sign-in', text: 'Sign in again. If it happens again, ask an admin.', signIn: true, final: true};
-    return {title: saving ? 'Not saved' : 'You cannot save this credential', text: 'Your account may not write Secrets in this namespace. Ask an admin of the organization to save the credential, or to give you write access to Secrets.', final: true};
+    return {title: saving ? 'Not saved' : 'You cannot save this credential', text: 'Your account may not write Secrets in this namespace. Ask an admin of the namespace to save the credential, or to give you write access to Secrets.', final: true};
   case 404: return {title: 'This request is gone', text: 'It was saved, cancelled or has expired. ' + startAgain, final: true};
   case 409:
     if (error.detail.startsWith('the Secret already exists')) return {title: 'This Secret already exists', text: 'The request creates the Secret, but it is already in the cluster. Ask for the request to be started again as a replacement.', final: true};
+    if (error.type === '` + destinationListMissingType + `') return {title: 'This namespace is not ready for credentials', text: 'Its destination list is missing, so nothing was saved. Ask an admin of the platform to set the namespace up, then save again.'};
     if (error.detail.startsWith('save outcome is uncertain')) return {title: 'The save may not have finished', text: 'Check whether the credential arrived before you start again. ' + startAgain, final: true};
     return {title: 'This request changed', text: 'Reload it and check it again before you enter the value.', reload: true, final: true};
   case 400:
+    if (error.type === '` + namespaceNotServedType + `') return {title: 'This namespace is not served', text: 'The credential service no longer accepts requests in this namespace. ' + startAgain, final: true};
     if (error.detail.startsWith('the encrypted values exceed')) return {title: 'Not saved', text: 'The values are too large for one Secret once encrypted. Enter smaller values, then save again.'};
     return {title: 'Not saved', text: 'A value does not match what the request asks for. Check the values, then save again.'};
   case 429: return {title: 'Too many requests', text: 'Wait a minute, then try again.'};
@@ -117,7 +117,7 @@ function input(name, field, required) {
     element = document.createElement('input');
     element.type = field.type === 'file' ? 'file' : field.type === 'boolean' ? 'checkbox' : field.type === 'number' || field.type === 'integer' ? 'text' : 'password';
     if (field.type === 'number' || field.type === 'integer') element.inputMode = field.type === 'integer' ? 'numeric' : 'decimal';
-    if (field.type === 'file' && field.format === 'google-service-account') element.accept = 'application/json,.json';
+    if (field.type === 'file' && field.contentMediaType === 'application/json') element.accept = 'application/json,.json';
   }
   element.name = name; element.autocomplete = 'off';
   element.required = required && field.type !== 'boolean';
@@ -131,25 +131,23 @@ async function start() {
   const result = await request(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
   operation = result.operation; csrf = result.csrf;
   document.getElementById('installation').textContent = operation.installation;
-  const where = [operation.organization, operation.namespace].filter(Boolean).join(' · ');
-  const consumers = operation.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name);
-  const destinations = [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))];
-  const hosts = [...new Set(destinations.map(host))];
-  const only = operation.destinationsOnly === true;
-  const title = (only ? 'Allow a credential for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
+  const consumers = operation.consumers.map(consumer => consumer.kind + ' ' + consumer.name);
+  const destinations = [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))].sort();
+  const only = operation.action === 'add-destinations';
+  const title = (only ? 'Add credential destinations for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
   document.getElementById('title').textContent = title; document.title = title;
   document.getElementById('purpose').textContent = (only ?
-      'The credential ' + operation.secret + ' keeps its value. It will also be sent to ' + list(hosts) + ', for ' + list(consumers) + '.' :
-      list(consumers) + (hosts.length ? ' will use it to reach ' + list(hosts) + '.' : ' will use it.')) +
+      'The credential ' + operation.secret + ' keeps its value. It will also be sent to ' + list(destinations) + ', for ' + list(consumers) + '.' :
+      list(consumers) + ' will send it to ' + list(destinations) + '.') +
     (operation.mode === 'commit' ? ' The change is put into a pull request and takes effect once that pull request is merged.' : ' It takes effect as soon as you save.');
-  if (hosts.length) document.getElementById('approve-text').textContent = (only ? 'Also send it to ' : 'Send it to ') + list(hosts) + '.';
+  document.getElementById('approve-text').textContent = (only ? 'Also send it to ' : 'Send it to ') + list(destinations) + '.';
   fact(facts, 'Used by', consumers);
-  if (destinations.length) fact(facts, only ? 'Also sent to' : 'Sent to', destinations);
-  fact(facts, 'Installation', [operation.installation + (operation.organization ? ' · ' + operation.organization : '')]);
-  if (operation.replace && !only) fact(facts, 'Replaces', ['Every value the credential holds now.']);
+  fact(facts, only ? 'Also sent to' : 'Sent to', destinations);
+  fact(facts, 'Installation', [operation.installation + ' · ' + operation.namespace]);
+  if (operation.action === 'replace') fact(facts, 'Replaces', ['Every value the credential holds now.']);
   if (operation.description) fact(facts, 'Note', [operation.description]);
-  fact(details, 'Secret', [operation.secret + (where ? ' in ' + where : '')]);
-  fact(details, 'Saved as', [only ? (operation.mode === 'commit' ? 'A change to the credential-destinations list for a pull request' : 'A change to the namespace\'s credential-destinations list') :
+  fact(details, 'Secret', [operation.secret + ' in ' + operation.namespace]);
+  fact(details, 'Saved as', [only ? (operation.mode === 'commit' ? 'A change to the namespace\'s destination list for a pull request' : 'A change to the namespace\'s destination list') :
     operation.mode === 'commit' ? 'An encrypted file for a pull request' : 'A Secret written to the cluster with your sign-in']);
   fact(details, 'Request', [operation.id]);
   fact(details, 'Requested by', [operation.manager]);
@@ -195,12 +193,12 @@ form.addEventListener('submit', async event => {
     fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (result.state === 'complete' && operation.destinationsOnly) { saved(); show('success', 'Destination allowed', operation.mode === 'commit' ? 'The change is put into a pull request and takes effect once that pull request is merged. You can close this window.' : 'The credential may now be sent there. You can close this window.'); finish(); }
+    if (result.state === 'complete' && operation.action === 'add-destinations') { saved(); show('success', 'Destinations added', operation.mode === 'commit' ? 'The destination list change is ready for a pull request. You can close this window.' : 'The destinations were added to the namespace\'s list. You can close this window.'); finish(); }
     else if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
     else if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
-  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = operation.destinationsOnly ? 'Allow destination' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
+  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = operation.action === 'add-destinations' ? 'Allow destination' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
   clear();
@@ -283,11 +281,11 @@ func listingSignInPath(namespace string) string {
 }
 
 const listingPage = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Organization credentials</title><link rel="stylesheet" href="/credentials/app.css"><script defer src="/credentials/listing.js"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Namespace credentials</title><link rel="stylesheet" href="/credentials/app.css"><script defer src="/credentials/listing.js"></script></head>
 <body><main>
 <p class="eyebrow" id="namespace">Giant Swarm</p>
-<h1>Organization credentials</h1>
-<p>Registered credential entries and their configured consumers. Credential existence and runtime use are not checked.</p>
+<h1>Namespace credentials</h1>
+<p>Registered credentials and where each may be sent. Credential existence and runtime use are not checked.</p>
 <div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the credentials…</strong></div>
 <div id="entries"></div>
 <div class="actions" id="after" hidden><a id="signin" class="button primary" href="">Sign in again</a></div>
@@ -297,7 +295,6 @@ const listingScript = `'use strict';
 const namespace = decodeURIComponent(location.pathname.split('/').pop());
 const message = document.getElementById('message');
 const entries = document.getElementById('entries');
-const kinds = {MCPServer:'Connector', EgressPolicy:'Egress policy', ModelConfig:'Model configuration'};
 document.getElementById('namespace').textContent = 'Namespace ' + namespace;
 function show(tone, title, text) {
   message.className = 'alert ' + tone; message.replaceChildren();
@@ -316,7 +313,6 @@ function render(body) {
     const title = document.createElement('h2'); title.textContent = entry.secret; section.append(title);
     const facts = document.createElement('dl');
     fact(facts, 'May be sent to', entry.destinations.length ? entry.destinations : ['Nowhere']);
-    fact(facts, 'Referenced by', entry.consumers.length ? entry.consumers.map(consumer => (kinds[consumer.kind] || consumer.kind) + ' ' + consumer.name) : ['No current references']);
     section.append(facts); entries.append(section);
   }
 }
@@ -332,7 +328,7 @@ async function load() {
     const signin = document.getElementById('signin'); signin.href = '/credentials/signin?namespace=' + encodeURIComponent(namespace);
     document.getElementById('after').hidden = false; return;
   }
-  if (response.status === 404) { show('danger', 'This organization was not found', 'Check the namespace in the address.'); return; }
+  if (response.status === 404) { show('danger', 'This namespace is not served', 'Check the namespace in the address.'); return; }
   show('danger', 'The credential service is unavailable', 'Try again in a few minutes.');
 }
 load();
@@ -350,7 +346,7 @@ var noticeTemplate = template.Must(template.New("notice").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="/credentials/app.css"></head>
 <body><main><p class="eyebrow">Enter a credential</p><h1>{{.Title}}</h1><div class="alert danger" role="alert"><p>{{.Description}}</p></div>{{if .SignIn}}<div class="actions"><a class="button primary" href="{{.SignIn}}">Sign in again</a></div>{{end}}</main></body></html>`))
 
-const startAgain = "Start again from where you were asked for the credential: the Dev Portal, the agent or the command line."
+const startAgain = "Start again from where you were asked for the credential."
 
 func operationSignInPath(operation string) string {
 	if !validOperationID(operation) {
@@ -372,6 +368,8 @@ func noticeFor(err error) notice {
 		return notice{Title: "Too many sign-ins right now", Description: "Wait a minute, then open the link again."}
 	case errors.Is(err, errMalformedRequest):
 		return notice{Title: "This link does not work", Description: "Open the link you were sent again, without changing it."}
+	case errors.Is(err, errNamespaceNotServed):
+		return notice{Title: "This namespace is not served", Description: "Credentials cannot be saved in this namespace. " + startAgain}
 	case errors.Is(err, errOperationChanged):
 		return notice{Title: "This request changed", Description: "Its namespace changed after the request was made. " + startAgain}
 	case errors.Is(err, errNoSession):

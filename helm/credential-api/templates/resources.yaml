@@ -1,6 +1,9 @@
 {{- if or (not .Values.installation) (not .Values.credentialOrigin) (not .Values.oauth.issuer) }}
 {{- fail "installation, credentialOrigin and oauth.issuer are required" }}
 {{- end }}
+{{- if not .Values.namespaceSelector }}
+{{- fail "namespaceSelector is required and must not select every namespace" }}
+{{- end }}
 {{- $issuerCAFile := "" }}
 {{- if .Values.oauth.caSecretName }}{{ $issuerCAFile = "/etc/credential-api/ca/ca.crt" }}{{ end }}
 {{- $valkeyCAFile := "" }}
@@ -22,7 +25,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   config.json: |
-    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "tenancy" .Values.tenancy "platformNamespace" .Values.platformNamespace "managers" .Values.managers "commitRecipients" .Values.commit.recipients "capacity" .Values.operationCapacity "auditCapacity" .Values.auditCapacity) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "kubernetesAudience" .Values.oauth.kubernetesAudience "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "valkeyAddress" .Values.valkey.address "valkeyTls" .Values.valkey.tls "auditRetention" .Values.auditRetention "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
+    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "namespaceSelector" .Values.namespaceSelector "destinationList" .Values.destinationList "commitRecipients" .Values.commit.recipients "capacity" .Values.operationCapacity "auditCapacity" .Values.auditCapacity) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "kubernetesAudience" .Values.oauth.kubernetesAudience "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "valkeyAddress" .Values.valkey.address "valkeyTls" .Values.valkey.tls "auditRetention" .Values.auditRetention "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -77,25 +80,13 @@ rules:
   verbs: [create]
 - apiGroups: [""]
   resources: [namespaces]
-  verbs: [get, list, watch]
-# Where each credential may be sent: the value-less credential-destinations list of every
-# organization namespace, created from the namespace's consumers when missing and changed only by
-# a person's save. RBAC cannot limit create to a name; credential-api creates no other ConfigMap
-# outside its own namespace.
+  verbs: [get]
+# Where each credential may be sent: the value-less destination list the platform creates in each
+# served namespace. credential-api changes only the key of the Secret a person saves.
 - apiGroups: [""]
   resources: [configmaps]
-  verbs: [create]
-- apiGroups: [""]
-  resources: [configmaps]
-  resourceNames: [credential-destinations]
+  resourceNames: [{{ .Values.destinationList | quote }}]
   verbs: [get, update]
-# The consumers a missing list is created from, read only.
-- apiGroups: [muster.giantswarm.io]
-  resources: [mcpservers]
-  verbs: [list, watch]
-- apiGroups: [api.kagent.dev]
-  resources: [egresspolicies, modelconfigs]
-  verbs: [list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -110,33 +101,33 @@ subjects:
   name: {{ .Values.serviceAccount.name }}
   namespace: {{ .Release.Namespace }}
 ---
+# Bound by whoever deploys a manager, with a ClusterRoleBinding or a RoleBinding per namespace:
+# credential-api reviews create on operations in the namespace an operation targets.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+kind: ClusterRole
 metadata:
-  name: credential-managers
-  namespace: {{ .Release.Namespace }}
+  name: credential-api:manager
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+    app.giantswarm.io/team: {{ index .Chart.Annotations "io.giantswarm.application.team" | quote }}
 rules:
 - apiGroups: [credential.giantswarm.io]
   resources: [operations]
   verbs: [create]
-{{- if .Values.managers }}
 ---
+# Bound to the people who may see a namespace's credentials, without their values: credential-api
+# reviews list on credentials in the namespace with the person's own token.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
+kind: ClusterRole
 metadata:
-  name: credential-managers
-  namespace: {{ .Release.Namespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: credential-managers
-subjects:
-{{- range $identity, $_ := .Values.managers }}
-- kind: User
-  name: {{ $identity | quote }}
-  apiGroup: rbac.authorization.k8s.io
-{{- end }}
-{{- end }}
+  name: credential-api:viewer
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+    app.giantswarm.io/team: {{ index .Chart.Annotations "io.giantswarm.application.team" | quote }}
+rules:
+- apiGroups: [credential.giantswarm.io]
+  resources: [credentials]
+  verbs: [list]
 ---
 apiVersion: apps/v1
 kind: Deployment

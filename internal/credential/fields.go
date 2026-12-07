@@ -1,12 +1,8 @@
 package credential
 
 import (
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"math/big"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,9 +10,9 @@ import (
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/util/validation"
-
-	"github.com/giantswarm/credential-api/client"
 )
+
+const mediaTypeJSON = "application/json"
 
 func validateFields(fields Fields) error {
 	if fields.Type != "object" || fields.AdditionalProperties || len(fields.Properties) == 0 || len(fields.Properties) > 16 {
@@ -36,13 +32,16 @@ func validateFields(fields Fields) error {
 		if !slices.Contains([]string{fieldTypeString, fieldTypeFile, fieldTypeNumber, fieldTypeInteger, fieldTypeBoolean}, field.Type) {
 			return errMalformedRequest
 		}
-		if field.Format != "" && (field.Type != fieldTypeFile || field.Format != client.FormatGoogleServiceAccount) {
+		if field.ContentMediaType != "" && (field.Type != fieldTypeFile || field.ContentMediaType != mediaTypeJSON) {
 			return errMalformedRequest
 		}
 		if field.Minimum != nil && field.Maximum != nil && *field.Minimum > *field.Maximum {
 			return errMalformedRequest
 		}
 		if field.Type != fieldTypeString && field.Type != fieldTypeFile && (field.MinLength != 0 || field.MaxLength != 0 || len(field.Enum) != 0) {
+			return errMalformedRequest
+		}
+		if field.Type == fieldTypeFile && len(field.Enum) != 0 {
 			return errMalformedRequest
 		}
 		if field.Type != fieldTypeNumber && field.Type != fieldTypeInteger && (field.Minimum != nil || field.Maximum != nil) {
@@ -74,7 +73,7 @@ func fieldValues(fields Fields, values map[string]json.RawMessage) (map[string][
 			if length < field.MinLength || (field.MaxLength > 0 && length > field.MaxLength) || (len(field.Enum) > 0 && !slices.Contains(field.Enum, value)) {
 				return nil, errMalformedRequest
 			}
-			if field.Format == client.FormatGoogleServiceAccount && !validGoogleCredential(value) {
+			if field.ContentMediaType == mediaTypeJSON && !json.Valid([]byte(value)) {
 				return nil, errMalformedRequest
 			}
 		case fieldTypeBoolean:
@@ -98,35 +97,6 @@ func fieldValues(fields Fields, values map[string]json.RawMessage) (map[string][
 		return nil, errMalformedRequest
 	}
 	return data, nil
-}
-
-func validGoogleCredential(raw string) bool {
-	var key struct {
-		Type        string `json:"type"`
-		ProjectID   string `json:"project_id"`
-		ClientEmail string `json:"client_email"`
-		PrivateKey  string `json:"private_key"`
-		TokenURI    string `json:"token_uri"`
-	}
-	if len(raw) > 64*1024 || json.Unmarshal([]byte(raw), &key) != nil || key.Type != "service_account" || key.ProjectID == "" || key.ClientEmail == "" {
-		return false
-	}
-	if key.TokenURI != "" {
-		endpoint, err := url.Parse(key.TokenURI)
-		if err != nil || endpoint.Scheme != httpsScheme || endpoint.Host != "oauth2.googleapis.com" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.Path != "/token" {
-			return false
-		}
-	}
-	block, rest := pem.Decode([]byte(key.PrivateKey))
-	if block == nil || strings.TrimSpace(string(rest)) != "" || block.Type != "PRIVATE KEY" {
-		return false
-	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return false
-	}
-	privateKey, ok := parsed.(*rsa.PrivateKey)
-	return ok && privateKey.Validate() == nil
 }
 
 var (

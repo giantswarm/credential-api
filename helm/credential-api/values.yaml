@@ -10,9 +10,15 @@ podAnnotations: {}  # @schema additionalProperties: {type: string}
 installation: ""
 credentialOrigin: ""
 audience: credential-api
-tenancy: true
-platformNamespace: kagent
-managers: {}  # @schema additionalProperties: {type: array, items: {type: string}, minItems: 1}
+# The namespaces credential-api serves, a LabelSelector on the Namespace's labels: it opens
+# operations and lists credentials only there (kubernetes.io/metadata.name selects a namespace by
+# name). Required, and it must not select every namespace.
+# -- (object) Required Kubernetes LabelSelector for served namespaces.
+namespaceSelector: null  # @schema anyOf: [{type: "null"}, {$ref: "$k8s/_definitions.json#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector"}]
+# The ConfigMap in each served namespace that holds where each credential may be sent. The platform
+# creates it; credential-api only changes the key of the Secret a person saves, and refuses a save
+# in a namespace without it.
+destinationList: credential-destinations  # @schema pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
 operationCapacity: 256
 # Commit mode encrypts a secret for a pull request the manager opens. recipients are the age public
 # keys it may encrypt for, today the installation's SOPS key, two during a rotation. Empty refuses

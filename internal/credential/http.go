@@ -33,13 +33,32 @@ type browserCall struct {
 	huma    huma.Context
 }
 
+// namespaceNotServedType is the RFC 9457 problem type of errNamespaceNotServed, which the client
+// module matches as ErrNamespaceNotServed, and destinationListMissingType that of
+// errDestinationListMissing.
+const (
+	namespaceNotServedType     = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"
+	destinationListMissingType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-missing"
+)
+
+// problemType is the RFC 9457 type of err's problem; empty stands for about:blank.
+func problemType(err error) string {
+	switch {
+	case errors.Is(err, errNamespaceNotServed):
+		return namespaceNotServedType
+	case errors.Is(err, errDestinationListMissing):
+		return destinationListMissingType
+	}
+	return ""
+}
+
 func problem(err error) (int, string) {
 	status := http.StatusServiceUnavailable
 	is := func(targets ...error) bool {
 		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
 	}
 	switch {
-	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid):
+	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid, errNamespaceNotServed):
 		status = http.StatusBadRequest
 	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errListingDenied):
 		status = http.StatusForbidden
@@ -49,7 +68,7 @@ func problem(err error) (int, string) {
 		status = http.StatusPreconditionRequired
 	case is(errFilePreconditionFailed):
 		status = http.StatusPreconditionFailed
-	case is(errOperationChanged, errOutcomeUncertain, errSecretExists):
+	case is(errOperationChanged, errOutcomeUncertain, errSecretExists, errDestinationListMissing):
 		status = http.StatusConflict
 	case is(errRateLimited):
 		status = http.StatusTooManyRequests
@@ -66,12 +85,12 @@ func problem(err error) (int, string) {
 // respondError writes err as RFC 9457 problem details, the format the API's own errors use.
 func respondError(writer http.ResponseWriter, err error) {
 	status, detail := problem(err)
-	httpx.WriteProblem(writer, httpx.Problem{Title: http.StatusText(status), Status: status, Detail: detail})
+	httpx.WriteProblem(writer, httpx.Problem{Type: problemType(err), Title: http.StatusText(status), Status: status, Detail: detail})
 }
 
 func apiError(err error) error {
 	status, detail := problem(err)
-	return huma.NewError(status, detail)
+	return &huma.ErrorModel{Type: problemType(err), Title: http.StatusText(status), Status: status, Detail: detail}
 }
 
 // browserError ends the session when signing in again is the way forward, so a reload offers
@@ -88,7 +107,7 @@ type operationPath struct {
 }
 
 type namespacePath struct {
-	Namespace string `path:"namespace" doc:"Organization namespace." maxLength:"63"`
+	Namespace string `path:"namespace" doc:"Namespace." maxLength:"63"`
 }
 
 type credentialListingOutput struct {
@@ -191,7 +210,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	document := api.OpenAPI()
 	document.Info.Description = description
 	document.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
-		"managerToken":   {Type: "http", Scheme: "bearer", Description: "ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. The account must be listed in the chart's managers and may only name Secrets under its own prefixes."},
+		"managerToken":   {Type: "http", Scheme: "bearer", Description: "ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. Kubernetes RBAC must allow the account create on credential.giantswarm.io operations in the operation's namespace."},
 		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."},
 	}
 	refuse := func(ctx huma.Context, err error) {
@@ -199,12 +218,21 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		_ = huma.WriteErr(api, ctx, status, detail)
 	}
 	manager := func(ctx huma.Context, next func(huma.Context)) {
-		identity, err := b.service.AuthenticateManager(ctx.Context(), strings.TrimPrefix(ctx.Header("Authorization"), "Bearer "))
+		request, _ := humago.Unwrap(ctx)
+		scheme, credentials, _ := strings.Cut(ctx.Header("Authorization"), " ")
+		var token string
+		if len(request.Header.Values("Authorization")) == 1 && strings.EqualFold(scheme, "Bearer") {
+			token = strings.TrimLeft(credentials, " ")
+			if strings.ContainsAny(token, " \t\r\n,") {
+				token = ""
+			}
+		}
+		manager, err := b.service.AuthenticateManager(ctx.Context(), token)
 		if err != nil {
 			refuse(ctx, err)
 			return
 		}
-		next(huma.WithValue(ctx, managerKey, identity))
+		next(huma.WithValue(ctx, managerKey, manager))
 	}
 	browser := func(write bool) func(huma.Context, func(huma.Context)) {
 		return func(ctx huma.Context, next func(huma.Context)) {
@@ -233,7 +261,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager}, DefaultStatus: http.StatusCreated, MaxBodyBytes: 128 * 1024,
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *openInput) (*statusOutput, error) {
-		status, err := b.service.Open(ctx, ctx.Value(managerKey).(string), input.Body)
+		status, err := b.service.Open(ctx, ctx.Value(managerKey).(Manager), input.Body)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -245,7 +273,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Security: managerSecurity, Middlewares: huma.Middlewares{manager},
 		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
-		status, err := b.service.ManagerStatus(ctx, ctx.Value(managerKey).(string), input.ID)
+		status, err := b.service.ManagerStatus(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -258,7 +286,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
 		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
-		status, err := b.service.Withdraw(ctx, ctx.Value(managerKey).(string), input.ID)
+		status, err := b.service.Withdraw(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -274,7 +302,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		},
 		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*fileOutput, error) {
-		file, err := b.service.FetchFile(ctx, ctx.Value(managerKey).(string), input.ID)
+		file, err := b.service.FetchFile(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -287,7 +315,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager}, DefaultStatus: http.StatusNoContent,
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusPreconditionRequired, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *acknowledgeFileInput) (*struct{}, error) {
-		if err := b.service.AcknowledgeFile(ctx, ctx.Value(managerKey).(string), input.ID, input.IfMatch); err != nil {
+		if err := b.service.AcknowledgeFile(ctx, ctx.Value(managerKey).(Manager), input.ID, input.IfMatch); err != nil {
 			return nil, apiError(err)
 		}
 		return nil, nil
@@ -366,8 +394,8 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "listCredentials", Method: http.MethodGet, Path: browserPrefix + "/api/v1/namespaces/{namespace}/credentials", Tags: browserTags,
-		Summary:     "Registered credential entries and their consumers, never values.",
-		Description: "Answers a person a SelfSubjectAccessReview allows to list muster.giantswarm.io mcpservers in the namespace. Entries come from the live credential-destinations ConfigMap; consumers come from current MCPServer, EgressPolicy and ModelConfig specs. No Secret is read or checked for existence. This is platform policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
+		Summary:     "The namespace's destination list entries, never values.",
+		Description: "Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Reads namespace metadata and its destination list ConfigMap only. No Secret or consumer object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
 		Security:    browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *namespacePath) (*credentialListingOutput, error) {
@@ -511,10 +539,10 @@ func internalPath(path string) bool {
 	return path == "/healthz" || path == "/readyz" || path == managerAPI || strings.HasPrefix(path, managerAPI+"/")
 }
 
-const description = `Write-only credential entry for the Giant Swarm Agent Platform.
+const description = `Write-only credential entry into Kubernetes Secrets.
 
-A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts them for the installation's SOPS key and hands the encrypted file to the manager for a pull request. Managers, MCP clients and the portal backend only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
+A manager opens an operation for a person; the person signs in on the page credential-api serves and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts them for the installation's SOPS key and hands the encrypted file to the manager for a pull request. Managers and whatever they serve only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
-Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience. People use /credentials on credential-api's own host, with the service's own sign-in session: the portal opens the page in a popup, MCP clients through URL elicitation, and the CLI in the browser. A portal login or bearer token is not accepted.
+Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
 
 Errors are RFC 9457 problem details.`
