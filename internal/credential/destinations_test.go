@@ -87,7 +87,7 @@ func TestWriteEntryReportsAFullListOnlyForItsSize(t *testing.T) {
 			})
 			service := &Service{admin: client}
 			service.lists = &lists{service: service}
-			operation := &Operation{Create: Create{Namespace: "tenant", Secret: "tenant-credential-model", Verb: verbUpdate, Consumers: []Consumer{{Kind: "Model", Name: "x", Destinations: []string{"provider:Anthropic"}}}}}
+			operation := &Operation{Create: Create{Namespace: "tenant", Secret: "tenant-credential-model", Verb: verbUpdate, Consumers: []Consumer{{Kind: "Model", Name: "x", Destinations: []string{"provider:Anthropic"}}}}} // #nosec G101 -- The Secret field holds a fixture Secret name, not a credential.
 			_, _, err := service.lists.writeEntry(t.Context(), operation)
 			require.ErrorIs(t, err, test.want)
 			if test.want != errDestinationListFull {
@@ -107,7 +107,7 @@ func TestFitsRefusesAnEntryThatWouldNotFitBeforeAnyWrite(t *testing.T) {
 	client := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinations.ConfigMapName, Namespace: "tenant"}, Data: map[string]string{"tenant-credential-model": entry}})
 	service := &Service{admin: client}
 	service.lists = &lists{service: service}
-	operation := &Operation{Create: Create{Namespace: "tenant", Secret: "tenant-credential-model", Verb: verbUpdate, Fields: Fields{Type: "object"}, Consumers: []Consumer{{Kind: "Model", Name: "x", Destinations: []string{"provider:Overflow"}}}}}
+	operation := &Operation{Create: Create{Namespace: "tenant", Secret: "tenant-credential-model", Verb: verbUpdate, Fields: Fields{Type: "object"}, Consumers: []Consumer{{Kind: "Model", Name: "x", Destinations: []string{"provider:Overflow"}}}}} // #nosec G101 -- The Secret field holds a fixture Secret name, not a credential.
 	require.ErrorIs(t, service.lists.fits(t.Context(), operation), errDestinationListFull)
 	operation.Consumers[0].Destinations = []string{held[0]}
 	require.NoError(t, service.lists.fits(t.Context(), operation), "a destination the entry holds adds nothing")

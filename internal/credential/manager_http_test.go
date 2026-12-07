@@ -99,7 +99,7 @@ func servedTenant() []runtime.Object {
 
 func openOverHTTP(t *testing.T, mux *http.ServeMux, token string, request Create) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
-	body, err := json.Marshal(request)
+	body, err := json.Marshal(request) // #nosec G117 -- The secret field is the Secret's name, not a value.
 	require.NoError(t, err)
 	call := httptest.NewRequest(http.MethodPost, "/v1/operations", bytes.NewReader(body))
 	call.Header.Set("Content-Type", "application/json")
