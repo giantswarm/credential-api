@@ -23,12 +23,13 @@ type Consumer struct {
 	Destinations []string `json:"destinations"`
 }
 
-// Field is one value to ask for: string, file, number, integer or boolean, always write-only.
-// The file type is this application's file-picker extension; it is not a JSON Schema primitive.
+// Field is one value to ask for, as a JSON Schema 2020-12 property: string, number, integer or
+// boolean, always write-only.
 //
-// ContentMediaType MediaTypeJSON opts a file into a JSON syntax check, separate from validation
-// of the enclosing request. File content is at most 64 KiB. Provider-specific structure and
-// credential validity are the consumer's responsibility.
+// A string Field with ContentMediaType (JSON Schema validation, section 8.4) is a document the
+// person uploads as a file, at most 64 KiB: MediaTypeJSON opts it into a JSON syntax check,
+// separate from validation of the enclosing request; MediaTypeText takes any UTF-8 text.
+// Provider-specific structure and credential validity are the consumer's responsibility.
 type Field struct {
 	Type        string   `json:"type"`
 	Title       string   `json:"title,omitempty"`
@@ -43,8 +44,13 @@ type Field struct {
 	ContentMediaType string `json:"contentMediaType,omitempty"`
 }
 
-// MediaTypeJSON is the ContentMediaType of a file Field that must be JSON.
-const MediaTypeJSON = "application/json"
+// Media types of a string Field uploaded as a file.
+const (
+	// MediaTypeJSON is a document that must be JSON.
+	MediaTypeJSON = "application/json"
+	// MediaTypeText is any UTF-8 text.
+	MediaTypeText = "text/plain"
+)
 
 // Fields are the values to ask for, one property per Secret key.
 type Fields struct {

@@ -9,7 +9,7 @@ func TestRequestEncodesTheVerbAndTheContentVocabulary(t *testing.T) {
 	request := Request{
 		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "key", Mode: ModeApply, Verb: VerbCreate,
 		Fields: Fields{Type: "object", Properties: map[string]Field{"key": {
-			Type: "file", WriteOnly: true, ContentMediaType: MediaTypeJSON,
+			Type: "string", WriteOnly: true, ContentMediaType: MediaTypeJSON,
 		}}, Required: []string{"key"}},
 		Consumers: []Consumer{{Kind: "Example", Name: "x", Destinations: []string{"https://api.example.test", "opaque:value"}}},
 	}

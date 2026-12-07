@@ -242,7 +242,7 @@ func TestNamespacesAreServedBySelectorAndBoundByUID(t *testing.T) {
 func TestJSONFileSyntaxAndSchemaRejectionThroughTheProtocol(t *testing.T) {
 	f := protocolSetup(t)
 	creation := f.request("json-key", "alice")
-	creation.Fields = Fields{Type: "object", Properties: map[string]Field{"key.json": {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key.json"}}
+	creation.Fields = Fields{Type: "object", Properties: map[string]Field{"key.json": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key.json"}}
 	operation := f.open(t, creation)
 	file := func(content string) map[string]json.RawMessage {
 		encoded, err := json.Marshal(content)

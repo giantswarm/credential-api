@@ -18,7 +18,6 @@ const (
 	fieldTypeInteger = "integer"
 	operationKey     = "operation"
 	fileKey          = "file"
-	fieldTypeFile    = "file"
 	jsonNull         = "null"
 	httpsScheme      = "https"
 	labelEnabled     = "true"
@@ -105,22 +104,22 @@ type Consumer struct {
 }
 
 type Field struct {
-	Type        string   `json:"type" doc:"One of string, file, number, integer or boolean."`
+	Type        string   `json:"type" doc:"One of string, number, integer or boolean."`
 	Title       string   `json:"title,omitempty" doc:"Label shown on the form, at most 256 characters."`
 	Description string   `json:"description,omitempty" doc:"Help text shown on the form, at most 2048 characters."`
 	WriteOnly   bool     `json:"writeOnly" doc:"Must be true."`
-	MinLength   int      `json:"minLength,omitempty" doc:"String and file fields only."`
-	MaxLength   int      `json:"maxLength,omitempty" doc:"String and file fields only, at most 65536."`
+	MinLength   int      `json:"minLength,omitempty" doc:"String fields only."`
+	MaxLength   int      `json:"maxLength,omitempty" doc:"String fields only, at most 65536."`
 	Minimum     *float64 `json:"minimum,omitempty" doc:"Number and integer fields only."`
 	Maximum     *float64 `json:"maximum,omitempty" doc:"Number and integer fields only."`
-	Enum        []string `json:"enum,omitempty" doc:"String fields only: the allowed values, at most 64."`
+	Enum        []string `json:"enum,omitempty" doc:"String fields without contentMediaType only: the allowed values, at most 64."`
 	// Content validation is an application check on uploads, separate from JSON Schema validation
 	// of the enclosing request, where these keywords are annotations.
-	ContentMediaType string `json:"contentMediaType,omitempty" enum:"application/json" doc:"File fields only: application/json requires the file to be JSON."`
+	ContentMediaType string `json:"contentMediaType,omitempty" enum:"application/json,text/plain" doc:"String fields only: the value is a document the person uploads as a file, of this media type; application/json requires it to be JSON."`
 }
 
-// Fields describes the external page's inputs using JSON Schema property names and an application
-// file-picker type. It is not an MCP form elicitation schema.
+// Fields describes the external page's inputs as a flat JSON Schema 2020-12 object. A string
+// property with contentMediaType is uploaded as a file. It is not an MCP form elicitation schema.
 type Fields struct {
 	Type                 string           `json:"type" doc:"Must be object."`
 	Properties           map[string]Field `json:"properties" doc:"One property per Secret key, 1 to 16."`
