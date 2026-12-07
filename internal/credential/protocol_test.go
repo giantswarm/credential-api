@@ -317,7 +317,7 @@ func protocolRequest(t *testing.T, client *http.Client, method, address string, 
 }
 
 func (f *protocolFixture) request(name, subject string) Create {
-	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Namespace: "tenant", Secret: "tenant-credential-model-" + name, Mode: "apply", Verb: verbCreate, Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "file", WriteOnly: true}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name, Destinations: []string{"https://provider.example.test"}}}}
+	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Namespace: "tenant", Secret: "tenant-credential-model-" + name, Mode: "apply", Verb: verbCreate, Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "string", WriteOnly: true, ContentMediaType: mediaTypeText}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name, Destinations: []string{"https://provider.example.test"}}}}
 }
 
 func (f *protocolFixture) open(t *testing.T, creation Create) Status {

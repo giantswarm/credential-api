@@ -1,5 +1,18 @@
 # Upgrading the API and chart
 
+## From `client/v0.4.0`: uploaded fields are JSON Schema strings
+
+A field the person uploads as a file is a JSON Schema 2020-12 string with
+`contentMediaType`, as OpenAPI 3.1 describes file content. `type: file` is
+refused with 400.
+
+| Previous field | Current field |
+| --- | --- |
+| `type: file`, `contentMediaType: application/json` | `type: string`, `contentMediaType: application/json` (`client.MediaTypeJSON`) |
+| `type: file` without `contentMediaType` | `type: string`, `contentMediaType: text/plain` (`client.MediaTypeText`) |
+
+## From 0.7 and `client/v0.3.0`
+
 **Breaking**: the manager request, listing response, stored operation identity and Helm values change together. Upgrade the service, chart and manager clients as one change. Mixed service versions are unsupported.
 
 | Previous contract (0.7 and `client/v0.3.0`) | Current contract |

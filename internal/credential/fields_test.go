@@ -28,7 +28,7 @@ func TestFieldLimits(t *testing.T) {
 }
 
 func TestJSONFileContentChecksSyntaxAndPreservesTheUpload(t *testing.T) {
-	fields := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key"}}
+	fields := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key"}}
 	require.NoError(t, validateFields(fields))
 	file := func(content string) map[string]json.RawMessage {
 		encoded, err := json.Marshal(content)
@@ -52,13 +52,14 @@ func TestJSONFileContentChecksSyntaxAndPreservesTheUpload(t *testing.T) {
 		})
 	}
 
-	plain := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeFile, WriteOnly: true}}}
-	_, err := fieldValues(plain, file(`not JSON`))
-	require.NoError(t, err, "a file without a media type is taken as given")
+	text := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeText}}}
+	require.NoError(t, validateFields(text))
+	_, err := fieldValues(text, file(`not JSON`))
+	require.NoError(t, err, "a text/plain upload is taken as given")
 }
 
 func TestJSONFileContentIsBoundedInSizeAndDepth(t *testing.T) {
-	fields := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key"}}
+	fields := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key"}}
 	file := func(content string) map[string]json.RawMessage {
 		encoded, err := json.Marshal(content)
 		require.NoError(t, err)
@@ -88,11 +89,12 @@ func TestJSONFileContentIsBoundedInSizeAndDepth(t *testing.T) {
 	}
 }
 
-func TestFileMediaTypeAndEnumerationBoundaries(t *testing.T) {
+func TestUploadMediaTypeAndEnumerationBoundaries(t *testing.T) {
 	for name, field := range map[string]Field{
-		"a media type on a string": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON},
-		"another media type":       {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: "text/plain"},
-		"an enum on a file":        {Type: fieldTypeFile, WriteOnly: true, Enum: []string{"key.json"}},
+		"a media type on a number": {Type: fieldTypeNumber, WriteOnly: true, ContentMediaType: mediaTypeJSON},
+		"another media type":       {Type: fieldTypeString, WriteOnly: true, ContentMediaType: "application/octet-stream"},
+		"an enum on an upload":     {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON, Enum: []string{"{}"}},
+		"the former file type":     {Type: "file", WriteOnly: true, ContentMediaType: mediaTypeJSON},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorIs(t, validateFields(Fields{Type: "object", Properties: map[string]Field{"value": field}}), errMalformedRequest)
@@ -107,7 +109,7 @@ func TestOriginAndSchemaBoundaries(t *testing.T) {
 	require.True(t, validOrigin("https://credentials.example.test"))
 	require.True(t, validOrigin("https://credentials.example.test:8443"))
 	require.True(t, validIssuer("https://issuer.example.test/dex"))
-	for _, field := range []Field{{Type: "object", WriteOnly: true}, {Type: "string"}, {Type: "file", WriteOnly: true, ContentMediaType: "unknown"}, {Type: "number", WriteOnly: true, MinLength: 1}} {
+	for _, field := range []Field{{Type: "object", WriteOnly: true}, {Type: "string"}, {Type: fieldTypeString, WriteOnly: true, ContentMediaType: "unknown"}, {Type: "number", WriteOnly: true, MinLength: 1}} {
 		require.ErrorIs(t, validateFields(Fields{Type: "object", Properties: map[string]Field{"value": field}}), errMalformedRequest)
 	}
 }

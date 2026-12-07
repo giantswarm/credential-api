@@ -110,6 +110,7 @@ function otherLogin() {
   show('danger', 'This request was started with another login', 'Sign in the same way as when the request was started: the same sign-in option and account.');
   offer(signout);
 }
+function upload(field) { return field.type === 'string' && !!field.contentMediaType; }
 function input(name, field, required) {
   let element;
   if (field.enum && field.enum.length) {
@@ -118,9 +119,9 @@ function input(name, field, required) {
     for (const choice of field.enum) { const option = document.createElement('option'); option.value = choice; option.textContent = choice; element.append(option); }
   } else {
     element = document.createElement('input');
-    element.type = field.type === 'file' ? 'file' : field.type === 'boolean' ? 'checkbox' : field.type === 'number' || field.type === 'integer' ? 'text' : 'password';
+    element.type = upload(field) ? 'file' : field.type === 'boolean' ? 'checkbox' : field.type === 'number' || field.type === 'integer' ? 'text' : 'password';
     if (field.type === 'number' || field.type === 'integer') element.inputMode = field.type === 'integer' ? 'numeric' : 'decimal';
-    if (field.type === 'file' && field.contentMediaType === 'application/json') element.accept = 'application/json,.json';
+    if (upload(field) && field.contentMediaType === 'application/json') element.accept = 'application/json,.json';
   }
   element.name = name; element.autocomplete = 'off';
   element.required = required && field.type !== 'boolean';
@@ -185,7 +186,7 @@ form.addEventListener('submit', async event => {
   try {
     for (const [name, field] of Object.entries(properties())) {
       const element = fields.querySelector('[name="' + CSS.escape(name) + '"]');
-      if (field.type === 'file') {
+      if (upload(field)) {
         if (element.files.length) {
           if (element.files[0].size > 65536) { show('danger', 'Not saved', 'The file is larger than 64 KiB.'); message.focus(); return; }
           try { values[name] = new TextDecoder('utf-8', {fatal: true}).decode(await element.files[0].arrayBuffer()); }

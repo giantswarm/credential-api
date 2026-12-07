@@ -12,7 +12,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-const mediaTypeJSON = "application/json"
+// Media types of a string field whose value is a document the person uploads as a file
+// (JSON Schema 2020-12 validation, section 8.4: contentMediaType).
+const (
+	mediaTypeJSON = "application/json"
+	mediaTypeText = "text/plain"
+)
 
 func validateFields(fields Fields) error {
 	if fields.Type != "object" || fields.AdditionalProperties || len(fields.Properties) == 0 || len(fields.Properties) > 16 {
@@ -29,19 +34,16 @@ func validateFields(fields Fields) error {
 		if len(validation.IsConfigMapKey(name)) > 0 || !field.WriteOnly || field.MinLength < 0 || field.MaxLength < 0 || field.MaxLength > 64*1024 || (field.MaxLength > 0 && field.MinLength > field.MaxLength) || len(field.Title) > 256 || len(field.Description) > 2048 || len(field.Enum) > 64 {
 			return errMalformedRequest
 		}
-		if !slices.Contains([]string{fieldTypeString, fieldTypeFile, fieldTypeNumber, fieldTypeInteger, fieldTypeBoolean}, field.Type) {
+		if !slices.Contains([]string{fieldTypeString, fieldTypeNumber, fieldTypeInteger, fieldTypeBoolean}, field.Type) {
 			return errMalformedRequest
 		}
-		if field.ContentMediaType != "" && (field.Type != fieldTypeFile || field.ContentMediaType != mediaTypeJSON) {
+		if field.ContentMediaType != "" && (field.Type != fieldTypeString || !slices.Contains([]string{mediaTypeJSON, mediaTypeText}, field.ContentMediaType) || len(field.Enum) != 0) {
 			return errMalformedRequest
 		}
 		if field.Minimum != nil && field.Maximum != nil && *field.Minimum > *field.Maximum {
 			return errMalformedRequest
 		}
-		if field.Type != fieldTypeString && field.Type != fieldTypeFile && (field.MinLength != 0 || field.MaxLength != 0 || len(field.Enum) != 0) {
-			return errMalformedRequest
-		}
-		if field.Type == fieldTypeFile && len(field.Enum) != 0 {
+		if field.Type != fieldTypeString && (field.MinLength != 0 || field.MaxLength != 0 || len(field.Enum) != 0) {
 			return errMalformedRequest
 		}
 		if field.Type != fieldTypeNumber && field.Type != fieldTypeInteger && (field.Minimum != nil || field.Maximum != nil) {
@@ -65,7 +67,7 @@ func fieldValues(fields Fields, values map[string]json.RawMessage) (map[string][
 		}
 		var value string
 		switch field.Type {
-		case fieldTypeString, fieldTypeFile:
+		case fieldTypeString:
 			if string(raw) == jsonNull || json.Unmarshal(raw, &value) != nil || len(value) > 64*1024 || !utf8.ValidString(value) {
 				return nil, errMalformedRequest
 			}

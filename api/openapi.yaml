@@ -312,22 +312,23 @@ components:
       additionalProperties: false
       properties:
         contentMediaType:
-          description: "File fields only: application/json requires the file to be JSON."
+          description: "String fields only: the value is a document the person uploads as a file, of this media type; application/json requires it to be JSON."
           enum:
             - application/json
+            - text/plain
           type: string
         description:
           description: Help text shown on the form, at most 2048 characters.
           type: string
         enum:
-          description: "String fields only: the allowed values, at most 64."
+          description: "String fields without contentMediaType only: the allowed values, at most 64."
           items:
             type: string
           type:
             - array
             - "null"
         maxLength:
-          description: String and file fields only, at most 65536.
+          description: String fields only, at most 65536.
           format: int64
           type: integer
         maximum:
@@ -335,7 +336,7 @@ components:
           format: double
           type: number
         minLength:
-          description: String and file fields only.
+          description: String fields only.
           format: int64
           type: integer
         minimum:
@@ -346,7 +347,7 @@ components:
           description: Label shown on the form, at most 256 characters.
           type: string
         type:
-          description: One of string, file, number, integer or boolean.
+          description: One of string, number, integer or boolean.
           type: string
         writeOnly:
           description: Must be true.
