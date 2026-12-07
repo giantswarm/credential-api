@@ -27,7 +27,6 @@ Person-bound credential submission and write-only Secret provisioning
 | credentialOrigin | string | `""` |  |
 | audience | string | `"credential-api"` |  |
 | namespaceSelector | object | `nil` | Required Kubernetes LabelSelector for served namespaces. |
-| destinationList | string | `"credential-destinations"` |  |
 | operationCapacity | int | `256` |  |
 | commit.recipients | list | `[]` |  |
 | auditCapacity | int | `2000` |  |

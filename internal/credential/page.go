@@ -77,17 +77,20 @@ async function request(path, options) {
 function failure(error, saving) {
   switch (error.status) {
   case 403:
+    if (error.type === '` + namespaceNotServedType + `') return {title: 'This namespace is not served', text: 'The credential service no longer accepts requests in this namespace. ' + startAgain, final: true};
     if (error.detail.startsWith('this operation was opened for another sign-in')) return {otherLogin: true};
     if (error.detail.startsWith('the cluster did not accept this sign-in')) return {title: 'The cluster did not accept this sign-in', text: 'Sign in again. If it happens again, ask an admin.', signIn: true, final: true};
     return {title: saving ? 'Not saved' : 'You cannot save this credential', text: 'Your account may not write Secrets in this namespace. Ask an admin of the namespace to save the credential, or to give you write access to Secrets.', final: true};
   case 404: return {title: 'This request is gone', text: 'It was saved, cancelled or has expired. ' + startAgain, final: true};
   case 409:
-    if (error.detail.startsWith('the Secret already exists')) return {title: 'This Secret already exists', text: 'The request creates the Secret, but it is already in the cluster. Ask for the request to be started again as a replacement.', final: true};
+    if (error.detail.startsWith('the Secret already exists')) return {title: 'This Secret already exists', text: 'The request creates the Secret, but it is already in the cluster. Ask for the request to be started again as an update.', final: true};
+    if (error.detail.startsWith('the Secret to update no longer exists')) return {title: 'This Secret no longer exists', text: 'The request updates the Secret, but it is not in the cluster. Ask for the request to be started again to create it.', final: true};
+    if (error.detail.startsWith('the value is saved but its destinations')) return {title: 'Saved, but not finished', text: 'The value is saved, but where it may be sent is not recorded yet, so it is not used. Save again to finish; the value is not written twice.'};
     if (error.type === '` + destinationListMissingType + `') return {title: 'This namespace is not ready for credentials', text: 'Its destination list is missing, so nothing was saved. Ask an admin of the platform to set the namespace up, then save again.'};
+    if (error.type === '` + destinationListFullType + `') return {title: 'This namespace has no room for more destinations', text: 'Its destination list is full, so nothing was saved. Ask an admin of the platform.', final: true};
     if (error.detail.startsWith('save outcome is uncertain')) return {title: 'The save may not have finished', text: 'Check whether the credential arrived before you start again. ' + startAgain, final: true};
     return {title: 'This request changed', text: 'Reload it and check it again before you enter the value.', reload: true, final: true};
   case 400:
-    if (error.type === '` + namespaceNotServedType + `') return {title: 'This namespace is not served', text: 'The credential service no longer accepts requests in this namespace. ' + startAgain, final: true};
     if (error.detail.startsWith('the encrypted values exceed')) return {title: 'Not saved', text: 'The values are too large for one Secret once encrypted. Enter smaller values, then save again.'};
     return {title: 'Not saved', text: 'A value does not match what the request asks for. Check the values, then save again.'};
   case 429: return {title: 'Too many requests', text: 'Wait a minute, then try again.'};
@@ -126,6 +129,7 @@ function input(name, field, required) {
   return element;
 }
 function properties() { return (operation.fields && operation.fields.properties) || {}; }
+function only() { return operation.verb === 'update' && !Object.keys(properties()).length; }
 async function start() {
   if (document.body.hasAttribute('` + otherLoginMarker + `')) { otherLogin(); return; }
   const result = await request(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
@@ -133,21 +137,20 @@ async function start() {
   document.getElementById('installation').textContent = operation.installation;
   const consumers = operation.consumers.map(consumer => consumer.kind + ' ' + consumer.name);
   const destinations = [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))].sort();
-  const only = operation.action === 'add-destinations';
-  const title = (only ? 'Add credential destinations for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
+  const title = (only() ? 'Add credential destinations for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
   document.getElementById('title').textContent = title; document.title = title;
-  document.getElementById('purpose').textContent = (only ?
-      'The credential ' + operation.secret + ' keeps its value. It will also be sent to ' + list(destinations) + ', for ' + list(consumers) + '.' :
+  document.getElementById('purpose').textContent = (only() ?
+      'The credential ' + operation.secret + ' keeps its value and the destinations it already has. It will also be sent to ' + list(destinations) + ', for ' + list(consumers) + '.' :
       list(consumers) + ' will send it to ' + list(destinations) + '.') +
     (operation.mode === 'commit' ? ' The change is put into a pull request and takes effect once that pull request is merged.' : ' It takes effect as soon as you save.');
-  document.getElementById('approve-text').textContent = (only ? 'Also send it to ' : 'Send it to ') + list(destinations) + '.';
+  document.getElementById('approve-text').textContent = (only() ? 'Also send it to ' : 'Send it to ') + list(destinations) + '.';
   fact(facts, 'Used by', consumers);
-  fact(facts, only ? 'Also sent to' : 'Sent to', destinations);
+  fact(facts, only() ? 'Also sent to' : 'Sent to', destinations);
   fact(facts, 'Installation', [operation.installation + ' · ' + operation.namespace]);
-  if (operation.action === 'replace') fact(facts, 'Replaces', ['Every value the credential holds now.']);
+  if (operation.verb === 'update' && !only()) fact(facts, 'Replaces', ['Every value the credential holds now. Where it is already sent stays as it is.']);
   if (operation.description) fact(facts, 'Note', [operation.description]);
   fact(details, 'Secret', [operation.secret + ' in ' + operation.namespace]);
-  fact(details, 'Saved as', [only ? (operation.mode === 'commit' ? 'A change to the namespace\'s destination list for a pull request' : 'A change to the namespace\'s destination list') :
+  fact(details, 'Saved as', [only() ? (operation.mode === 'commit' ? 'A change to the namespace\'s destination list for a pull request' : 'A change to the namespace\'s destination list') :
     operation.mode === 'commit' ? 'An encrypted file for a pull request' : 'A Secret written to the cluster with your sign-in']);
   fact(details, 'Request', [operation.id]);
   fact(details, 'Requested by', [operation.manager]);
@@ -159,7 +162,7 @@ async function start() {
   if (operation.state === 'cancelled') { confirmation.hidden = true; show('neutral', 'This request was cancelled', 'Nothing was saved. ' + startAgain); return; }
   if (operation.state !== 'pending') { show('danger', 'An earlier save of this request did not finish', startAgain); return; }
   const required = (operation.fields && operation.fields.required) || [];
-  if (only) { fields.hidden = true; save.textContent = 'Allow destination'; }
+  if (only()) { fields.hidden = true; save.textContent = 'Add destinations'; }
   for (const [name, field] of Object.entries(properties())) {
     const element = input(name, field, required.includes(name));
     const box = document.createElement('div'); box.className = element.type === 'checkbox' ? 'field check' : 'field';
@@ -185,7 +188,8 @@ form.addEventListener('submit', async event => {
       if (field.type === 'file') {
         if (element.files.length) {
           if (element.files[0].size > 65536) { show('danger', 'Not saved', 'The file is larger than 64 KiB.'); message.focus(); return; }
-          values[name] = await element.files[0].text();
+          try { values[name] = new TextDecoder('utf-8', {fatal: true}).decode(await element.files[0].arrayBuffer()); }
+          catch { show('danger', 'Not saved', 'The file is not text: only UTF-8 text files can be entered here.'); message.focus(); return; }
         }
       } else if (field.type === 'boolean') values[name] = element.checked;
       else if (element.value !== '') values[name] = element.value;
@@ -193,12 +197,12 @@ form.addEventListener('submit', async event => {
     fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (result.state === 'complete' && operation.action === 'add-destinations') { saved(); show('success', 'Destinations added', operation.mode === 'commit' ? 'The destination list change is ready for a pull request. You can close this window.' : 'The destinations were added to the namespace\'s list. You can close this window.'); finish(); }
+    if (result.state === 'complete' && only()) { saved(); show('success', 'Destinations added', operation.mode === 'commit' ? 'The destination list change is ready for a pull request. You can close this window.' : 'The destinations were added to the namespace\'s list. You can close this window.'); finish(); }
     else if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
     else if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
-  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = operation.action === 'add-destinations' ? 'Allow destination' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
+  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = only() ? 'Add destinations' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
   clear();

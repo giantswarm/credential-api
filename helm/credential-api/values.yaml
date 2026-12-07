@@ -12,13 +12,10 @@ credentialOrigin: ""
 audience: credential-api
 # The namespaces credential-api serves, a LabelSelector on the Namespace's labels: it opens
 # operations and lists credentials only there (kubernetes.io/metadata.name selects a namespace by
-# name). Required, and it must not select every namespace.
+# name). Required and not empty; credential-api cannot tell a selector that matches nearly every
+# namespace from a narrow one, so choose a label only the platform sets.
 # -- (object) Required Kubernetes LabelSelector for served namespaces.
-namespaceSelector: null  # @schema anyOf: [{type: "null"}, {$ref: "$k8s/_definitions.json#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector"}]
-# The ConfigMap in each served namespace that holds where each credential may be sent. The platform
-# creates it; credential-api only changes the key of the Secret a person saves, and refuses a save
-# in a namespace without it.
-destinationList: credential-destinations  # @schema pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
+namespaceSelector: null  # @schema anyOf: [{type: "null"}, {type: object, additionalProperties: false, minProperties: 1, properties: {matchLabels: {type: object, additionalProperties: {type: string}}, matchExpressions: {type: array, items: {type: object, additionalProperties: false, required: [key, operator], properties: {key: {type: string, minLength: 1}, operator: {enum: [In, NotIn, Exists, DoesNotExist]}, values: {type: array, items: {type: string}}}}}}}]
 operationCapacity: 256
 # Commit mode encrypts a secret for a pull request the manager opens. recipients are the age public
 # keys it may encrypt for, today the installation's SOPS key, two during a rotation. Empty refuses

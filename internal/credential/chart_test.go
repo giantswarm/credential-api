@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 // renderChart runs helm template on the chart with the CI values and extra arguments, and
@@ -150,14 +152,16 @@ func chartService(t *testing.T, objects map[string]*unstructured.Unstructured) C
 	return rendered.Service
 }
 
-func TestChartRendersTheServedNamespacesAndTheDestinationList(t *testing.T) {
-	objects, output, err := renderChart(t, "--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`, "--set", "destinationList=allowed-destinations")
+func TestChartRendersTheServedNamespacesAndTheFixedDestinationList(t *testing.T) {
+	objects, output, err := renderChart(t, "--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`)
 	require.NoError(t, err, output)
 	configuration := chartService(t, objects)
 	namespaces, err := newServedNamespaces(configuration.NamespaceSelector)
 	require.NoError(t, err)
 	require.Equal(t, "served.example.test/credentials=true", namespaces.selector.String())
-	require.Equal(t, "allowed-destinations", configuration.DestinationList)
+	raw, _, err := unstructured.NestedString(objects["ConfigMap/credential-api-config"].Object, "data", "config.json")
+	require.NoError(t, err)
+	require.NotContains(t, raw, "destinationList", "the list's name is fixed")
 	rules, _, err := unstructured.NestedSlice(objects["ClusterRole/agent-platform-credential-api-credential-api"].Object, "rules")
 	require.NoError(t, err)
 	var lists []any
@@ -166,22 +170,38 @@ func TestChartRendersTheServedNamespacesAndTheDestinationList(t *testing.T) {
 			require.Nil(t, lists, "one ConfigMap rule")
 			lists = []any{rule}
 			names, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resourceNames")
-			require.Equal(t, []string{"allowed-destinations"}, names)
+			require.Equal(t, []string{destinations.ConfigMapName}, names)
 			verbs, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "verbs")
 			require.ElementsMatch(t, []string{"get", "update"}, verbs, "credential-api never creates a list")
 		}
 	}
 	require.NotNil(t, lists)
 
-	for name, arguments := range map[string][]string{
-		"without a selector":   {"--set", "namespaceSelector=null"},
-		"with an empty one":    {"--set-json", "namespaceSelector={}"},
-		"with a string":        {"--set-json", `namespaceSelector="served"`},
-		"with an invalid list": {"--set", "destinationList=Not_A_Name"},
+	objects, output, err = renderChart(t, "--set-json", `namespaceSelector={"matchExpressions":[{"key":"served.example.test/credentials","operator":"Exists"}]}`)
+	require.NoError(t, err, output)
+	namespaces, err = newServedNamespaces(chartService(t, objects).NamespaceSelector)
+	require.NoError(t, err)
+	require.Equal(t, "served.example.test/credentials", namespaces.selector.String(), "matchExpressions alone select")
+
+	for name, test := range map[string]struct {
+		arguments []string
+		output    string
+	}{
+		"without a selector":          {arguments: []string{"--set", "namespaceSelector=null"}, output: "namespaceSelector is required"},
+		"with an empty one":           {arguments: []string{"--set-json", "namespaceSelector={}"}},
+		"with a string":               {arguments: []string{"--set-json", `namespaceSelector="served"`}},
+		"with empty matchLabels":      {arguments: []string{"--set-json", `namespaceSelector={"matchLabels":{}}`}, output: "needs matchLabels or matchExpressions"},
+		"with empty matchExpressions": {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[]}`}, output: "needs matchLabels or matchExpressions"},
+		"with an unknown key":         {arguments: []string{"--set-json", `namespaceSelector={"matchLabels":{"a":"b"},"matchFields":{"a":"b"}}`}, output: "matchFields"},
+		"with an unknown operator":    {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[{"key":"a","operator":"Matches"}]}`}},
+		"without an operator":         {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[{"key":"a"}]}`}},
+		"with an empty key":           {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[{"key":"","operator":"Exists"}]}`}},
+		"with a destination list":     {arguments: []string{"--set", "destinationList=allowed-destinations"}, output: "destinationList"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, output, err := renderChart(t, arguments...)
+			_, output, err := renderChart(t, test.arguments...)
 			require.Error(t, err, output)
+			require.Contains(t, output, test.output)
 		})
 	}
 }

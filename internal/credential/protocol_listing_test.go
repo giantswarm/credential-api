@@ -10,6 +10,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 func (f *protocolFixture) signInForListing(t *testing.T, client *http.Client, namespace, subject string) (int, []byte) {
@@ -31,6 +33,24 @@ func (f *protocolFixture) listCredentials(t *testing.T, client *http.Client, nam
 	return status, listing
 }
 
+// listingProblem is the problem details of a refused listing.
+func (f *protocolFixture) listingProblem(t *testing.T, client *http.Client, namespace string) map[string]any {
+	t.Helper()
+	status, body, headers := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/api/v1/namespaces/"+namespace+"/credentials", nil, readHeaders)
+	require.GreaterOrEqual(t, status, http.StatusBadRequest, string(body))
+	require.Equal(t, "application/problem+json", headers.Get("Content-Type"))
+	var problem map[string]any
+	require.NoError(t, json.Unmarshal(body, &problem), string(body))
+	return problem
+}
+
+func notServed(t *testing.T, problem map[string]any) {
+	t.Helper()
+	require.Equal(t, namespaceNotServedType, problem["type"], problem)
+	require.Equal(t, "Namespace not served", problem["title"])
+	require.InDelta(t, http.StatusForbidden, problem["status"], 0)
+}
+
 // bindViewer lets subject list credentials in namespace through a RoleBinding of the viewer role.
 func (f *protocolFixture) bindViewer(t *testing.T, namespace, subject string) {
 	t.Helper()
@@ -44,7 +64,7 @@ func TestCredentialListing(t *testing.T) {
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
 	f.servedNamespace(t, "listing", true, "models")
 	f.bindViewer(t, "listing", "viewer")
-	list, err := f.admin.CoreV1().ConfigMaps("listing").Get(t.Context(), defaultDestinationList, metav1.GetOptions{})
+	list, err := f.admin.CoreV1().ConfigMaps("listing").Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{})
 	require.NoError(t, err)
 	list.Data = map[string]string{"registered-by-the-platform": "opaque:one,https://api.example.test", "no-destination": ""} // #nosec G101 -- Secret names, not values.
 	_, err = f.admin.CoreV1().ConfigMaps("listing").Update(t.Context(), list, metav1.UpdateOptions{})
@@ -80,7 +100,7 @@ func TestCredentialListing(t *testing.T) {
 		defer f.requestsMu.Unlock()
 		for _, request := range f.requests[before:] {
 			require.NotContains(t, request, "/secrets", "listing reads no Secret")
-			if request[:4] == "GET " && request != "GET /api/v1/namespaces/listing" && request != "GET /api/v1/namespaces/listing/configmaps/"+defaultDestinationList {
+			if request[:4] == "GET " && request != "GET /api/v1/namespaces/listing" && request != "GET /api/v1/namespaces/listing/configmaps/"+destinations.ConfigMapName {
 				require.Contains(t, request, "/agent-platform-credential-api/", "listing reads the namespace and its list, nothing else: %s", request)
 			}
 		}
@@ -118,12 +138,29 @@ func TestCredentialListing(t *testing.T) {
 		f.signInForListing(t, client, "unselected", "viewer")
 		require.Eventually(t, func() bool {
 			status, _ := f.listCredentials(t, client, "unselected")
-			return status == http.StatusNotFound
+			return status == http.StatusForbidden
 		}, 5*time.Second, 50*time.Millisecond, "a viewer there still sees nothing")
+		notServed(t, f.listingProblem(t, client, "unselected"))
 		status, _ := f.listCredentials(t, client, "managers")
 		require.Equal(t, http.StatusForbidden, status, "access is reviewed before the namespace is read")
 		_, err = f.service.ListCredentials(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "viewer"}, f.idp.token(t, "viewer", ""), "Not_A_Namespace")
 		require.ErrorIs(t, err, errMalformedRequest)
+	})
+
+	t.Run("a missing or deleted namespace is not served", func(t *testing.T) {
+		_, err := f.admin.RbacV1().ClusterRoleBindings().Create(t.Context(), &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "everywhere-viewer"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: viewerRole}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:everywhere"}}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		f.servedNamespace(t, "listing-deleted", true)
+		require.NoError(t, f.admin.CoreV1().Namespaces().Delete(t.Context(), "listing-deleted", metav1.DeleteOptions{}))
+		for _, namespace := range []string{"listing-missing", "listing-deleted"} {
+			client := f.client(t)
+			f.signInForListing(t, client, namespace, "everywhere")
+			require.Eventually(t, func() bool {
+				status, _ := f.listCredentials(t, client, namespace)
+				return status == http.StatusForbidden
+			}, 5*time.Second, 50*time.Millisecond, namespace)
+			notServed(t, f.listingProblem(t, client, namespace))
+		}
 	})
 
 	t.Run("a served namespace without its list has no entries", func(t *testing.T) {

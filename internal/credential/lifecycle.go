@@ -26,9 +26,10 @@ func (o *Operation) stateAt(now time.Time) string {
 	return o.State
 }
 
-// stalled reports whether a claimed write has outlived its budget without an outcome.
+// stalled reports whether a claimed write has outlived its budget without an outcome. A write
+// with its receipt has one: finishing it needs no second write.
 func (o *Operation) stalled(now time.Time) bool {
-	return o.State == saving && now.Sub(o.SavingSince) > writeBudget
+	return o.State == saving && o.WriteResourceVersion == "" && now.Sub(o.SavingSince) > writeBudget
 }
 
 // abandoned reports whether a claimed write has outlived the whole save, so no replica can still

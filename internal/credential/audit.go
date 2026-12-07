@@ -43,10 +43,12 @@ type audit struct {
 	At        time.Time `json:"at"`
 	Person    Person    `json:"person"`
 	Manager   string    `json:"manager"`
-	Namespace string    `json:"namespace"`
-	Name      string    `json:"name"`
-	Mode      string    `json:"mode"`
-	Outcome   outcome   `json:"outcome"`
+	// ManagerUID tells a recreated ServiceAccount from the one it replaced.
+	ManagerUID string  `json:"managerUid,omitempty"`
+	Namespace  string  `json:"namespace"`
+	Name       string  `json:"name"`
+	Mode       string  `json:"mode"`
+	Outcome    outcome `json:"outcome"`
 	// Step names the browser step a refusal answered; records of a claimed write have none.
 	Step string `json:"step,omitempty"`
 }
@@ -81,7 +83,7 @@ func statusReason(err error) string {
 }
 
 func eventFor(operation *Operation, person Person, outcome outcome) audit {
-	return audit{Operation: operation.ID, At: time.Now(), Person: person, Manager: operation.Manager, Namespace: operation.Namespace, Name: operation.name(), Mode: operation.Mode, Outcome: outcome}
+	return audit{Operation: operation.ID, At: time.Now(), Person: person, Manager: operation.Manager, ManagerUID: operation.ManagerUID, Namespace: operation.Namespace, Name: operation.name(), Mode: operation.Mode, Outcome: outcome}
 }
 
 // logEvent writes an event that needs no audit record.
@@ -98,8 +100,8 @@ func (s *Service) record(ctx context.Context, operation *Operation, person Perso
 
 // refuseManager logs a refused manager call. request is nil when the refusal came before the
 // request was read.
-func refuseManager(manager string, request *Create, err error) {
-	entry := audit{At: time.Now(), Manager: manager, Outcome: outcomeRefusedManager}
+func refuseManager(manager Manager, request *Create, err error) {
+	entry := audit{At: time.Now(), Manager: manager.Username, ManagerUID: manager.UID, Outcome: outcomeRefusedManager}
 	if request != nil {
 		entry.Person, entry.Namespace, entry.Name, entry.Mode = request.Person, request.Namespace, request.Secret, request.Mode
 	}
@@ -125,7 +127,7 @@ func (s *Service) refuse(ctx context.Context, operation *Operation, id string, p
 
 // logAudit writes the event; reason is set only for refusals.
 func logAudit(entry audit, reason string) {
-	attributes := []any{"operation", entry.Operation, "outcome", string(entry.Outcome), "person_issuer", entry.Person.Issuer, "person_subject", entry.Person.Subject, "manager", entry.Manager, "namespace", entry.Namespace, "secret", entry.Name, "mode", entry.Mode}
+	attributes := []any{"operation", entry.Operation, "outcome", string(entry.Outcome), "person_issuer", entry.Person.Issuer, "person_subject", entry.Person.Subject, "manager", entry.Manager, "manager_uid", entry.ManagerUID, "namespace", entry.Namespace, "secret", entry.Name, "mode", entry.Mode}
 	if entry.Step != "" {
 		attributes = append(attributes, "step", entry.Step)
 	}

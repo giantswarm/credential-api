@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,16 +23,21 @@ import (
 var ErrNotFound = errors.New("credential-api: not found")
 
 // ErrNamespaceNotServed is the refusal of an operation in a namespace the installation's namespace
-// selector does not select.
+// selector does not select, that does not exist or that is being deleted.
 var ErrNamespaceNotServed = errors.New("credential-api: namespace not served")
 
 // ErrDestinationListMissing is the refusal of an operation in a served namespace without its
 // destination list, which the platform must create first.
 var ErrDestinationListMissing = errors.New("credential-api: destination list missing")
 
+// ErrDestinationListFull is the refusal of a save whose entry, or the namespace's list, would
+// exceed its size limit.
+var ErrDestinationListFull = errors.New("credential-api: destination list full")
+
 const (
 	namespaceNotServedType     = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"
 	destinationListMissingType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-missing"
+	destinationListFullType    = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-full"
 )
 
 // Error is a refusal, from the API's RFC 9457 problem details. Type is empty for about:blank.
@@ -43,8 +49,7 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("credential-api: %d: %s", e.Status, e.Detail) }
 
-// Is makes a 404 match ErrNotFound, the problem type of an unserved namespace match
-// ErrNamespaceNotServed and that of a missing destination list ErrDestinationListMissing.
+// Is makes a 404 match ErrNotFound and each problem type credential-api defines match its error.
 func (e *Error) Is(target error) bool {
 	switch target {
 	case ErrNotFound:
@@ -53,6 +58,8 @@ func (e *Error) Is(target error) bool {
 		return e.Type == namespaceNotServedType
 	case ErrDestinationListMissing:
 		return e.Type == destinationListMissingType
+	case ErrDestinationListFull:
+		return e.Type == destinationListFullType
 	}
 	return false
 }
@@ -104,14 +111,14 @@ func (c *Client) Open(ctx context.Context, request Request) (Status, error) {
 	if err != nil {
 		return status, fmt.Errorf("credential-api: encode request: %w", err)
 	}
-	err = c.do(ctx, http.MethodPost, "/v1/operations", body, http.StatusCreated, &status, "")
+	err = c.do(ctx, http.MethodPost, "/v1/operations", body, []int{http.StatusCreated, http.StatusOK}, &status, "")
 	return status, err
 }
 
 // Status reads an operation the manager opened.
 func (c *Client) Status(ctx context.Context, id string) (Status, error) {
 	var status Status
-	err := c.do(ctx, http.MethodGet, operationPath(id), nil, http.StatusOK, &status, "")
+	err := c.do(ctx, http.MethodGet, operationPath(id), nil, []int{http.StatusOK}, &status, "")
 	return status, err
 }
 
@@ -119,7 +126,7 @@ func (c *Client) Status(ctx context.Context, id string) (Status, error) {
 // to commit, with its strong ETag. It may be fetched again until AcknowledgeFile or expiry.
 func (c *Client) FetchFile(ctx context.Context, id string) (*File, error) {
 	var file File
-	err := c.do(ctx, http.MethodGet, operationPath(id)+"/file", nil, http.StatusOK, &file, "")
+	err := c.do(ctx, http.MethodGet, operationPath(id)+"/file", nil, []int{http.StatusOK}, &file, "")
 	if err != nil {
 		return nil, err
 	}
@@ -139,13 +146,13 @@ type File struct {
 // request is open. etag must identify the file used in that pull request. The file is deleted;
 // acknowledging the same file again succeeds. A stale ETag returns HTTP 412.
 func (c *Client) AcknowledgeFile(ctx context.Context, id, etag string) error {
-	return c.do(ctx, http.MethodDelete, operationPath(id)+"/file", nil, http.StatusNoContent, nil, etag)
+	return c.do(ctx, http.MethodDelete, operationPath(id)+"/file", nil, []int{http.StatusNoContent}, nil, etag)
 }
 
 func operationPath(id string) string { return "/v1/operations/" + url.PathEscape(id) }
 
 // do sends one request. responseBody is a *File for ciphertext and its ETag, a JSON value, or nil.
-func (c *Client) do(ctx context.Context, method, path string, body []byte, expectedStatus int, responseBody any, ifMatch string) error {
+func (c *Client) do(ctx context.Context, method, path string, body []byte, expected []int, responseBody any, ifMatch string) error {
 	token, err := c.tokenSource(ctx)
 	if err != nil {
 		return err
@@ -177,7 +184,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, expec
 	if len(raw) > maxResponse {
 		return fmt.Errorf("credential-api: response above %d bytes", maxResponse)
 	}
-	if response.StatusCode != expectedStatus {
+	if !slices.Contains(expected, response.StatusCode) {
 		var problem struct {
 			Type   string `json:"type"`
 			Detail string `json:"detail"`

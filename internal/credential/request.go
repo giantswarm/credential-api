@@ -11,11 +11,11 @@ import (
 const (
 	modeApply  = "apply"
 	modeCommit = "commit"
-	// actionCreate creates a new Secret, actionReplace writes new values over an existing one and
-	// actionAddDestinations only adds destinations to an existing Secret's entry.
-	actionCreate          = "create"
-	actionReplace         = "replace"
-	actionAddDestinations = "add-destinations"
+	// verbCreate and verbUpdate are the Kubernetes verbs the person needs on the Secret: create
+	// writes a new Secret, update writes new values over an existing one or, with no fields, only
+	// adds destinations to its entry.
+	verbCreate = "create"
+	verbUpdate = "update"
 	// suffixLength random characters and a dash follow a new credential's stem, which leaves the
 	// stem maxStem of a Secret name's 253.
 	suffixLength = 5
@@ -25,11 +25,15 @@ const (
 	suffixAlphabet = "bcdfghjklmnpqrstvwxz2456789"
 )
 
-func (c Create) createsSecret() bool { return c.Action == actionCreate }
+func (c Create) createsSecret() bool { return c.Verb == verbCreate }
 
-func (c Create) replacesSecret() bool { return c.Action == actionReplace }
+// replacesSecret is an update that writes values.
+func (c Create) replacesSecret() bool { return c.Verb == verbUpdate && !c.addsDestinations() }
 
-func (c Create) addsDestinations() bool { return c.Action == actionAddDestinations }
+// addsDestinations is an update without fields: it keeps the Secret's value.
+func (c Create) addsDestinations() bool {
+	return c.Verb == verbUpdate && reflect.ValueOf(c.Fields).IsZero()
+}
 
 // secretName is the Secret an operation for the request writes: a new credential's stem followed
 // by a random suffix, so nothing can name the credential before its save, or the existing Secret.
@@ -89,16 +93,12 @@ func validateCreate(request Create) error {
 	if request.Actor != nil && (!validIssuer(request.Actor.Issuer) || request.Actor.Subject == "" || len(request.Actor.Subject) > 512) {
 		return errMalformedRequest
 	}
-	switch request.Action {
-	case actionCreate:
+	switch request.Verb {
+	case verbCreate:
 		if len(request.Secret) > maxStem {
 			return errMalformedRequest
 		}
-	case actionReplace:
-	case actionAddDestinations:
-		if !reflect.ValueOf(request.Fields).IsZero() {
-			return errMalformedRequest
-		}
+	case verbUpdate:
 	default:
 		return errMalformedRequest
 	}

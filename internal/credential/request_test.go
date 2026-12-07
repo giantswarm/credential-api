@@ -11,7 +11,7 @@ import (
 
 func validRequest() Create {
 	return Create{ // #nosec G101 -- Secret names, not credentials.
-		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply, Action: actionCreate,
+		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply, Verb: verbCreate,
 		Fields:    Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true}}, Required: []string{"key"}},
 		Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}}},
 	}
@@ -30,10 +30,10 @@ func TestSecretNameAddsARandomSuffixOnlyToANewCredential(t *testing.T) {
 		names[name] = true
 	}
 	require.Greater(t, len(names), 60, "every operation draws its own suffix")
-	request.Action = actionReplace
-	require.Equal(t, request.Secret, secretName(request), "a replacement names the existing Secret")
-	request.Action = actionAddDestinations
-	require.Equal(t, request.Secret, secretName(request), "allowing destinations names the existing Secret")
+	request.Verb = verbUpdate
+	require.Equal(t, request.Secret, secretName(request), "an update names the existing Secret")
+	request.Fields = Fields{}
+	require.Equal(t, request.Secret, secretName(request), "adding destinations names the existing Secret")
 }
 
 func TestValidateCreateBoundsTheStemOfANewCredential(t *testing.T) {
@@ -43,17 +43,17 @@ func TestValidateCreateBoundsTheStemOfANewCredential(t *testing.T) {
 	require.Len(t, secretName(request), validation.DNS1123SubdomainMaxLength)
 	request.Secret += "a"
 	require.ErrorIs(t, validateCreate(request), errMalformedRequest)
-	request.Action = actionReplace
+	request.Verb = verbUpdate
 	require.NoError(t, validateCreate(request), "an existing Secret keeps its full name")
 	request.Secret = "Not_A_Secret"
 	require.ErrorIs(t, validateCreate(request), errMalformedRequest)
 }
 
-func TestValidateCreateTakesTheActionEnum(t *testing.T) {
-	for action, valid := range map[string]bool{actionCreate: true, actionReplace: true, actionAddDestinations: false, "": false, "Enter": false, "destinationsOnly": false} {
-		t.Run(action, func(t *testing.T) {
+func TestValidateCreateTakesTheVerbEnum(t *testing.T) {
+	for verb, valid := range map[string]bool{verbCreate: true, verbUpdate: true, "replace": false, "add-destinations": false, "patch": false, "": false, "Create": false} {
+		t.Run(verb, func(t *testing.T) {
 			request := validRequest()
-			request.Action = action
+			request.Verb = verb
 			if valid {
 				require.NoError(t, validateCreate(request))
 			} else {
@@ -63,11 +63,15 @@ func TestValidateCreateTakesTheActionEnum(t *testing.T) {
 	}
 }
 
-func TestValidateCreateTakesNoFieldsWhenOnlyAllowingDestinations(t *testing.T) {
+func TestUpdateWithoutFieldsOnlyAddsDestinations(t *testing.T) {
 	request := validRequest()
-	request.Action = actionAddDestinations
-	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "no value is asked for")
+	request.Verb = verbUpdate
+	require.True(t, request.replacesSecret())
+	require.False(t, request.addsDestinations())
+	require.False(t, request.createsSecret())
 	request.Fields = Fields{}
+	require.False(t, request.replacesSecret())
+	require.True(t, request.addsDestinations())
 	require.NoError(t, validateCreate(request))
 	request.Consumers = nil
 	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "the destinations to add are required")
@@ -114,7 +118,7 @@ func TestValidateCreateTreatsDestinationsAsOpaquePrintableASCII(t *testing.T) {
 }
 
 func TestSaveValuesTakesNoneWhenOnlyAllowingDestinations(t *testing.T) {
-	operation := &Operation{Create: Create{Action: actionAddDestinations}}
+	operation := &Operation{Create: Create{Verb: verbUpdate}}
 	data, err := saveValues(operation, nil)
 	require.NoError(t, err)
 	require.Nil(t, data)

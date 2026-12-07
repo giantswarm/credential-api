@@ -14,8 +14,9 @@ import (
 // the person; errors come back classified, with errOutcomeUncertain only when the write may have
 // happened.
 //
-// The credential's entry in the namespace's destination list is written first, as credential-api,
-// so the Secret never exists with a destination the list does not hold.
+// The Secret is written first and the credential's entry in the namespace's destination list after
+// it, as credential-api, when the save finishes: a value never has a destination it was not
+// confirmed for, and a lost entry write leaves a value that is refused, not exposed.
 type secretWrite struct {
 	operation *Operation
 	authz     authorizer.Authorizer
@@ -80,7 +81,7 @@ func (w *secretWrite) pin(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", writeError(err)
 		}
-		return "", errOperationChanged
+		return "", refused(errSecretMissing, "Secret to update does not exist")
 	}
 	prepared, err := w.secrets.Update(ctx, w.secret(nil), metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 	if err != nil {
@@ -92,10 +93,14 @@ func (w *secretWrite) pin(ctx context.Context) (string, error) {
 	return prepared.ResourceVersion, nil
 }
 
-// check dry-runs the write.
+// check dry-runs the write, and refuses before it a value whose entry would not fit the list, so
+// no Secret is written that its entry cannot follow.
 func (w *secretWrite) check(ctx context.Context, data map[string][]byte) error {
 	secret, err := w.pinned(data)
 	if err != nil {
+		return err
+	}
+	if err := w.lists.fits(ctx, w.operation); err != nil {
 		return err
 	}
 	if w.operation.replacesSecret() {
@@ -109,18 +114,13 @@ func (w *secretWrite) check(ctx context.Context, data map[string][]byte) error {
 	return nil
 }
 
-// write writes the credential's list entry, then the Secret, and returns the Secret's resource
-// version as the receipt. A refused list write leaves the Secret unwritten.
+// write writes the Secret and returns its resource version as the receipt. The save's finish adds
+// the destinations to the credential's entry.
 func (w *secretWrite) write(ctx context.Context, data map[string][]byte) (string, error) {
 	secret, err := w.pinned(data)
 	if err != nil {
 		return "", err
 	}
-	entry, _, err := w.lists.writeEntry(ctx, w.operation)
-	if err != nil {
-		return "", err
-	}
-	w.operation.Destinations = entry
 	var written *corev1.Secret
 	if w.operation.replacesSecret() {
 		written, err = w.secrets.Update(ctx, secret, metav1.UpdateOptions{})
@@ -154,19 +154,35 @@ func (w *secretWrite) secret(data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.operation.name(), Namespace: w.operation.Namespace, Annotations: annotations}, Type: corev1.SecretTypeOpaque, Data: data}
 }
 
-// destinationWrite only allows new destinations for a Secret the person may update: it keeps the
-// value, reads nothing of the Secret and writes only the credential's list entry, as
+// destinationWrite only adds destinations for an existing Secret the person may update: it keeps
+// the value, reads nothing of the Secret and writes only the credential's list entry, as
 // credential-api, after the person's own save.
 type destinationWrite struct {
 	*secretWrite
 }
 
 func (w *destinationWrite) prepareConfirmation(ctx context.Context) (bool, error) {
-	return false, w.review(ctx, "update")
+	return false, w.existing(ctx)
 }
 
 func (w *destinationWrite) check(ctx context.Context, _ map[string][]byte) error {
-	return w.review(ctx, "update")
+	return w.existing(ctx)
+}
+
+// existing checks that the person may update the Secret and that it exists, with an update dry run
+// that sends no value and reads none: a missing Secret answers NotFound.
+func (w *secretWrite) existing(ctx context.Context) error {
+	if err := w.review(ctx, "update"); err != nil {
+		return err
+	}
+	_, err := w.secrets.Update(ctx, w.secret(nil), metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
+	if apierrors.IsNotFound(err) {
+		return refused(errSecretMissing, "Secret to update does not exist")
+	}
+	if err != nil {
+		return writeError(err)
+	}
+	return nil
 }
 
 // write returns the list's resource version as the receipt.

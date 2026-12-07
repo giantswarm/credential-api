@@ -13,11 +13,11 @@ _Avoid_: User, which denotes a person in authorization protocols.
 
 **Destination**: A recipient allowed by the platform's credential policy, an opaque string of printable ASCII whose form the platform chooses; credential-api stores and shows it as given. It is distinct from an OAuth resource indicator, token audience or issuer identifier.
 
-**Destination list**: The value-less ConfigMap in a served namespace that holds every credential entry. The platform creates it; credential-api changes only the entry of the Secret a person saves.
+**Destination list**: The value-less ConfigMap `credential-destinations` in a served namespace that holds every credential entry. The platform creates it; credential-api only adds to the entry of the Secret a person saves and never removes a destination.
 
 **Credential listing**: The destination list's credential entries. It contains no values, consumers or runtime usage history.
 
-**Operation**: One person's request to create a credential for named consumers (`create`), replace its values (`replace`), or add destinations to its list entry without changing values (`add-destinations`). These are application actions, not MCP elicitation responses.
+**Operation**: One person's request to create a credential for named consumers (verb `create`) or to update it (verb `update`): write new values, or, without fields, keep its value and only add destinations to its list entry. The verb is the Kubernetes verb the person needs on the Secret.
 
 **Confirmation**: The step that shows the intended Secret, consumers and destinations for the person's approval. The confirmation response supplies those details; fetching it does not approve or save the operation.
 

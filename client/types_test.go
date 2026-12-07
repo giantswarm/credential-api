@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func TestRequestEncodesTheActionAndTheContentVocabulary(t *testing.T) {
+func TestRequestEncodesTheVerbAndTheContentVocabulary(t *testing.T) {
 	request := Request{
-		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "key", Mode: ModeApply, Action: ActionCreate,
+		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "key", Mode: ModeApply, Verb: VerbCreate,
 		Fields: Fields{Type: "object", Properties: map[string]Field{"key": {
 			Type: "file", WriteOnly: true, ContentMediaType: MediaTypeJSON,
 		}}, Required: []string{"key"}},
@@ -21,10 +21,10 @@ func TestRequestEncodesTheActionAndTheContentVocabulary(t *testing.T) {
 	if err := json.Unmarshal(encoded, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if sent["action"] != "create" {
-		t.Fatalf("action = %v", sent["action"])
+	if sent["verb"] != "create" {
+		t.Fatalf("verb = %v", sent["verb"])
 	}
-	for _, removed := range []string{"replace", "destinationsOnly", "organization"} {
+	for _, removed := range []string{"action", "replace", "destinationsOnly", "organization"} {
 		if _, found := sent[removed]; found {
 			t.Fatalf("%s is not part of the request", removed)
 		}

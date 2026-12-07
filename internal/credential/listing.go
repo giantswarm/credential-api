@@ -8,9 +8,10 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 const (
@@ -21,8 +22,7 @@ const (
 )
 
 var (
-	errListingDenied      = errors.New("your sign-in may not see this namespace's credentials; ask an admin of the namespace")
-	errNamespaceNotListed = errors.New("credentials are not listed in this namespace")
+	errListingDenied = errors.New("your sign-in may not see this namespace's credentials; ask an admin of the namespace")
 	// listingAccess is what a person's SelfSubjectAccessReview must allow in a namespace to see its
 	// credentials.
 	listingAccess = authorizer.AttributesRecord{Verb: "list", APIGroup: credentialGroup, APIVersion: credentialVersion, Resource: "credentials", ResourceRequest: true}
@@ -61,41 +61,26 @@ func (s *Service) listCredentials(ctx context.Context, token, namespace string) 
 	if err := review(ctx, caller.Authorizer(), listingAccess, namespace); err != nil {
 		return nil, err
 	}
-	if err := s.validateListingNamespace(ctx, namespace); err != nil {
+	if _, err := s.target(ctx, namespace); err != nil {
 		return nil, err
 	}
-	list, err := s.admin.CoreV1().ConfigMaps(namespace).Get(ctx, s.lists.name, metav1.GetOptions{})
 	result := &CredentialListing{Namespace: namespace, Entries: []CredentialEntry{}}
-	if apierrors.IsNotFound(err) {
+	list, err := s.lists.get(ctx, namespace)
+	if errors.Is(err, errDestinationListMissing) {
 		return result, nil
 	}
 	if err != nil {
-		return nil, refused(errDependencyUnavailable, "destination list read: "+statusReason(err))
+		return nil, err
 	}
 	for name, entry := range list.Data {
-		destinations := parseEntry(entry)
-		if destinations == nil {
-			destinations = []string{}
+		allowed := destinations.ParseEntry(entry)
+		if allowed == nil {
+			allowed = []string{}
 		}
-		result.Entries = append(result.Entries, CredentialEntry{Secret: name, Destinations: destinations})
+		result.Entries = append(result.Entries, CredentialEntry{Secret: name, Destinations: allowed})
 	}
 	slices.SortFunc(result.Entries, func(a, b CredentialEntry) int { return cmp.Compare(a.Secret, b.Secret) })
 	return result, nil
-}
-
-// validateListingNamespace refuses a namespace credential-api does not serve.
-func (s *Service) validateListingNamespace(ctx context.Context, name string) error {
-	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return errNamespaceNotListed
-	}
-	if err != nil {
-		return refused(errDependencyUnavailable, "namespace read: "+statusReason(err))
-	}
-	if !s.namespaces.serves(namespace) {
-		return errNamespaceNotListed
-	}
-	return nil
 }
 
 // review asks the API server whether the person may do access in namespace.

@@ -62,26 +62,26 @@ const (
 	ModeCommit = "commit"
 )
 
-// Actions describe credential-api operations, independently of MCP elicitation response actions.
+// Verbs are the Kubernetes verbs the person needs on the Secret. Both add the consumers'
+// destinations to the Secret's entry in the namespace's destination list; nothing removes one.
 const (
-	// ActionCreate creates a new Secret.
-	ActionCreate = "create"
-	// ActionReplace writes new values over an existing Secret.
-	ActionReplace = "replace"
-	// ActionAddDestinations adds destinations to an existing Secret's list entry without changing
-	// its values. Fields stays empty. The platform enforces the list's policy.
-	ActionAddDestinations = "add-destinations"
+	// VerbCreate writes a new Secret. Fields is required.
+	VerbCreate = "create"
+	// VerbUpdate writes new values over an existing Secret or, with empty Fields, keeps its value
+	// and only adds destinations.
+	VerbUpdate = "update"
 )
 
 // Request opens an operation. Opening the same RequestID again with the same request returns
 // the same operation.
 //
 // Namespace must be one the installation's namespace selector selects, and Kubernetes RBAC must
-// allow the manager create on credential.giantswarm.io operations there.
+// allow the manager create on credential.giantswarm.io operations there, for the name in Secret:
+// RBAC resourceNames can scope a manager to named Secrets.
 //
-// Secret is the name of the Secret. With ActionCreate it is a stem of at most 247 characters:
+// Secret is the name of the Secret. With VerbCreate it is a stem of at most 247 characters:
 // credential-api adds a dash and five random characters and returns the name in Status.Secret
-// once the operation is complete. ActionReplace and ActionAddDestinations name the existing Secret.
+// once the operation is complete. VerbUpdate names the existing Secret.
 type Request struct {
 	RequestID   string     `json:"requestId"`
 	Person      Person     `json:"person"`
@@ -89,7 +89,7 @@ type Request struct {
 	Namespace   string     `json:"namespace"`
 	Secret      string     `json:"secret"`
 	Mode        string     `json:"mode"`
-	Action      string     `json:"action"`
+	Verb        string     `json:"verb"`
 	Fields      Fields     `json:"fields,omitzero"`
 	Consumers   []Consumer `json:"consumers"`
 	Recipients  []string   `json:"recipients,omitempty"`
@@ -114,8 +114,9 @@ const (
 
 // Status is what a manager sees of an operation; it never holds a value. Secret and Destinations
 // are set once the operation is complete: the Secret's name and the credential's entry in the
-// namespace's destination list. In commit mode the manager commits that entry, under
-// the key Secret, with the encrypted file.
+// namespace's destination list, the confirmed destinations added to the entry the cluster held. In
+// commit mode the manager commits that entry under the Secret's name with the encrypted file, added
+// to the entry its repository holds, since another pending pull request may add to it too.
 type Status struct {
 	ID           string    `json:"id"`
 	State        string    `json:"state"`
