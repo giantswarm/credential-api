@@ -1,5 +1,37 @@
 # Upgrading the API and chart
 
+## From `client/v0.5.0`: value entry only
+
+**Breaking**: the manager request and status, the client module and the Helm values change together. credential-api carries no destinations: where a key may be sent is decided by Kubernetes RBAC on the objects that name it, so the `credential-destinations` lists and their policies go too. Upgrade the service, chart and manager clients as one change.
+
+What managers send now:
+
+| Previous contract (`client/v0.5.0`) | Current contract (`client/v0.6.0`) |
+| --- | --- |
+| `consumers[].destinations` | Removed; `consumers` carry `kind` and `name` only, shown as text |
+| `update` without `fields` adds destinations | Every request carries `fields` |
+| Status `destinations`: the list entry to commit | Removed |
+| `GET` and `DELETE /v1/operations/{id}/file`, `fileState` | The complete commit operation's status carries the encrypted file in `file`, for the opening manager, until the record expires an hour after `expiresAt`; nothing to acknowledge |
+| Problem types namespace not served, destination list missing and destination list full | Removed; every problem is `about:blank` |
+
+What credential-api writes and keeps now:
+
+| Previous | Current |
+| --- | --- |
+| Value-less list `credential-destinations` per namespace, updated on every save | Nothing; the Secret carries only the annotation `credential.giantswarm.io/operation` |
+| Annotation `credential.giantswarm.io/namespace-uid` and the chart's `credential-target` admission policy | Removed; the binding and the person's RBAC scope the write |
+| `namespaceSelector` | Removed; bind `credential-api:manager` with a RoleBinding in each namespace a manager may write credentials in, never cluster-wide |
+| Listing page and `GET /credentials/api/v1/namespaces/{namespace}/credentials`, ClusterRole `credential-api:viewer` | Removed |
+| Encrypted file in the Secret `credential-file-<id>` | Encrypted file in the operation's record ConfigMap, data key `file` |
+| Audit ConfigMaps, `auditCapacity`, `auditRetention` | The service log only, one structured event per outcome |
+
+The client module's Go API changes with it: `FetchFile`, `AcknowledgeFile`, `File`, `FileWaiting`, `FileAcknowledged`, `FileExpired`, `Status.FileState`, `Status.Destinations`, `Consumer.Destinations`, `Error.Type`, `ErrNamespaceNotServed`, `ErrDestinationListMissing` and `ErrDestinationListFull` are removed; `Status.File` is added. The `github.com/giantswarm/credential-api/destinations` module is removed.
+
+1. Drop the `credential-destinations` lists, their policies and their seeding from the platform.
+2. Replace any ClusterRoleBinding of `credential-api:manager` with RoleBindings in the namespaces each manager serves, and remove `namespaceSelector`, `auditCapacity` and `auditRetention` from the values and any binding of `credential-api:viewer`.
+3. Update managers: stop sending consumer destinations, send `fields` on every request, and in commit mode read `file` from `Status` and check its plaintext name and namespace against the request before committing it.
+4. Stop opening operations on the old service; finish or cancel pending ones and collect completed commit files with the old client before switching. Old operation records keep their file in a separate Secret the new service neither reads nor deletes: remove the `credential-file-*` Secrets and `credential.giantswarm.io/audit` ConfigMaps from credential-api's namespace after the switch.
+
 ## From `client/v0.4.0`: uploaded fields are JSON Schema strings
 
 A field the person uploads as a file is a JSON Schema 2020-12 string with
