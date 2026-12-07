@@ -17,7 +17,7 @@ _Avoid_: User, which denotes a person in authorization protocols.
 
 **Credential listing**: The destination list's credential entries. It contains no values, consumers or runtime usage history.
 
-**Operation**: One person's request to supply credential values for named consumers (action `enter` or `replace`), or to allow an existing credential new destinations (action `allow`).
+**Operation**: One person's request to create a credential for named consumers (`create`), replace its values (`replace`), or add destinations to its list entry without changing values (`add-destinations`). These are application actions, not MCP elicitation responses.
 
 **Confirmation**: The step that shows the intended Secret, consumers and destinations for the person's approval. The confirmation response supplies those details; fetching it does not approve or save the operation.
 

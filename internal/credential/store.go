@@ -144,7 +144,7 @@ func (s *Store) put(ctx context.Context, operation *Operation) error {
 func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, error) {
 	previous, err := s.read(ctx, operation.ID)
 	if err == nil {
-		if previous.Manager != operation.Manager || digest(previous.Create) != digest(operation.Create) {
+		if previous.Manager != operation.Manager || previous.ManagerUID != operation.ManagerUID || digest(previous.Create) != digest(operation.Create) {
 			return nil, errOperationChanged
 		}
 		if !previous.removable(time.Now()) {
@@ -189,7 +189,7 @@ func (s *Store) prepare(ctx context.Context, operation *Operation) (*Operation, 
 			if err != nil {
 				return nil, err
 			}
-			if stored.Manager != operation.Manager || digest(stored.Create) != digest(operation.Create) {
+			if stored.Manager != operation.Manager || stored.ManagerUID != operation.ManagerUID || digest(stored.Create) != digest(operation.Create) {
 				return nil, errOperationChanged
 			}
 			return stored, nil

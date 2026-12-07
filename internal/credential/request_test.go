@@ -11,7 +11,7 @@ import (
 
 func validRequest() Create {
 	return Create{ // #nosec G101 -- Secret names, not credentials.
-		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply, Action: actionEnter,
+		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply, Action: actionCreate,
 		Fields:    Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true}}, Required: []string{"key"}},
 		Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet", Destinations: []string{"provider:Anthropic"}}},
 	}
@@ -32,7 +32,7 @@ func TestSecretNameAddsARandomSuffixOnlyToANewCredential(t *testing.T) {
 	require.Greater(t, len(names), 60, "every operation draws its own suffix")
 	request.Action = actionReplace
 	require.Equal(t, request.Secret, secretName(request), "a replacement names the existing Secret")
-	request.Action = actionAllow
+	request.Action = actionAddDestinations
 	require.Equal(t, request.Secret, secretName(request), "allowing destinations names the existing Secret")
 }
 
@@ -50,7 +50,7 @@ func TestValidateCreateBoundsTheStemOfANewCredential(t *testing.T) {
 }
 
 func TestValidateCreateTakesTheActionEnum(t *testing.T) {
-	for action, valid := range map[string]bool{actionEnter: true, actionReplace: true, actionAllow: false, "": false, "Enter": false, "destinationsOnly": false} {
+	for action, valid := range map[string]bool{actionCreate: true, actionReplace: true, actionAddDestinations: false, "": false, "Enter": false, "destinationsOnly": false} {
 		t.Run(action, func(t *testing.T) {
 			request := validRequest()
 			request.Action = action
@@ -65,7 +65,7 @@ func TestValidateCreateTakesTheActionEnum(t *testing.T) {
 
 func TestValidateCreateTakesNoFieldsWhenOnlyAllowingDestinations(t *testing.T) {
 	request := validRequest()
-	request.Action = actionAllow
+	request.Action = actionAddDestinations
 	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "no value is asked for")
 	request.Fields = Fields{}
 	require.NoError(t, validateCreate(request))
@@ -114,7 +114,7 @@ func TestValidateCreateTreatsDestinationsAsOpaquePrintableASCII(t *testing.T) {
 }
 
 func TestSaveValuesTakesNoneWhenOnlyAllowingDestinations(t *testing.T) {
-	operation := &Operation{Create: Create{Action: actionAllow}}
+	operation := &Operation{Create: Create{Action: actionAddDestinations}}
 	data, err := saveValues(operation, nil)
 	require.NoError(t, err)
 	require.Nil(t, data)

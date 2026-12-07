@@ -40,13 +40,13 @@ func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite,
 // over.
 func (w *secretWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	verb := "create"
-	if w.operation.replaces() {
+	if w.operation.replacesSecret() {
 		verb = "update"
 	}
 	if err := w.review(ctx, verb); err != nil {
 		return false, err
 	}
-	if !w.operation.replaces() || w.operation.ExpectedVersion != "" {
+	if !w.operation.replacesSecret() || w.operation.ExpectedVersion != "" {
 		return false, nil
 	}
 	version, err := w.pin(ctx)
@@ -98,7 +98,7 @@ func (w *secretWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	if w.operation.replaces() {
+	if w.operation.replacesSecret() {
 		_, err = w.secrets.Update(ctx, secret, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 	} else {
 		_, err = w.secrets.Create(ctx, secret, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
@@ -116,13 +116,13 @@ func (w *secretWrite) write(ctx context.Context, data map[string][]byte) (string
 	if err != nil {
 		return "", err
 	}
-	entry, _, err := w.lists.allow(ctx, w.operation)
+	entry, _, err := w.lists.writeEntry(ctx, w.operation)
 	if err != nil {
 		return "", err
 	}
 	w.operation.Destinations = entry
 	var written *corev1.Secret
-	if w.operation.replaces() {
+	if w.operation.replacesSecret() {
 		written, err = w.secrets.Update(ctx, secret, metav1.UpdateOptions{})
 	} else {
 		written, err = w.secrets.Create(ctx, secret, metav1.CreateOptions{})
@@ -137,7 +137,7 @@ func (w *secretWrite) write(ctx context.Context, data map[string][]byte) (string
 // Secret since the confirmation conflicts.
 func (w *secretWrite) pinned(data map[string][]byte) (*corev1.Secret, error) {
 	secret := w.secret(data)
-	if w.operation.replaces() {
+	if w.operation.replacesSecret() {
 		if w.operation.ExpectedVersion == "" {
 			return nil, errOperationChanged
 		}
@@ -171,7 +171,7 @@ func (w *destinationWrite) check(ctx context.Context, _ map[string][]byte) error
 
 // write returns the list's resource version as the receipt.
 func (w *destinationWrite) write(ctx context.Context, _ map[string][]byte) (string, error) {
-	entry, version, err := w.lists.allow(ctx, w.operation)
+	entry, version, err := w.lists.writeEntry(ctx, w.operation)
 	if err != nil {
 		return "", err
 	}

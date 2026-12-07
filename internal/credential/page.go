@@ -71,7 +71,7 @@ async function request(path, options) {
   try { response = await fetch(path, options); } catch (error) { throw {status: 0}; }
   let body = {};
   try { body = await response.json(); } catch (error) { body = {}; }
-  if (!response.ok) throw {status: response.status, detail: body.detail || ''};
+  if (!response.ok) throw {status: response.status, type: body.type || '', detail: body.detail || ''};
   return body;
 }
 function failure(error, saving) {
@@ -83,10 +83,11 @@ function failure(error, saving) {
   case 404: return {title: 'This request is gone', text: 'It was saved, cancelled or has expired. ' + startAgain, final: true};
   case 409:
     if (error.detail.startsWith('the Secret already exists')) return {title: 'This Secret already exists', text: 'The request creates the Secret, but it is already in the cluster. Ask for the request to be started again as a replacement.', final: true};
-    if (error.detail.startsWith('the namespace has no destination list')) return {title: 'This namespace is not ready for credentials', text: 'Its destination list is missing, so nothing was saved. Ask an admin of the platform to set the namespace up, then save again.'};
+    if (error.type === '` + destinationListMissingType + `') return {title: 'This namespace is not ready for credentials', text: 'Its destination list is missing, so nothing was saved. Ask an admin of the platform to set the namespace up, then save again.'};
     if (error.detail.startsWith('save outcome is uncertain')) return {title: 'The save may not have finished', text: 'Check whether the credential arrived before you start again. ' + startAgain, final: true};
     return {title: 'This request changed', text: 'Reload it and check it again before you enter the value.', reload: true, final: true};
   case 400:
+    if (error.type === '` + namespaceNotServedType + `') return {title: 'This namespace is not served', text: 'The credential service no longer accepts requests in this namespace. ' + startAgain, final: true};
     if (error.detail.startsWith('the encrypted values exceed')) return {title: 'Not saved', text: 'The values are too large for one Secret once encrypted. Enter smaller values, then save again.'};
     return {title: 'Not saved', text: 'A value does not match what the request asks for. Check the values, then save again.'};
   case 429: return {title: 'Too many requests', text: 'Wait a minute, then try again.'};
@@ -132,8 +133,8 @@ async function start() {
   document.getElementById('installation').textContent = operation.installation;
   const consumers = operation.consumers.map(consumer => consumer.kind + ' ' + consumer.name);
   const destinations = [...new Set(operation.consumers.flatMap(consumer => consumer.destinations))].sort();
-  const only = operation.action === 'allow';
-  const title = (only ? 'Allow a credential for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
+  const only = operation.action === 'add-destinations';
+  const title = (only ? 'Add credential destinations for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
   document.getElementById('title').textContent = title; document.title = title;
   document.getElementById('purpose').textContent = (only ?
       'The credential ' + operation.secret + ' keeps its value. It will also be sent to ' + list(destinations) + ', for ' + list(consumers) + '.' :
@@ -192,12 +193,12 @@ form.addEventListener('submit', async event => {
     fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (result.state === 'complete' && operation.action === 'allow') { saved(); show('success', 'Destination allowed', operation.mode === 'commit' ? 'The change is put into a pull request and takes effect once that pull request is merged. You can close this window.' : 'The credential may now be sent there. You can close this window.'); finish(); }
+    if (result.state === 'complete' && operation.action === 'add-destinations') { saved(); show('success', 'Destinations added', operation.mode === 'commit' ? 'The destination list change is ready for a pull request. You can close this window.' : 'The destinations were added to the namespace\'s list. You can close this window.'); finish(); }
     else if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
     else if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
-  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = operation.action === 'allow' ? 'Allow destination' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
+  finally { clear(); fields.disabled = false; save.disabled = new Date(operation.expiresAt) <= Date.now(); save.textContent = operation.action === 'add-destinations' ? 'Allow destination' : 'Save credential'; for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
   clear();

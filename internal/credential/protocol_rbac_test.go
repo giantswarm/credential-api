@@ -8,12 +8,31 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/giantswarm/credential-api/client"
 )
+
+func TestManagerAuthenticationRejectsAHumanTokenForItsAudience(t *testing.T) {
+	f := protocolSetup(t)
+	configuration := f.service.configuration
+	configuration.Audience = "kubernetes"
+	service, err := New(configuration, f.base)
+	require.NoError(t, err)
+	token := f.idp.token(t, "alice", "")
+	review, err := f.admin.AuthenticationV1().TokenReviews().Create(t.Context(), &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{configuration.Audience}}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.True(t, review.Status.Authenticated, "the cluster accepts the human token for this audience")
+	logged := auditLog(t)
+	_, err = service.AuthenticateManager(t.Context(), token)
+	require.ErrorIs(t, err, errManagerRefused)
+	refusals := logged("", string(outcomeRefusedManager))
+	require.NotEmpty(t, refusals)
+	require.Equal(t, "token identity is not a ServiceAccount with a UID", refusals[len(refusals)-1]["reason"])
+}
 
 // TestManagersAreAuthorizedByRBACInTheTargetNamespace covers who may open, read and save
 // operations: Kubernetes RBAC on credential.giantswarm.io operations in the namespace the
@@ -102,6 +121,29 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
 		_, err = f.service.Confirmation(t.Context(), person, token, opened.ID)
 		require.ErrorIs(t, err, errOperationGone, "the person's link no longer saves for a revoked manager")
+	})
+
+	t.Run("a recreated ServiceAccount cannot collect an earlier account's file", func(t *testing.T) {
+		f.servedNamespace(t, "account-identity", true, "disposable")
+		original := f.managerClient(t, f.manager(t, "disposable", "credential-api"))
+		creation := f.commitRequest("account-identity", "alice")
+		creation.Namespace = "account-identity"
+		opened, err := original.Open(t.Context(), clientRequest(t, creation))
+		require.NoError(t, err)
+		_, err = f.commitSave(t, f.service, "alice", opened.ID, values)
+		require.NoError(t, err)
+		_, err = original.FetchFile(t.Context(), opened.ID)
+		require.NoError(t, err)
+		require.NoError(t, f.admin.CoreV1().ServiceAccounts("managers").Delete(t.Context(), "disposable", metav1.DeleteOptions{}))
+		recreated := f.managerClient(t, f.manager(t, "disposable", "credential-api"))
+		_, err = recreated.Status(t.Context(), opened.ID)
+		require.ErrorIs(t, err, client.ErrNotFound)
+		_, err = recreated.FetchFile(t.Context(), opened.ID)
+		require.ErrorIs(t, err, client.ErrNotFound)
+		_, err = recreated.Open(t.Context(), clientRequest(t, creation))
+		var problem *client.Error
+		require.ErrorAs(t, err, &problem)
+		require.Equal(t, http.StatusConflict, problem.Status)
 	})
 }
 

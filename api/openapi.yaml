@@ -36,11 +36,11 @@ components:
       additionalProperties: false
       properties:
         action:
-          description: enter creates a new Secret; replace writes new values over an existing one; allow keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields.
+          description: create creates a new Secret; replace writes new values over an existing one; add-destinations keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields. These are credential-api actions, not MCP elicitation response actions.
           enum:
-            - enter
+            - create
             - replace
-            - allow
+            - add-destinations
           type: string
         actor:
           $ref: "#/components/schemas/Actor"
@@ -63,7 +63,7 @@ components:
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for; empty with action allow.
+          description: The values to ask for; empty with action add-destinations.
         id:
           description: Operation ID.
           type: string
@@ -93,7 +93,7 @@ components:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret. With action enter it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and allow name the existing Secret.
+          description: Name of the Secret. With action create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and add-destinations name the existing Secret.
           type: string
         state:
           enum:
@@ -159,11 +159,11 @@ components:
       additionalProperties: false
       properties:
         action:
-          description: enter creates a new Secret; replace writes new values over an existing one; allow keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields.
+          description: create creates a new Secret; replace writes new values over an existing one; add-destinations keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields. These are credential-api actions, not MCP elicitation response actions.
           enum:
-            - enter
+            - create
             - replace
-            - allow
+            - add-destinations
           type: string
         actor:
           $ref: "#/components/schemas/Actor"
@@ -180,7 +180,7 @@ components:
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for; empty with action allow.
+          description: The values to ask for; empty with action add-destinations.
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
@@ -201,7 +201,7 @@ components:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret. With action enter it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and allow name the existing Secret.
+          description: Name of the Secret. With action create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and add-destinations name the existing Secret.
           type: string
       required:
         - requestId
@@ -478,7 +478,7 @@ openapi: 3.1.0
 paths:
   /credentials/api/v1/namespaces/{namespace}/credentials:
     get:
-      description: Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Entries come from the namespace's destination list ConfigMap. No Secret or other object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.
+      description: Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Reads namespace metadata and its destination list ConfigMap only. No Secret or consumer object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.
       operationId: listCredentials
       parameters:
         - description: Must be 1. Cross-site requests (Sec-Fetch-Site) are refused.

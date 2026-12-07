@@ -75,10 +75,12 @@ func TestContentVocabularyIsRefusedWhereItDoesNotApply(t *testing.T) {
 		"a schema that is not JSON":       {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{`)},
 		"a schema that is not a schema":   {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`"object"`)},
 		"an invalid keyword value":        {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"type":"widget"}`)},
+		"another schema dialect":          {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"$schema":"http://json-schema.org/draft-07/schema#","type":"object"}`)},
+		"an enum on a file":               {Type: fieldTypeFile, WriteOnly: true, Enum: []string{"key.json"}},
 		"a reference to a file":           {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"$ref":"file:///etc/passwd"}`)},
 		"a reference to a remote schema":  {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"$ref":"https://schemas.example.test/key.json"}`)},
 		"an unknown meta-schema":          {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"$schema":"https://schemas.example.test/meta"}`)},
-		"a schema above its size limit":   {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"description":"` + strings.Repeat("x", maxContentSchema) + `"}`)},
+		"a schema above its size limit":   {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"description":"` + strings.Repeat("x", maxContentSchemaBytes) + `"}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorIs(t, validateFields(Fields{Type: "object", Properties: map[string]Field{"value": field}}), errMalformedRequest)

@@ -107,6 +107,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: credential-api:manager
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+    app.giantswarm.io/team: {{ index .Chart.Annotations "io.giantswarm.application.team" | quote }}
 rules:
 - apiGroups: [credential.giantswarm.io]
   resources: [operations]
@@ -118,6 +121,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: credential-api:viewer
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+    app.giantswarm.io/team: {{ index .Chart.Annotations "io.giantswarm.application.team" | quote }}
 rules:
 - apiGroups: [credential.giantswarm.io]
   resources: [credentials]

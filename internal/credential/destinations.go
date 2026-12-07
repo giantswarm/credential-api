@@ -69,7 +69,7 @@ func confirmedDestinations(consumers []Consumer) []string {
 // anywhere new.
 func nextEntry(operation *Operation, current []string) []string {
 	confirmed := confirmedDestinations(operation.Consumers)
-	if operation.allows() {
+	if operation.addsDestinations() {
 		return sortedSet(append(confirmed, current...))
 	}
 	return confirmed
@@ -135,11 +135,11 @@ func (l *lists) current(ctx context.Context, operation *Operation) ([]string, er
 	return parseEntry(list.Data[operation.name()]), nil
 }
 
-// allow writes the operation's entry to its namespace's list as credential-api and returns the
+// writeEntry writes the operation's entry to its namespace's list as credential-api and returns the
 // entry and the list's resource version. It never touches another key and never creates the list.
 // Every failure is a refusal: the entry is set, not added to, so a save that writes it again
 // leaves the same list.
-func (l *lists) allow(ctx context.Context, operation *Operation) ([]string, string, error) {
+func (l *lists) writeEntry(ctx context.Context, operation *Operation) ([]string, string, error) {
 	maps := l.service.admin.CoreV1().ConfigMaps(operation.Namespace)
 	var entry []string
 	var version string

@@ -6,9 +6,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 const testServedLabel = "served.example.test/credentials"
@@ -21,6 +24,17 @@ func testNamespace(name, uid string, labels map[string]string) *corev1.Namespace
 	}
 	labels[corev1.LabelMetadataName] = name
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid), Labels: labels}}
+}
+
+func TestTargetDistinguishesUnavailableNamespacesFromMissingOnes(t *testing.T) {
+	client := fake.NewClientset()
+	client.PrependReactor("get", "namespaces", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("namespace read unavailable")
+	})
+	service := &Service{admin: client}
+	_, err := service.target(t.Context(), "tenant")
+	require.ErrorIs(t, err, errDependencyUnavailable)
+	require.NotErrorIs(t, err, errOperationGone)
 }
 
 func TestTargetBindsASelectedNamespaceByItsUID(t *testing.T) {

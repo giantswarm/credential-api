@@ -46,7 +46,7 @@ func TestClientTypesMatchTheAPI(t *testing.T) {
 	again, err := json.Marshal(read) // #nosec G117 -- The secret field is the Secret's name, not a value.
 	require.NoError(t, err)
 	require.JSONEq(t, string(status), string(again))
-	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.FileWaiting, fileWaiting}, {client.FileAcknowledged, fileAcknowledged}, {client.FileExpired, fileExpired}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}, {client.ActionEnter, actionEnter}, {client.ActionReplace, actionReplace}, {client.ActionAllow, actionAllow}, {client.MediaTypeJSON, mediaTypeJSON}} {
+	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.FileWaiting, fileWaiting}, {client.FileAcknowledged, fileAcknowledged}, {client.FileExpired, fileExpired}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}, {client.ActionCreate, actionCreate}, {client.ActionReplace, actionReplace}, {client.ActionAddDestinations, actionAddDestinations}, {client.MediaTypeJSON, mediaTypeJSON}} {
 		require.Equal(t, constant[1], constant[0])
 	}
 }

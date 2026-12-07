@@ -52,10 +52,6 @@ import (
 
 const managerIdentity = "system:serviceaccount:managers:models"
 
-// modelsManager is the fixture's manager as TokenReview names it; RBAC binds a ServiceAccount by
-// its user name.
-var modelsManager = Manager{Name: managerIdentity}
-
 const sentinel = "synthetic-SENTINEL-39473-secret-value"
 
 type identityProvider struct {
@@ -134,6 +130,7 @@ type protocolFixture struct {
 	idp          *identityProvider
 	standalone   *httptest.Server
 	managerToken string
+	modelManager Manager
 	commitKey    *age.X25519Identity
 	foreignKey   *age.X25519Identity
 	otherToken   string
@@ -155,7 +152,7 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	certificateFile := filepath.Join(t.TempDir(), "issuer-ca.pem")
 	require.NoError(t, os.WriteFile(certificateFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.idp.server.Certificate().Raw}), 0600))
 	environment := &envtest.Environment{}
-	environment.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "192.0.2.1").Set("oidc-issuer-url", f.idp.server.URL).Set("oidc-client-id", "kubernetes").Set("oidc-ca-file", certificateFile).Set("oidc-username-claim", "sub").Set("oidc-username-prefix", "oidc:")
+	environment.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "192.0.2.1").Set("api-audiences", "kubernetes").Set("oidc-issuer-url", f.idp.server.URL).Set("oidc-client-id", "kubernetes").Set("oidc-ca-file", certificateFile).Set("oidc-username-claim", "sub").Set("oidc-username-prefix", "oidc:")
 	base, err := environment.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, environment.Stop()) })
@@ -206,11 +203,13 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	f.browser, err = NewBrowser(f.service, BrowserConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", KubernetesAudience: "kubernetes", ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs, SignInRate: 1000, SignInBurst: 1000})
 	require.NoError(t, err)
 	t.Cleanup(f.browser.Close)
-	watching, stopWatching := context.WithCancel(context.Background())
+	watching, stopWatching := context.WithCancel(t.Context())
 	t.Cleanup(stopWatching)
 	go f.service.Run(watching, time.Hour)
 	require.Eventually(t, f.service.store.operations.HasSynced, 10*time.Second, 50*time.Millisecond)
 	require.Eventually(t, func() bool { _, err := f.service.AuthenticateManager(t.Context(), f.managerToken); return err == nil }, 10*time.Second, 50*time.Millisecond)
+	f.modelManager, err = f.service.AuthenticateManager(t.Context(), f.managerToken)
+	require.NoError(t, err)
 	f.installAdmission(t)
 	return f
 }
@@ -316,7 +315,7 @@ func protocolRequest(t *testing.T, client *http.Client, method, address string, 
 }
 
 func (f *protocolFixture) request(name, subject string) Create {
-	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Namespace: "tenant", Secret: "tenant-credential-model-" + name, Mode: "apply", Action: actionEnter, Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "file", WriteOnly: true}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name, Destinations: []string{"https://provider.example.test"}}}}
+	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Namespace: "tenant", Secret: "tenant-credential-model-" + name, Mode: "apply", Action: actionCreate, Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "file", WriteOnly: true}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name, Destinations: []string{"https://provider.example.test"}}}}
 }
 
 func (f *protocolFixture) open(t *testing.T, creation Create) Status {
@@ -392,7 +391,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		applyOnly.CommitRecipients = nil
 		withoutKeys, err := New(applyOnly, f.base)
 		require.NoError(t, err)
-		_, err = withoutKeys.Open(t.Context(), modelsManager, creation)
+		_, err = withoutKeys.Open(t.Context(), f.modelManager, creation)
 		require.ErrorIs(t, err, errUnsupportedMode)
 		for _, field := range []string{"organization", "replace", "destinationsOnly"} {
 			raw, err := json.Marshal(f.request("removed-"+strings.ToLower(field), "alice")) // #nosec G117 -- The secret field is the Secret's name, not a value.
@@ -461,7 +460,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			output, err := command.CombinedOutput()
 			require.NoError(t, err, string(output))
 			require.Contains(t, string(output), "isolation passed")
-			status, err := f.service.ManagerStatus(t.Context(), modelsManager, operation.ID)
+			status, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
 			require.NoError(t, err)
 			require.Equal(t, complete, status.State)
 		}
@@ -626,7 +625,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = restarted.Save(t.Context(), stored.Person, token, stored.ID, input)
 		require.ErrorIs(t, err, errOutcomeUncertain)
 		require.EqualValues(t, 1, writes.Load())
-		status, err := restarted.ManagerStatus(t.Context(), modelsManager, stored.ID)
+		status, err := restarted.ManagerStatus(t.Context(), f.modelManager, stored.ID)
 		require.NoError(t, err)
 		require.Equal(t, uncertain, status.State)
 	})
@@ -704,7 +703,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		for index, service := range []*Service{first, second, first} {
 			go func() {
 				<-start
-				_, err := service.Open(t.Context(), modelsManager, f.request(fmt.Sprintf("quota-%d", index), "alice"))
+				_, err := service.Open(t.Context(), f.modelManager, f.request(fmt.Sprintf("quota-%d", index), "alice"))
 				results <- err
 			}()
 		}
@@ -734,7 +733,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.ErrorIs(t, err, errOperationChanged)
 		stored.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		retained, err := f.service.ManagerStatus(t.Context(), modelsManager, stored.ID)
+		retained, err := f.service.ManagerStatus(t.Context(), f.modelManager, stored.ID)
 		require.NoError(t, err)
 		require.Equal(t, cancelled, retained.State)
 		reopened := f.open(t, creation)
@@ -756,7 +755,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Contains(t, string(body), `"state":"complete"`)
 		stored.ExpiresAt = time.Now().Add(-retention - time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		_, err = f.service.ManagerStatus(t.Context(), modelsManager, stored.ID)
+		_, err = f.service.ManagerStatus(t.Context(), f.modelManager, stored.ID)
 		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("audit records only follow a claimed write", func(t *testing.T) {

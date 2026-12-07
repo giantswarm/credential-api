@@ -11,11 +11,11 @@ import (
 const (
 	modeApply  = "apply"
 	modeCommit = "commit"
-	// actionEnter creates a new Secret, actionReplace writes new values over an existing one and
-	// actionAllow only adds destinations to an existing Secret's entry.
-	actionEnter   = "enter"
-	actionReplace = "replace"
-	actionAllow   = "allow"
+	// actionCreate creates a new Secret, actionReplace writes new values over an existing one and
+	// actionAddDestinations only adds destinations to an existing Secret's entry.
+	actionCreate          = "create"
+	actionReplace         = "replace"
+	actionAddDestinations = "add-destinations"
 	// suffixLength random characters and a dash follow a new credential's stem, which leaves the
 	// stem maxStem of a Secret name's 253.
 	suffixLength = 5
@@ -25,19 +25,16 @@ const (
 	suffixAlphabet = "bcdfghjklmnpqrstvwxz2456789"
 )
 
-// new reports whether the request creates a credential, whose name credential-api completes.
-func (c Create) new() bool { return c.Action == actionEnter }
+func (c Create) createsSecret() bool { return c.Action == actionCreate }
 
-// replaces reports whether the request writes new values over an existing Secret.
-func (c Create) replaces() bool { return c.Action == actionReplace }
+func (c Create) replacesSecret() bool { return c.Action == actionReplace }
 
-// allows reports whether the request only adds destinations to an existing Secret's entry.
-func (c Create) allows() bool { return c.Action == actionAllow }
+func (c Create) addsDestinations() bool { return c.Action == actionAddDestinations }
 
 // secretName is the Secret an operation for the request writes: a new credential's stem followed
 // by a random suffix, so nothing can name the credential before its save, or the existing Secret.
 func secretName(request Create) string {
-	if !request.new() {
+	if !request.createsSecret() {
 		return request.Secret
 	}
 	return request.Secret + "-" + randomSuffix()
@@ -93,19 +90,19 @@ func validateCreate(request Create) error {
 		return errMalformedRequest
 	}
 	switch request.Action {
-	case actionEnter:
+	case actionCreate:
 		if len(request.Secret) > maxStem {
 			return errMalformedRequest
 		}
 	case actionReplace:
-	case actionAllow:
+	case actionAddDestinations:
 		if !reflect.ValueOf(request.Fields).IsZero() {
 			return errMalformedRequest
 		}
 	default:
 		return errMalformedRequest
 	}
-	if !request.allows() {
+	if !request.addsDestinations() {
 		if err := validateFields(request.Fields); err != nil {
 			return err
 		}

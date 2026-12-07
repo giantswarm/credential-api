@@ -122,16 +122,16 @@ func TestCredentialDestinationList(t *testing.T) {
 		require.Equal(t, name, saved.Secret)
 		require.Equal(t, []string{"https://provider.example.test"}, saved.Destinations)
 		require.Equal(t, "https://provider.example.test", f.list(t, "tenant")[name])
-		status, err := f.service.ManagerStatus(t.Context(), modelsManager, operation.ID)
+		status, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, name, status.Secret)
 		_, err = f.admin.CoreV1().Secrets("tenant").Get(t.Context(), name, metav1.GetOptions{})
 		require.NoError(t, err)
 	})
 
-	allow := func(requestID, subject, mode string, destinations ...string) Create {
+	addDestinations := func(requestID, subject, mode string, destinations ...string) Create {
 		creation := f.request(requestID, subject)
-		creation.Secret, creation.Action, creation.Fields, creation.Mode = name, actionAllow, Fields{}, mode
+		creation.Secret, creation.Action, creation.Fields, creation.Mode = name, actionAddDestinations, Fields{}, mode
 		creation.Consumers = []Consumer{{Kind: "ModelConfig", Name: requestID, Destinations: destinations}}
 		if mode == modeCommit {
 			creation.Recipients = []string{f.commitKey.Recipient().String()}
@@ -142,12 +142,12 @@ func TestCredentialDestinationList(t *testing.T) {
 	t.Run("allowing a destination keeps the value and joins the entry", func(t *testing.T) {
 		before, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), name, metav1.GetOptions{})
 		require.NoError(t, err)
-		operation := f.open(t, allow("also-anthropic", "alice", modeApply, "provider:Anthropic"))
+		operation := f.open(t, addDestinations("also-anthropic", "alice", modeApply, "provider:Anthropic"))
 		person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
 		confirmation, err := f.service.Confirmation(t.Context(), person, token, operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, name, confirmation.Secret)
-		require.Equal(t, actionAllow, confirmation.Action)
+		require.Equal(t, actionAddDestinations, confirmation.Action)
 		_, err = f.service.Save(t.Context(), person, token, operation.ID, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: values})
 		require.ErrorIs(t, err, errMalformedRequest, "no value is taken")
 
@@ -160,7 +160,7 @@ func TestCredentialDestinationList(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, before.ResourceVersion, after.ResourceVersion, "the Secret is not written")
 
-		editor := f.open(t, allow("also-editor", "editor", modeApply, "provider:OpenAI"))
+		editor := f.open(t, addDestinations("also-editor", "editor", modeApply, "provider:OpenAI"))
 		_, err = f.saveAs(t, "editor", editor.ID, nil)
 		require.ErrorIs(t, err, errSecretWriteDenied, "only someone who may update the Secret allows it somewhere new")
 		require.Equal(t, "https://provider.example.test,provider:Anthropic", f.list(t, "tenant")[name])
@@ -168,7 +168,7 @@ func TestCredentialDestinationList(t *testing.T) {
 
 	t.Run("allowing a destination in commit mode returns the entry and writes nothing", func(t *testing.T) {
 		before := f.list(t, "tenant")
-		operation := f.open(t, allow("also-endpoint", "alice", modeCommit, "endpoint:acme"))
+		operation := f.open(t, addDestinations("also-endpoint", "alice", modeCommit, "endpoint:acme"))
 		saved, err := f.commitSave(t, f.service, "alice", operation.ID, nil)
 		require.NoError(t, err)
 		require.Equal(t, complete, saved.State)

@@ -42,12 +42,12 @@ func TestNextEntry(t *testing.T) {
 		{Kind: "MCPServer", Name: "b", Destinations: []string{"https://api.example.com", "endpoint:acme"}},
 	}
 	current := []string{"https://old.example.com", "provider:Anthropic"}
-	for _, action := range []string{actionEnter, actionReplace} {
+	for _, action := range []string{actionCreate, actionReplace} {
 		write := &Operation{Create: Create{Action: action, Consumers: consumers}}
 		require.Equal(t, []string{"endpoint:acme", "https://api.example.com", "provider:Anthropic"}, nextEntry(write, current), "%s states every destination and replaces the entry", action)
 	}
-	allow := &Operation{Create: Create{Action: actionAllow, Consumers: consumers}}
-	require.Equal(t, []string{"endpoint:acme", "https://api.example.com", "https://old.example.com", "provider:Anthropic"}, nextEntry(allow, current), "allowing destinations keeps the ones allowed before")
+	addDestinations := &Operation{Create: Create{Action: actionAddDestinations, Consumers: consumers}}
+	require.Equal(t, []string{"endpoint:acme", "https://api.example.com", "https://old.example.com", "provider:Anthropic"}, nextEntry(addDestinations, current), "allowing destinations keeps the ones allowed before")
 }
 
 func TestEntryFormat(t *testing.T) {

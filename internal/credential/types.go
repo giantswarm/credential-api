@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
 const (
@@ -105,8 +107,8 @@ type Field struct {
 	Minimum     *float64 `json:"minimum,omitempty" doc:"Number and integer fields only."`
 	Maximum     *float64 `json:"maximum,omitempty" doc:"Number and integer fields only."`
 	Enum        []string `json:"enum,omitempty" doc:"String fields only: the allowed values, at most 64."`
-	// ContentMediaType and ContentSchema are JSON Schema 2020-12's content vocabulary, asserted
-	// on the uploaded file.
+	// Content validation is an application check on uploads, separate from JSON Schema validation
+	// of the enclosing request, where these keywords are annotations.
 	ContentMediaType string          `json:"contentMediaType,omitempty" enum:"application/json" doc:"File fields only: application/json requires the file to be JSON."`
 	ContentSchema    json.RawMessage `json:"contentSchema,omitempty" doc:"File fields with contentMediaType application/json only: a JSON Schema 2020-12 the file's JSON must match, at most 16 KiB, without references to other documents."`
 }
@@ -125,10 +127,10 @@ type Create struct {
 	Person      Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
 	Actor       *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
 	Namespace   string     `json:"namespace" doc:"Namespace of the Secret; the installation's namespace selector must select it."`
-	Secret      string     `json:"secret" doc:"Name of the Secret. With action enter it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and allow name the existing Secret."`
+	Secret      string     `json:"secret" doc:"Name of the Secret. With action create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and add-destinations name the existing Secret."`
 	Mode        string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
-	Action      string     `json:"action" enum:"enter,replace,allow" doc:"enter creates a new Secret; replace writes new values over an existing one; allow keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields."`
-	Fields      Fields     `json:"fields,omitzero" doc:"The values to ask for; empty with action allow."`
+	Action      string     `json:"action" enum:"create,replace,add-destinations" doc:"create creates a new Secret; replace writes new values over an existing one; add-destinations keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields. These are credential-api actions, not MCP elicitation response actions."`
+	Fields      Fields     `json:"fields,omitzero" doc:"The values to ask for; empty with action add-destinations."`
 	Consumers   []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
 	Recipients  []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
 	Description string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
@@ -142,14 +144,15 @@ type Operation struct {
 	// otherwise the request's.
 	Name    string `json:"name,omitempty"`
 	Manager string `json:"manager"`
-	// ManagerGroups are the manager's groups when it opened the operation, so the person's
-	// requests check that the manager is still allowed in the namespace.
-	ManagerGroups   []string  `json:"managerGroups,omitempty"`
-	NamespaceUID    string    `json:"namespaceUid"`
-	ExpiresAt       time.Time `json:"expiresAt"`
-	State           string    `json:"state"`
-	Confirmation    string    `json:"confirmation"`
-	ExpectedVersion string    `json:"expectedVersion,omitempty"`
+	// Access reviews use the complete identity TokenReview established when the operation opened.
+	ManagerUID      string                                `json:"managerUid"`
+	ManagerGroups   []string                              `json:"managerGroups,omitempty"`
+	ManagerExtra    map[string]authorizationv1.ExtraValue `json:"managerExtra,omitempty"`
+	NamespaceUID    string                                `json:"namespaceUid"`
+	ExpiresAt       time.Time                             `json:"expiresAt"`
+	State           string                                `json:"state"`
+	Confirmation    string                                `json:"confirmation"`
+	ExpectedVersion string                                `json:"expectedVersion,omitempty"`
 	// The persisted key appliedVersion carries the write receipt in both modes.
 	WriteResourceVersion string    `json:"appliedVersion,omitempty"`
 	SavingSince          time.Time `json:"savingSince,omitzero"`

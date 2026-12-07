@@ -222,6 +222,7 @@
             "type": "string"
         },
         "namespaceSelector": {
+            "description": "Required Kubernetes LabelSelector for served namespaces.",
             "anyOf": [
                 {
                     "type": "null"

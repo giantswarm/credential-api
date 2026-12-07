@@ -18,24 +18,22 @@ import (
 const (
 	// mediaTypeJSON is the only contentMediaType a file field takes.
 	mediaTypeJSON = "application/json"
-	// maxContentSchema bounds a field's contentSchema.
-	maxContentSchema = 16 << 10
+	// maxContentSchemaBytes bounds a field's contentSchema.
+	maxContentSchemaBytes = 16 << 10
 	// contentSchemaURL names a field's contentSchema while it compiles; nothing is loaded from it.
-	contentSchemaURL = "urn:credential-api:content-schema"
+	contentSchemaURL = "https://credential-api.invalid/content-schema.json"
 )
 
 // errSchemaReference refuses every reference to a document outside the contentSchema itself.
 var errSchemaReference = errors.New("contentSchema may not load other documents")
 
-type noDocuments struct{}
+type denyExternalSchemaLoader struct{}
 
-func (noDocuments) Load(string) (any, error) { return nil, errSchemaReference }
+func (denyExternalSchemaLoader) Load(string) (any, error) { return nil, errSchemaReference }
 
-// compileContentSchema compiles a field's contentSchema as JSON Schema 2020-12 unless it names
-// another draft, loading no other document: a reference outside the schema, a file included,
-// refuses it.
+// compileContentSchema compiles JSON Schema 2020-12 without loading external documents.
 func compileContentSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
-	if len(raw) > maxContentSchema {
+	if len(raw) > maxContentSchemaBytes {
 		return nil, errMalformedRequest
 	}
 	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
@@ -44,12 +42,12 @@ func compileContentSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
-	compiler.UseLoader(noDocuments{})
+	compiler.UseLoader(denyExternalSchemaLoader{})
 	if err := compiler.AddResource(contentSchemaURL, document); err != nil {
 		return nil, errMalformedRequest
 	}
 	schema, err := compiler.Compile(contentSchemaURL)
-	if err != nil {
+	if err != nil || schema.DraftVersion != 2020 {
 		return nil, errMalformedRequest
 	}
 	return schema, nil
@@ -105,6 +103,9 @@ func validateFields(fields Fields) error {
 			return errMalformedRequest
 		}
 		if field.Type != fieldTypeString && field.Type != fieldTypeFile && (field.MinLength != 0 || field.MaxLength != 0 || len(field.Enum) != 0) {
+			return errMalformedRequest
+		}
+		if field.Type == fieldTypeFile && len(field.Enum) != 0 {
 			return errMalformedRequest
 		}
 		if field.Type != fieldTypeNumber && field.Type != fieldTypeInteger && (field.Minimum != nil || field.Maximum != nil) {

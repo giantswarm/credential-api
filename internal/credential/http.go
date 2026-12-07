@@ -218,7 +218,16 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		_ = huma.WriteErr(api, ctx, status, detail)
 	}
 	manager := func(ctx huma.Context, next func(huma.Context)) {
-		manager, err := b.service.AuthenticateManager(ctx.Context(), strings.TrimPrefix(ctx.Header("Authorization"), "Bearer "))
+		request, _ := humago.Unwrap(ctx)
+		scheme, credentials, _ := strings.Cut(ctx.Header("Authorization"), " ")
+		var token string
+		if len(request.Header.Values("Authorization")) == 1 && strings.EqualFold(scheme, "Bearer") {
+			token = strings.TrimLeft(credentials, " ")
+			if strings.ContainsAny(token, " \t\r\n,") {
+				token = ""
+			}
+		}
+		manager, err := b.service.AuthenticateManager(ctx.Context(), token)
 		if err != nil {
 			refuse(ctx, err)
 			return
@@ -386,7 +395,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	huma.Register(api, huma.Operation{
 		OperationID: "listCredentials", Method: http.MethodGet, Path: browserPrefix + "/api/v1/namespaces/{namespace}/credentials", Tags: browserTags,
 		Summary:     "The namespace's destination list entries, never values.",
-		Description: "Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Entries come from the namespace's destination list ConfigMap. No Secret or other object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
+		Description: "Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Reads namespace metadata and its destination list ConfigMap only. No Secret or consumer object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
 		Security:    browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *namespacePath) (*credentialListingOutput, error) {

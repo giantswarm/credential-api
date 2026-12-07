@@ -15,8 +15,10 @@ import (
 	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
@@ -44,13 +46,13 @@ type Config struct {
 
 const defaultDestinationList = "credential-destinations"
 
-// Manager is a manager's identity as TokenReview established it. Its Name owns the operations it
-// opens; Kubernetes RBAC decides in which namespaces it may open them.
+// Manager is the ServiceAccount identity established by TokenReview. Username and UID own its
+// operations; access reviews use all verified attributes.
 type Manager struct {
-	Name   string
-	UID    string
-	Groups []string
-	Extra  map[string]authorizationv1.ExtraValue
+	Username string
+	UID      string
+	Groups   []string
+	Extra    map[string]authorizationv1.ExtraValue
 }
 
 type Service struct {
@@ -149,15 +151,14 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 func (s *Service) AuthenticateManager(ctx context.Context, token string) (Manager, error) {
 	manager, err := s.authenticateManager(ctx, token)
 	if err != nil {
-		refuseManager(manager.Name, nil, err)
+		refuseManager(manager.Username, nil, err)
 		return Manager{}, err
 	}
 	return manager, nil
 }
 
 // authenticateManager returns the manager as soon as TokenReview establishes it, also with a
-// refusal, so the log names who was refused. Which namespaces it may act in is RBAC's decision,
-// made per request by authorizeManager.
+// refusal, so the log names who was refused. Namespace access is reviewed separately.
 func (s *Service) authenticateManager(ctx context.Context, token string) (Manager, error) {
 	if token == "" {
 		return Manager{}, refused(errManagerRefused, "no bearer token")
@@ -170,9 +171,12 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (Manage
 		return Manager{}, refused(errManagerRefused, "token not authenticated for the audience")
 	}
 	user := review.Status.User
-	manager := Manager{Name: user.Username, UID: user.UID, Groups: user.Groups, Extra: make(map[string]authorizationv1.ExtraValue, len(user.Extra))}
+	manager := Manager{Username: user.Username, UID: user.UID, Groups: user.Groups, Extra: make(map[string]authorizationv1.ExtraValue, len(user.Extra))}
 	for key, values := range user.Extra {
 		manager.Extra[key] = authorizationv1.ExtraValue(values)
+	}
+	if _, _, err := serviceaccount.SplitUsername(manager.Username); err != nil || manager.UID == "" {
+		return manager, refused(errManagerRefused, "token identity is not a ServiceAccount with a UID")
 	}
 	claims, parseErr := oidc.ParseUnverifiedClaims(token)
 	issuedAt, issuedOK := claims["iat"].(float64)
@@ -189,7 +193,7 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (Manage
 func (s *Service) authorizeManager(ctx context.Context, manager Manager, namespace string) error {
 	review, err := s.admin.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
-			User: manager.Name, UID: manager.UID, Groups: manager.Groups, Extra: manager.Extra,
+			User: manager.Username, UID: manager.UID, Groups: manager.Groups, Extra: manager.Extra,
 			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "create", Group: credentialGroup, Version: credentialVersion, Resource: "operations"},
 		},
 	}, metav1.CreateOptions{})
@@ -205,7 +209,13 @@ func (s *Service) authorizeManager(ctx context.Context, manager Manager, namespa
 // target is the identity of a served namespace: its UID.
 func (s *Service) target(ctx context.Context, name string) (string, error) {
 	namespace, err := s.admin.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
-	if err != nil || namespace.DeletionTimestamp != nil {
+	if apierrors.IsNotFound(err) {
+		return "", errOperationGone
+	}
+	if err != nil {
+		return "", refused(errDependencyUnavailable, "namespace read: "+statusReason(err))
+	}
+	if namespace.DeletionTimestamp != nil {
 		return "", errOperationGone
 	}
 	if !s.namespaces.serves(namespace) {
@@ -217,7 +227,7 @@ func (s *Service) target(ctx context.Context, name string) (string, error) {
 func (s *Service) Open(ctx context.Context, manager Manager, request Create) (*Status, error) {
 	status, err := s.open(ctx, manager, request)
 	if err != nil {
-		refuseManager(manager.Name, &request, err)
+		refuseManager(manager.Username, &request, err)
 	}
 	return status, err
 }
@@ -248,7 +258,7 @@ func (s *Service) open(ctx context.Context, manager Manager, request Create) (*S
 	if err := s.lists.exists(ctx, request.Namespace); err != nil {
 		return nil, err
 	}
-	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager.Name, request), Name: secretName(request), Manager: manager.Name, ManagerGroups: manager.Groups, NamespaceUID: namespaceUID, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
+	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager.Username, request), Name: secretName(request), Manager: manager.Username, ManagerUID: manager.UID, ManagerGroups: manager.Groups, ManagerExtra: manager.Extra, NamespaceUID: namespaceUID, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
 	operation, err = s.store.prepare(ctx, operation)
 	if err != nil {
 		return nil, err
@@ -275,7 +285,7 @@ func (s *Service) managed(ctx context.Context, manager Manager, id string) (*Ope
 	if err != nil {
 		return nil, err
 	}
-	if operation.Manager != manager.Name || !operation.visible(time.Now()) {
+	if operation.Manager != manager.Username || operation.ManagerUID != manager.UID || !operation.visible(time.Now()) {
 		return nil, errOperationGone
 	}
 	if err := s.authorizeManager(ctx, manager, operation.Namespace); err != nil {
@@ -292,7 +302,7 @@ func (s *Service) settle(ctx context.Context, operation *Operation) {
 	if operation.Mode != modeCommit || !operation.abandoned(time.Now()) {
 		return
 	}
-	if !operation.recoverable() && operation.allows() {
+	if !operation.recoverable() && operation.addsDestinations() {
 		operation.release()
 		_ = s.store.put(ctx, operation)
 		return
@@ -436,7 +446,7 @@ func (s *Service) refuseManaged(manager Manager, operation *Operation, err error
 	if operation != nil {
 		request = &operation.Create
 	}
-	refuseManager(manager.Name, request, err)
+	refuseManager(manager.Username, request, err)
 }
 
 func (s *Service) owned(ctx context.Context, person Person, id string) (*Operation, error) {
@@ -451,7 +461,7 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 		return nil, errOperationGone
 	}
 	// A manager that lost its rights in the namespace leaves its operations without a way to save.
-	if err := s.authorizeManager(ctx, Manager{Name: operation.Manager, Groups: operation.ManagerGroups}, operation.Namespace); err != nil {
+	if err := s.authorizeManager(ctx, Manager{Username: operation.Manager, UID: operation.ManagerUID, Groups: operation.ManagerGroups, Extra: operation.ManagerExtra}, operation.Namespace); err != nil {
 		if errors.Is(err, errManagerRefused) {
 			return nil, refused(errOperationGone, "manager no longer allowed in the namespace")
 		}
@@ -638,7 +648,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 // saveValues reads the values the person entered; an operation that only allows destinations
 // takes none.
 func saveValues(operation *Operation, values map[string]json.RawMessage) (map[string][]byte, error) {
-	if !operation.allows() {
+	if !operation.addsDestinations() {
 		return fieldValues(operation.Fields, values)
 	}
 	if len(values) > 0 {

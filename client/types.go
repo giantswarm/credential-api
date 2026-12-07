@@ -29,9 +29,10 @@ type Consumer struct {
 // Field is one value to ask for: string, file, number, integer or boolean, always write-only.
 // The file type is this application's file-picker extension; it is not a JSON Schema primitive.
 //
-// A file field may carry JSON Schema 2020-12's content vocabulary: ContentMediaType
-// MediaTypeJSON requires the file to be JSON, and ContentSchema, a JSON Schema of at most 16 KiB
-// that loads no other document, is what that JSON must match.
+// A file field may opt into application content validation using JSON Schema 2020-12's content
+// annotations. ContentMediaType MediaTypeJSON requires JSON; ContentSchema checks that JSON
+// against a schema of at most 16 KiB, without loading external documents. This upload check is
+// separate from validation of the enclosing request.
 type Field struct {
 	Type        string   `json:"type"`
 	Title       string   `json:"title,omitempty"`
@@ -66,15 +67,15 @@ const (
 	ModeCommit = "commit"
 )
 
-// Actions say what an operation does with the Secret.
+// Actions describe credential-api operations, independently of MCP elicitation response actions.
 const (
-	// ActionEnter creates a new Secret.
-	ActionEnter = "enter"
+	// ActionCreate creates a new Secret.
+	ActionCreate = "create"
 	// ActionReplace writes new values over an existing Secret.
 	ActionReplace = "replace"
-	// ActionAllow keeps an existing Secret's value and only adds the consumers' destinations to
-	// its entry in the namespace's destination list. Fields stays empty.
-	ActionAllow = "allow"
+	// ActionAddDestinations adds destinations to an existing Secret's list entry without changing
+	// its values. Fields stays empty. The platform enforces the list's policy.
+	ActionAddDestinations = "add-destinations"
 )
 
 // Request opens an operation. Opening the same RequestID again with the same request returns
@@ -83,9 +84,9 @@ const (
 // Namespace must be one the installation's namespace selector selects, and Kubernetes RBAC must
 // allow the manager create on credential.giantswarm.io operations there.
 //
-// Secret is the name of the Secret. With ActionEnter it is a stem of at most 247 characters:
+// Secret is the name of the Secret. With ActionCreate it is a stem of at most 247 characters:
 // credential-api adds a dash and five random characters and returns the name in Status.Secret
-// once the operation is complete. ActionReplace and ActionAllow name the existing Secret.
+// once the operation is complete. ActionReplace and ActionAddDestinations name the existing Secret.
 type Request struct {
 	RequestID   string     `json:"requestId"`
 	Person      Person     `json:"person"`

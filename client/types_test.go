@@ -8,7 +8,7 @@ import (
 
 func TestRequestEncodesTheActionAndTheContentVocabulary(t *testing.T) {
 	request := Request{
-		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "key", Mode: ModeApply, Action: ActionEnter,
+		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "key", Mode: ModeApply, Action: ActionCreate,
 		Fields: Fields{Type: "object", Properties: map[string]Field{"key": {
 			Type: "file", WriteOnly: true, ContentMediaType: MediaTypeJSON,
 			ContentSchema: json.RawMessage(`{"type":"object","required":["type"],"properties":{"type":{"const":"service_account"}}}`),
@@ -23,7 +23,7 @@ func TestRequestEncodesTheActionAndTheContentVocabulary(t *testing.T) {
 	if err := json.Unmarshal(encoded, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if sent["action"] != "enter" {
+	if sent["action"] != "create" {
 		t.Fatalf("action = %v", sent["action"])
 	}
 	for _, removed := range []string{"replace", "destinationsOnly", "organization"} {

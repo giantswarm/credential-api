@@ -39,20 +39,28 @@ func TestAuthenticateManagerEstablishesTheVerifiedSubjectOnly(t *testing.T) {
 		authenticated bool
 		audiences     []string
 		allowed       bool
+		user          *authenticationv1.UserInfo
 	}{
 		{name: "authenticated", lifetime: 10 * time.Minute, authenticated: true, audiences: []string{"credential-api"}, allowed: true},
 		{name: "not authenticated", lifetime: 10 * time.Minute, audiences: []string{"credential-api"}},
 		{name: "another audience", lifetime: 10 * time.Minute, authenticated: true, audiences: []string{"other"}},
 		{name: "longer than an hour", lifetime: 2 * time.Hour, authenticated: true, audiences: []string{"credential-api"}},
+		{name: "a person is not a manager", lifetime: 10 * time.Minute, authenticated: true, audiences: []string{"credential-api"}, user: &authenticationv1.UserInfo{Username: "alice", UID: "alice-uid"}},
+		{name: "a malformed ServiceAccount", lifetime: 10 * time.Minute, authenticated: true, audiences: []string{"credential-api"}, user: &authenticationv1.UserInfo{Username: "system:serviceaccount:managers:invalid:name", UID: "manager-uid"}},
+		{name: "no ServiceAccount UID", lifetime: 10 * time.Minute, authenticated: true, audiences: []string{"credential-api"}, user: &authenticationv1.UserInfo{Username: managerIdentity}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			token := managerToken(t, test.lifetime)
 			client := fake.NewClientset()
+			user := testManagerUser
+			if test.user != nil {
+				user = *test.user
+			}
 			client.PrependReactor("create", "tokenreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
 				review := action.(clienttesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
 				require.Equal(t, token, review.Spec.Token)
 				require.Equal(t, []string{"credential-api"}, review.Spec.Audiences)
-				return true, &authenticationv1.TokenReview{Status: authenticationv1.TokenReviewStatus{Authenticated: test.authenticated, Audiences: test.audiences, User: testManagerUser}}, nil
+				return true, &authenticationv1.TokenReview{Status: authenticationv1.TokenReviewStatus{Authenticated: test.authenticated, Audiences: test.audiences, User: user}}, nil
 			})
 			client.PrependReactor("create", "subjectaccessreviews", func(clienttesting.Action) (bool, runtime.Object, error) {
 				t.Error("authentication makes no access review: RBAC decides per namespace")
@@ -62,17 +70,17 @@ func TestAuthenticateManagerEstablishesTheVerifiedSubjectOnly(t *testing.T) {
 			manager, err := service.AuthenticateManager(t.Context(), token)
 			if !test.allowed {
 				require.ErrorIs(t, err, errManagerRefused)
-				require.Empty(t, manager.Name)
+				require.Empty(t, manager.Username)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, Manager{Name: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}}}, manager)
+			require.Equal(t, Manager{Username: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}}}, manager)
 		})
 	}
 }
 
 func TestAuthorizeManagerReviewsTheTargetNamespace(t *testing.T) {
-	manager := Manager{Name: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}}}
+	manager := Manager{Username: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"model-manager"}}}
 	for _, test := range []struct {
 		name        string
 		status      authorizationv1.SubjectAccessReviewStatus
@@ -92,7 +100,7 @@ func TestAuthorizeManagerReviewsTheTargetNamespace(t *testing.T) {
 			client.PrependReactor("create", "subjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
 				reviews++
 				review := action.(clienttesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
-				require.Equal(t, manager.Name, review.Spec.User)
+				require.Equal(t, manager.Username, review.Spec.User)
 				require.Equal(t, manager.UID, review.Spec.UID)
 				require.Equal(t, manager.Groups, review.Spec.Groups)
 				require.Equal(t, authorizationv1.ExtraValue{"model-manager"}, review.Spec.Extra["authentication.kubernetes.io/pod-name"])
