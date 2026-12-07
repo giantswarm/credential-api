@@ -2,7 +2,6 @@ package client
 
 import (
 	"encoding/json"
-	"reflect"
 	"testing"
 )
 
@@ -11,7 +10,6 @@ func TestRequestEncodesTheActionAndTheContentVocabulary(t *testing.T) {
 		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "key", Mode: ModeApply, Action: ActionCreate,
 		Fields: Fields{Type: "object", Properties: map[string]Field{"key": {
 			Type: "file", WriteOnly: true, ContentMediaType: MediaTypeJSON,
-			ContentSchema: json.RawMessage(`{"type":"object","required":["type"],"properties":{"type":{"const":"service_account"}}}`),
 		}}, Required: []string{"key"}},
 		Consumers: []Consumer{{Kind: "Example", Name: "x", Destinations: []string{"https://api.example.test", "opaque:value"}}},
 	}
@@ -35,8 +33,8 @@ func TestRequestEncodesTheActionAndTheContentVocabulary(t *testing.T) {
 	if field["contentMediaType"] != "application/json" {
 		t.Fatalf("contentMediaType = %v", field["contentMediaType"])
 	}
-	if want := map[string]any{"type": "object", "required": []any{"type"}, "properties": map[string]any{"type": map[string]any{"const": "service_account"}}}; !reflect.DeepEqual(field["contentSchema"], want) {
-		t.Fatalf("contentSchema = %v", field["contentSchema"])
+	if _, exists := field["contentSchema"]; exists {
+		t.Fatal("file fields do not accept validation schemas")
 	}
 	var decoded Request
 	if err := json.Unmarshal(encoded, &decoded); err != nil {

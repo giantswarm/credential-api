@@ -12,7 +12,7 @@ The suite verifies:
 - Operation ownership by manager username and UID, retention of the verified UID, groups and extra attributes for browser access reviews, and refusal after a binding is revoked.
 - Namespace selection and UID binding, including a namespace that stops being selected, a recreated namespace and temporary API unavailability.
 - `create`, `replace` and `add-destinations`, destination-list absence at open and save, and preservation of existing values when only destinations change.
-- JSON file content checks, JSON Schema 2020-12 compilation, invalid dialects, external-reference rejection, and the distinction between string enums and file uploads.
+- Bounded JSON syntax checks, preservation of file contents, rejection of request-supplied validation schemas, and the distinction between string enums and file uploads.
 - Browser ownership, OIDC issuer, audience, authorized party and nonce validation; CSRF, origin and request-header checks; encrypted server-side sessions; sign-out; and session expiry.
 - Version-pinned replacement, concurrent saves, disconnected writes, uncertain outcomes, audit reservation and recovery, encrypted-file retention, ETags, acknowledgement and cleanup.
 - Listing authorization and responses containing only destination metadata, with no Secret or consumer reads.

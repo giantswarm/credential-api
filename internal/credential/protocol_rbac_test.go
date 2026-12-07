@@ -3,6 +3,7 @@ package credential
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -200,11 +201,10 @@ func TestNamespacesAreServedBySelectorAndBoundByUID(t *testing.T) {
 	})
 }
 
-// TestAFileFieldIsCheckedAgainstItsContentSchema saves a JSON file through the real protocol.
-func TestAFileFieldIsCheckedAgainstItsContentSchema(t *testing.T) {
+func TestJSONFileSyntaxAndSchemaRejectionThroughTheProtocol(t *testing.T) {
 	f := protocolSetup(t)
 	creation := f.request("json-key", "alice")
-	creation.Fields = Fields{Type: "object", Properties: map[string]Field{"key.json": {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(serviceAccountSchema)}}, Required: []string{"key.json"}}
+	creation.Fields = Fields{Type: "object", Properties: map[string]Field{"key.json": {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key.json"}}
 	operation := f.open(t, creation)
 	file := func(content string) map[string]json.RawMessage {
 		encoded, err := json.Marshal(content)
@@ -213,8 +213,8 @@ func TestAFileFieldIsCheckedAgainstItsContentSchema(t *testing.T) {
 	}
 	confirmation, err := f.service.Confirmation(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID)
 	require.NoError(t, err)
-	require.JSONEq(t, serviceAccountSchema, string(confirmation.Fields.Properties["key.json"].ContentSchema), "the page receives the schema as sent")
-	for _, invalid := range []string{`not JSON`, `{"type":"user","client_email":"a@example.test","private_key":"k"}`} {
+	require.Equal(t, mediaTypeJSON, confirmation.Fields.Properties["key.json"].ContentMediaType)
+	for _, invalid := range []string{`not JSON`, `{`, `{} {}`} {
 		_, err := f.saveAs(t, "alice", operation.ID, file(invalid))
 		require.ErrorIs(t, err, errMalformedRequest)
 	}
@@ -225,9 +225,19 @@ func TestAFileFieldIsCheckedAgainstItsContentSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"service_account","client_email":"a@example.test","private_key":"synthetic"}`, string(written.Data["key.json"]))
 
-	refused := f.request("schema-with-reference", "alice")
-	refused.Fields = Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: json.RawMessage(`{"$ref":"file:///etc/passwd"}`)}}}
+	definitions := map[string]any{"level0": true}
+	for depth := 1; depth <= 30; depth++ {
+		reference := map[string]any{"$ref": fmt.Sprintf("#/$defs/level%d", depth-1)}
+		definitions[fmt.Sprintf("level%d", depth)] = map[string]any{"allOf": []any{reference, reference}}
+	}
+	encoded, err := json.Marshal(creation) // #nosec G117 -- The secret field is a fixture Secret name, never a credential value.
+	require.NoError(t, err)
+	var refused map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &refused))
+	refused["requestId"] = "schema-with-repeated-references"
+	property := refused["fields"].(map[string]any)["properties"].(map[string]any)["key.json"].(map[string]any)
+	property["contentSchema"] = map[string]any{"$defs": definitions, "$ref": "#/$defs/level30"}
 	status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", refused, map[string]string{"Authorization": "Bearer " + f.managerToken})
-	require.Equal(t, http.StatusBadRequest, status, string(body))
-	require.NotContains(t, string(body), "root:", "nothing is loaded from the reference")
+	require.Equal(t, http.StatusUnprocessableEntity, status, string(body))
+	require.Contains(t, string(body), "contentSchema")
 }

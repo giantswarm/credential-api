@@ -28,7 +28,7 @@ func TestClientTypesMatchTheAPI(t *testing.T) {
 	request := client.Request{
 		RequestID: "request", Person: client.Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Actor: &client.Actor{Issuer: "https://issuer.example.test", Subject: "agent"},
 		Namespace: "tenant", Secret: "tenant-credential-model-x", Mode: client.ModeCommit, Action: client.ActionReplace, Recipients: []string{"age1"},
-		Fields:    client.Fields{Type: "object", Properties: map[string]client.Field{"key": {Type: "number", Title: "t", Description: "d", WriteOnly: true, MinLength: 1, MaxLength: 2, Minimum: &limit, Maximum: &limit, Enum: []string{"a"}, ContentMediaType: client.MediaTypeJSON, ContentSchema: json.RawMessage(`{"type":"object"}`)}}, Required: []string{"key"}},
+		Fields:    client.Fields{Type: "object", Properties: map[string]client.Field{"key": {Type: "number", Title: "t", Description: "d", WriteOnly: true, MinLength: 1, MaxLength: 2, Minimum: &limit, Maximum: &limit, Enum: []string{"a"}, ContentMediaType: client.MediaTypeJSON}}, Required: []string{"key"}},
 		Consumers: []client.Consumer{{Kind: "Model", Name: "x", Destinations: []string{"https://provider.example.test"}}}, Description: "note",
 	}
 	sent, err := json.Marshal(request) // #nosec G117 -- The secret field is the Secret's name, not a value.

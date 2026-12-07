@@ -16,7 +16,6 @@ require (
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/prometheus/client_golang v1.25.0
-	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/stretchr/testify v1.12.1
 	github.com/valkey-io/valkey-go v1.0.80
 	golang.org/x/oauth2 v0.38.0

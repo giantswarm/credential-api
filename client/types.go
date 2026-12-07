@@ -1,9 +1,6 @@
 package client
 
-import (
-	"encoding/json"
-	"time"
-)
+import "time"
 
 // Person is the person who signs in and enters the values, from the manager's validated caller.
 type Person struct {
@@ -29,10 +26,9 @@ type Consumer struct {
 // Field is one value to ask for: string, file, number, integer or boolean, always write-only.
 // The file type is this application's file-picker extension; it is not a JSON Schema primitive.
 //
-// A file field may opt into application content validation using JSON Schema 2020-12's content
-// annotations. ContentMediaType MediaTypeJSON requires JSON; ContentSchema checks that JSON
-// against a schema of at most 16 KiB, without loading external documents. This upload check is
-// separate from validation of the enclosing request.
+// ContentMediaType MediaTypeJSON opts a file into a JSON syntax check, separate from validation
+// of the enclosing request. File content is at most 64 KiB. Provider-specific structure and
+// credential validity are the consumer's responsibility.
 type Field struct {
 	Type        string   `json:"type"`
 	Title       string   `json:"title,omitempty"`
@@ -44,8 +40,7 @@ type Field struct {
 	Maximum     *float64 `json:"maximum,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
 
-	ContentMediaType string          `json:"contentMediaType,omitempty"`
-	ContentSchema    json.RawMessage `json:"contentSchema,omitempty"`
+	ContentMediaType string `json:"contentMediaType,omitempty"`
 }
 
 // MediaTypeJSON is the ContentMediaType of a file Field that must be JSON.

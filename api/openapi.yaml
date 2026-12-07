@@ -306,8 +306,6 @@ components:
           enum:
             - application/json
           type: string
-        contentSchema:
-          description: "File fields with contentMediaType application/json only: a JSON Schema 2020-12 the file's JSON must match, at most 16 KiB, without references to other documents."
         description:
           description: Help text shown on the form, at most 2048 characters.
           type: string

@@ -109,8 +109,7 @@ type Field struct {
 	Enum        []string `json:"enum,omitempty" doc:"String fields only: the allowed values, at most 64."`
 	// Content validation is an application check on uploads, separate from JSON Schema validation
 	// of the enclosing request, where these keywords are annotations.
-	ContentMediaType string          `json:"contentMediaType,omitempty" enum:"application/json" doc:"File fields only: application/json requires the file to be JSON."`
-	ContentSchema    json.RawMessage `json:"contentSchema,omitempty" doc:"File fields with contentMediaType application/json only: a JSON Schema 2020-12 the file's JSON must match, at most 16 KiB, without references to other documents."`
+	ContentMediaType string `json:"contentMediaType,omitempty" enum:"application/json" doc:"File fields only: application/json requires the file to be JSON."`
 }
 
 // Fields describes the external page's inputs using JSON Schema property names and an application
