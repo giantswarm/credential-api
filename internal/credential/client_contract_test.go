@@ -24,26 +24,25 @@ func strict(t *testing.T, raw []byte, target any) {
 
 func TestClientTypesMatchTheAPI(t *testing.T) {
 	limit := 1.0
-	// #nosec G101 -- The Secret field holds a fixture Secret name, not a credential.
 	request := client.Request{
 		RequestID: "request", Person: client.Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Actor: &client.Actor{Issuer: "https://issuer.example.test", Subject: "agent"},
 		Namespace: "tenant", Secret: "tenant-credential-model-x", Mode: client.ModeCommit, Verb: client.VerbUpdate, Recipients: []string{"age1"},
 		Fields:    client.Fields{Type: "object", Properties: map[string]client.Field{"key": {Type: "number", Title: "t", Description: "d", WriteOnly: true, MinLength: 1, MaxLength: 2, Minimum: &limit, Maximum: &limit, Enum: []string{"a"}, ContentMediaType: client.MediaTypeJSON}}, Required: []string{"key"}},
 		Consumers: []client.Consumer{{Kind: "Model", Name: "x", Destinations: []string{"https://provider.example.test"}}}, Description: "note",
 	}
-	sent, err := json.Marshal(request) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	sent, err := json.Marshal(request)
 	require.NoError(t, err)
 	var create Create
 	strict(t, sent, &create)
-	received, err := json.Marshal(create) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	received, err := json.Marshal(create)
 	require.NoError(t, err)
 	require.JSONEq(t, string(sent), string(received))
 
-	status, err := json.Marshal(Status{ID: "id", State: complete, Mode: modeCommit, FileState: fileWaiting, ExpiresAt: time.Now().UTC(), URL: "https://credentials.example.test", Secret: "tenant-credential-model-x-b2c4d", Destinations: []string{"provider:Anthropic"}}) // #nosec G101 G117 -- The secret field is the Secret's name, not a value.
+	status, err := json.Marshal(Status{ID: "id", State: complete, Mode: modeCommit, FileState: fileWaiting, ExpiresAt: time.Now().UTC(), URL: "https://credentials.example.test", Secret: "tenant-credential-model-x-b2c4d", Destinations: []string{"provider:Anthropic"}})
 	require.NoError(t, err)
 	var read client.Status
 	strict(t, status, &read)
-	again, err := json.Marshal(read) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	again, err := json.Marshal(read)
 	require.NoError(t, err)
 	require.JSONEq(t, string(status), string(again))
 	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.FileWaiting, fileWaiting}, {client.FileAcknowledged, fileAcknowledged}, {client.FileExpired, fileExpired}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}, {client.VerbCreate, verbCreate}, {client.VerbUpdate, verbUpdate}, {client.MediaTypeJSON, mediaTypeJSON}} {

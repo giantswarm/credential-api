@@ -352,7 +352,7 @@ func (f *protocolFixture) managerClient(t *testing.T, token string) *client.Clie
 
 func clientRequest(t *testing.T, creation Create) client.Request {
 	t.Helper()
-	raw, err := json.Marshal(creation) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	raw, err := json.Marshal(creation)
 	require.NoError(t, err)
 	var request client.Request
 	require.NoError(t, json.Unmarshal(raw, &request))

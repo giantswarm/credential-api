@@ -11,7 +11,6 @@ import (
 
 func commitOperation(t *testing.T, recipients ...string) *Operation {
 	t.Helper()
-	// #nosec G101 -- The Secret field holds a fixture Secret name, not a credential.
 	return &Operation{Create: Create{Namespace: "tenant", Secret: "tenant-credential-model-example", Mode: modeCommit, Recipients: recipients}}
 }
 

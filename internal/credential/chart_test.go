@@ -25,7 +25,6 @@ func renderChart(t *testing.T, arguments ...string) (map[string]*unstructured.Un
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("requires helm")
 	}
-	// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
 	command := exec.CommandContext(t.Context(), "helm", append([]string{"template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml"}, arguments...)...)
 	rendered, err := command.CombinedOutput()
 	if err != nil {

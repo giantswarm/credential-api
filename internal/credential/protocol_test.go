@@ -413,7 +413,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = withoutKeys.Open(t.Context(), f.modelManager, creation)
 		require.ErrorIs(t, err, errUnsupportedMode)
 		for _, field := range []string{"organization", "replace", "destinationsOnly", "action"} {
-			raw, err := json.Marshal(f.request("removed-"+strings.ToLower(field), "alice")) // #nosec G117 -- The secret field is the Secret's name, not a value.
+			raw, err := json.Marshal(f.request("removed-"+strings.ToLower(field), "alice"))
 			require.NoError(t, err)
 			var withField map[string]any
 			require.NoError(t, json.Unmarshal(raw, &withField))
@@ -474,7 +474,6 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			f.idp.mu.Lock()
 			f.idp.subject = "alice"
 			f.idp.mu.Unlock()
-			// #nosec G204 G702 -- The fixed executable receives test fixture addresses as separate arguments.
 			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, origin, operation.ID, []string{"page", "popup"}[index], fmt.Sprintf("dom-%d", index))
 			output, err := command.CombinedOutput()
 			require.NoError(t, err, string(output))
@@ -936,7 +935,6 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, status, "a known operation still spends the bucket")
 	})
 	t.Run("chart routes drop the origin port", func(t *testing.T) {
-		// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
 		command := exec.CommandContext(t.Context(), "helm", "template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--set", "credentialOrigin=https://credentials.example.test:8443", "--set", "gatewayAPI.enabled=true", "--set", "gatewayAPI.parentRefs[0].name=gateway", "--set", "ingress.enabled=true", "--set", "ingress.tlsSecretName=credential-tls")
 		rendered, err := command.CombinedOutput()
 		require.NoError(t, err, string(rendered))
@@ -969,7 +967,6 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, 2, routes)
 	})
 	t.Run("admission refuses a write to a recreated namespace", func(t *testing.T) {
-		// #nosec G204 -- The fixed executable receives fixed test values as separate arguments.
 		command := exec.CommandContext(t.Context(), "helm", "template", "credential-api", "../../helm/credential-api", "--namespace", "admission-test", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--show-only", "templates/admission.yaml")
 		rendered, err := command.CombinedOutput()
 		require.NoError(t, err, string(rendered))
@@ -1059,7 +1056,6 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(body))
 	})
 	t.Run("rendered chart server dry run", func(t *testing.T) {
-		// #nosec G204 -- The fixed executable receives loopback fixture addresses as separate arguments.
 		command := exec.CommandContext(t.Context(), "helm", "--kube-context", "credential-api-envtest", "template", "credential-api", "../../helm/credential-api", "--namespace", "agent-platform-credential-api", "-f", "../../helm/credential-api/ci/ci-values.yaml", "--set", "installation=protocol", "--set", "credentialOrigin=https://credentials.example.test", "--set", "ingress.enabled=true", "--set", "ingress.tlsSecretName=credential-tls", "--set", "oauth.issuer="+f.idp.server.URL)
 		rendered, err := command.CombinedOutput()
 		require.NoError(t, err, string(rendered))

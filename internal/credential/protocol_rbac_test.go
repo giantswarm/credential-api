@@ -268,7 +268,7 @@ func TestJSONFileSyntaxAndSchemaRejectionThroughTheProtocol(t *testing.T) {
 		reference := map[string]any{"$ref": fmt.Sprintf("#/$defs/level%d", depth-1)}
 		definitions[fmt.Sprintf("level%d", depth)] = map[string]any{"allOf": []any{reference, reference}}
 	}
-	encoded, err := json.Marshal(creation) // #nosec G117 -- The secret field is a fixture Secret name, never a credential value.
+	encoded, err := json.Marshal(creation)
 	require.NoError(t, err)
 	var refused map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &refused))

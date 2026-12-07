@@ -66,7 +66,7 @@ func TestCredentialListing(t *testing.T) {
 	f.bindViewer(t, "listing", "viewer")
 	list, err := f.admin.CoreV1().ConfigMaps("listing").Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{})
 	require.NoError(t, err)
-	list.Data = map[string]string{"registered-by-the-platform": "opaque:one,https://api.example.test", "no-destination": ""} // #nosec G101 -- Secret names, not values.
+	list.Data = map[string]string{"registered-by-the-platform": "opaque:one,https://api.example.test", "no-destination": ""}
 	_, err = f.admin.CoreV1().ConfigMaps("listing").Update(t.Context(), list, metav1.UpdateOptions{})
 	require.NoError(t, err)
 
@@ -88,7 +88,7 @@ func TestCredentialListing(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, CredentialListing{Namespace: "listing", Entries: []CredentialEntry{
 			{Secret: "no-destination", Destinations: []string{}},
-			{Secret: "registered-by-the-platform", Destinations: []string{"opaque:one", "https://api.example.test"}}, // #nosec G101 -- Secret names, not values.
+			{Secret: "registered-by-the-platform", Destinations: []string{"opaque:one", "https://api.example.test"}},
 			{Secret: name, Destinations: []string{"https://provider.example.test"}},
 		}}, listing)
 		entries := auditEntries("", string(outcomeListed))

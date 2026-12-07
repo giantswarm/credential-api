@@ -7,6 +7,13 @@ linters:
   enable:
     - gosec
     - goconst
+  exclusions:
+    rules:
+      # Tests do not ship: fixture Secret names read as credentials (G101, G117) and the suites start helm
+      # and node on purpose (G204). Production code keeps gosec.
+      - path: _test\.go
+        linters:
+          - gosec
   settings:
     goconst:
       # Test fixtures repeat literals intentionally; keep production checks.
