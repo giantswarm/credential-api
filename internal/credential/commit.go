@@ -2,7 +2,6 @@ package credential
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/giantswarm/gitops-commit/sopsenc"
@@ -46,15 +45,12 @@ type commitWrite struct {
 }
 
 func (w *commitWrite) prepareConfirmation(ctx context.Context) (bool, error) {
-	err := w.review(ctx, "create")
-	if err == nil || !w.operation.replacesSecret() || !errors.Is(err, errSecretWriteDenied) {
-		return false, err
-	}
-	return false, w.review(ctx, "update")
+	return false, w.review(ctx, w.operation.Verb)
 }
 
 // check proves the person's rights with the values, then encrypts them and checks the file. The
-// credential's list entry goes to the manager with the file, so the pull request carries both.
+// credential's list entry, the confirmed destinations added to the cluster's, goes to the manager
+// with the file, so the pull request carries both.
 func (w *commitWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err := w.rights(ctx, data); err != nil {
 		return err
@@ -63,8 +59,12 @@ func (w *commitWrite) check(ctx context.Context, data map[string][]byte) error {
 	if err != nil {
 		return err
 	}
+	current, err := w.lists.current(ctx, w.operation)
+	if err != nil {
+		return err
+	}
 	w.file = file
-	w.operation.Destinations = nextEntry(w.operation, nil)
+	w.operation.Destinations = nextEntry(w.operation, current)
 	return nil
 }
 
@@ -72,28 +72,28 @@ func (w *commitWrite) write(ctx context.Context, _ map[string][]byte) (string, e
 	return w.store.keepFile(ctx, w.operation, w.file)
 }
 
-// rights dry-runs, as the person, the write the merged pull request makes: a create, or an update
-// of a Secret already in the cluster. Without replace, a Secret already in the cluster is a
-// conflict. A person who may update but not create is checked with the update.
+// rights dry-runs, as the person, the write the merged pull request makes: a create of a Secret
+// not in the cluster, or an update of one that is.
 func (w *commitWrite) rights(ctx context.Context, data map[string][]byte) error {
 	dryRun := []string{metav1.DryRunAll}
-	_, err := w.secrets.Create(ctx, w.secret(data), metav1.CreateOptions{DryRun: dryRun})
-	switch {
-	case err == nil:
-		return nil
-	case apierrors.IsAlreadyExists(err) && !w.operation.replacesSecret():
-		return refused(errSecretExists, "Secret exists and the request does not replace it")
-	case apierrors.IsAlreadyExists(err), apierrors.IsForbidden(err) && w.operation.replacesSecret():
-		_, updateErr := w.secrets.Update(ctx, w.secret(data), metav1.UpdateOptions{DryRun: dryRun})
-		if updateErr == nil {
-			return nil
+	if w.operation.replacesSecret() {
+		_, err := w.secrets.Update(ctx, w.secret(data), metav1.UpdateOptions{DryRun: dryRun})
+		if apierrors.IsNotFound(err) {
+			return refused(errSecretMissing, "Secret to update does not exist")
 		}
-		if apierrors.IsNotFound(updateErr) {
+		if err != nil {
 			return writeError(err)
 		}
-		return writeError(updateErr)
+		return nil
 	}
-	return writeError(err)
+	_, err := w.secrets.Create(ctx, w.secret(data), metav1.CreateOptions{DryRun: dryRun})
+	if apierrors.IsAlreadyExists(err) {
+		return refused(errSecretExists, "Secret exists and the request creates it")
+	}
+	if err != nil {
+		return writeError(err)
+	}
+	return nil
 }
 
 // seal encrypts the values as the operation's Secret for its recipients and checks the result
@@ -137,19 +137,19 @@ func sameRecipients(a, b []string) bool {
 	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }
 
-// commitDestinations only allows new destinations in commit mode: the person's save checks they
-// may update the Secret, and the manager commits the entry, joined with the one the cluster's list
-// holds, for GitOps to apply. Nothing is written or kept.
+// commitDestinations only adds destinations in commit mode: the person's save checks the Secret
+// exists and they may update it, and the manager commits the entry, added to the one the cluster's
+// list holds, for GitOps to apply. Nothing is written or kept.
 type commitDestinations struct {
 	*secretWrite
 }
 
 func (w *commitDestinations) prepareConfirmation(ctx context.Context) (bool, error) {
-	return false, w.review(ctx, "update")
+	return false, w.existing(ctx)
 }
 
 func (w *commitDestinations) check(ctx context.Context, _ map[string][]byte) error {
-	if err := w.review(ctx, "update"); err != nil {
+	if err := w.existing(ctx); err != nil {
 		return err
 	}
 	current, err := w.lists.current(ctx, w.operation)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestManagerAuthenticationRejectsAHumanTokenForItsAudience(t *testing.T) {
 	require.True(t, review.Status.Authenticated, "the cluster accepts the human token for this audience")
 	logged := auditLog(t)
 	_, err = service.AuthenticateManager(t.Context(), token)
-	require.ErrorIs(t, err, errManagerRefused)
+	require.ErrorIs(t, err, errManagerUnauthenticated)
 	refusals := logged("", string(outcomeRefusedManager))
 	require.NotEmpty(t, refusals)
 	require.Equal(t, "token identity is not a ServiceAccount with a UID", refusals[len(refusals)-1]["reason"])
@@ -69,6 +70,38 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		_, err = models.Open(t.Context(), in("missing", "missing"))
 		refusedManager(t, err)
 		require.NotErrorIs(t, err, client.ErrNotFound, "a manager learns nothing of a namespace it may not use")
+	})
+
+	t.Run("a Role with resourceNames scopes a manager to named Secrets", func(t *testing.T) {
+		logged := auditLog(t)
+		f.servedNamespace(t, "named", true)
+		named := f.managerClient(t, f.manager(t, "named", "credential-api"))
+		allowed := f.request("named-allowed", "alice")
+		allowed.Namespace = "named"
+		_, err := f.admin.RbacV1().Roles("named").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}, ResourceNames: []string{allowed.Secret}}}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		_, err = f.admin.RbacV1().RoleBindings("named").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "named-manager"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "named", Namespace: "managers"}}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		var opened client.Status
+		require.Eventually(t, func() bool {
+			opened, err = named.Open(t.Context(), clientRequest(t, allowed))
+			return err == nil
+		}, 5*time.Second, 50*time.Millisecond, "the Secret the Role names")
+		other := f.request("named-other", "alice")
+		other.Namespace = "named"
+		_, err = named.Open(t.Context(), clientRequest(t, other))
+		refusedManager(t, err)
+		refusals := logged("", string(outcomeRefusedManager))
+		require.Equal(t, other.Secret, refusals[len(refusals)-1]["secret"])
+		require.Equal(t, "access review denied create on operations", refusals[len(refusals)-1]["reason"])
+
+		status, err := named.Status(t.Context(), opened.ID)
+		require.NoError(t, err, "reading the operation reviews the same name")
+		require.Equal(t, client.StatePending, status.State)
+		saved, err := f.saveAs(t, "alice", opened.ID, values)
+		require.NoError(t, err, "the person's link works while the manager may use the name")
+		require.Equal(t, complete, saved.State)
+		require.True(t, strings.HasPrefix(saved.Secret, allowed.Secret+"-"), "a create's access review names its stem")
 	})
 
 	t.Run("a ClusterRoleBinding lets a manager into every served namespace", func(t *testing.T) {
@@ -141,10 +174,15 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		require.ErrorIs(t, err, client.ErrNotFound)
 		_, err = recreated.FetchFile(t.Context(), opened.ID)
 		require.ErrorIs(t, err, client.ErrNotFound)
-		_, err = recreated.Open(t.Context(), clientRequest(t, creation))
-		var problem *client.Error
-		require.ErrorAs(t, err, &problem)
-		require.Equal(t, http.StatusConflict, problem.Status)
+		reopened, err := recreated.Open(t.Context(), clientRequest(t, creation))
+		require.NoError(t, err, "the recreated account's retry is its own operation")
+		require.NotEqual(t, opened.ID, reopened.ID)
+		require.Equal(t, client.StatePending, reopened.State)
+		stored, err := f.service.store.read(t.Context(), opened.ID)
+		require.NoError(t, err)
+		require.Equal(t, complete, stored.State, "the earlier account's operation is left as it was")
+		_, err = recreated.FetchFile(t.Context(), opened.ID)
+		require.ErrorIs(t, err, client.ErrNotFound)
 	})
 }
 
@@ -170,7 +208,7 @@ func TestNamespacesAreServedBySelectorAndBoundByUID(t *testing.T) {
 		require.ErrorIs(t, err, client.ErrNamespaceNotServed)
 		var problem *client.Error
 		require.ErrorAs(t, err, &problem)
-		require.Equal(t, http.StatusBadRequest, problem.Status)
+		require.Equal(t, http.StatusForbidden, problem.Status)
 		require.Equal(t, namespaceNotServedType, problem.Type)
 		require.NotErrorIs(t, err, client.ErrNotFound)
 	})
@@ -230,7 +268,7 @@ func TestJSONFileSyntaxAndSchemaRejectionThroughTheProtocol(t *testing.T) {
 		reference := map[string]any{"$ref": fmt.Sprintf("#/$defs/level%d", depth-1)}
 		definitions[fmt.Sprintf("level%d", depth)] = map[string]any{"allOf": []any{reference, reference}}
 	}
-	encoded, err := json.Marshal(creation) // #nosec G117 -- The secret field is a fixture Secret name, never a credential value.
+	encoded, err := json.Marshal(creation)
 	require.NoError(t, err)
 	var refused map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &refused))

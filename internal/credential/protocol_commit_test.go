@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/credential-api/client"
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 func (f *protocolFixture) commitRequest(name, subject string) Create {
@@ -90,7 +91,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Empty(t, logged(operation.ID, "attempt"))
 	})
 
-	t.Run("a Secret already in the cluster needs a replacement", func(t *testing.T) {
+	t.Run("a Secret already in the cluster needs an update, and an update needs the Secret", func(t *testing.T) {
 		creation := f.commitRequest("commit-exists", "alice")
 		operation := f.open(t, creation)
 		chosen := f.name(t, operation.ID)
@@ -100,7 +101,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.ErrorIs(t, err, errSecretExists)
 		status, _ := problem(err)
 		require.Equal(t, http.StatusConflict, status)
-		creation.RequestID, creation.Action, creation.Secret = "commit-exists-replace", actionReplace, chosen
+		creation.RequestID, creation.Verb, creation.Secret = "commit-exists-update", verbUpdate, chosen
 		operation = f.open(t, creation)
 		saved, err := f.commitSave(t, f.service, "alice", operation.ID, values)
 		require.NoError(t, err)
@@ -108,6 +109,17 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		existing, err := tenant.Get(t.Context(), creation.Secret, metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Empty(t, existing.Data, "commit mode never writes the Secret in the cluster")
+
+		creation.RequestID, creation.Secret = "commit-missing-update", "tenant-credential-model-never-created"
+		operation = f.open(t, creation)
+		_, err = f.commitSave(t, f.service, "alice", operation.ID, values)
+		require.ErrorIs(t, err, errSecretMissing)
+		status, _ = problem(err)
+		require.Equal(t, http.StatusConflict, status)
+		stored, err := f.service.store.read(t.Context(), operation.ID)
+		require.NoError(t, err)
+		require.Equal(t, pending, stored.State, "refused before the claim")
+		noFile(t, operation.ID)
 	})
 
 	t.Run("values above the Secret limit are refused before the claim", func(t *testing.T) {
@@ -156,7 +168,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.Equal(t, saved.Secret, secret.Name, "the manager learns the name with the outcome")
 		require.Equal(t, []string{"https://provider.example.test"}, saved.Destinations, "the manager commits the entry with the file")
 		require.Equal(t, "tenant", secret.Namespace)
-		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), defaultDestinationList, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if list, err := f.admin.CoreV1().ConfigMaps("tenant").Get(t.Context(), destinations.ConfigMapName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			require.NoError(t, err)
 			require.NotContains(t, list.Data, secret.Name, "commit mode leaves the list to the pull request")
 		}
@@ -340,7 +352,7 @@ func (f *protocolFixture) managerClient(t *testing.T, token string) *client.Clie
 
 func clientRequest(t *testing.T, creation Create) client.Request {
 	t.Helper()
-	raw, err := json.Marshal(creation) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	raw, err := json.Marshal(creation)
 	require.NoError(t, err)
 	var request client.Request
 	require.NoError(t, json.Unmarshal(raw, &request))

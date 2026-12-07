@@ -12,15 +12,17 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
 func TestBrowserAccessReviewPreservesTheManagersVerifiedIdentity(t *testing.T) {
 	manager := Manager{Username: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"models"}}}
-	client := fake.NewClientset(testNamespace("tenant", "namespace-uid", map[string]string{testServedLabel: "true"}), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: defaultDestinationList, Namespace: "tenant"}})
+	client := fake.NewClientset(testNamespace("tenant", "namespace-uid", map[string]string{testServedLabel: "true"}), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinations.ConfigMapName, Namespace: "tenant"}})
 	namespaces, err := newServedNamespaces(testSelector)
 	require.NoError(t, err)
 	service := &Service{admin: client, namespaces: namespaces, configuration: Config{IdentifierKey: []byte(strings.Repeat("k", 32))}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
-	service.lists = &lists{service: service, name: defaultDestinationList}
+	service.lists = &lists{service: service}
 	var reviews int
 	client.PrependReactor("create", "subjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		reviews++
@@ -29,6 +31,7 @@ func TestBrowserAccessReviewPreservesTheManagersVerifiedIdentity(t *testing.T) {
 		require.Equal(t, manager.UID, spec.UID)
 		require.Equal(t, manager.Groups, spec.Groups)
 		require.Equal(t, manager.Extra, spec.Extra)
+		require.Equal(t, "tenant-credential-model-sonnet", spec.ResourceAttributes.Name, "the request's Secret, also when the browser reads the operation")
 		return true, &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}, nil
 	})
 	request := validRequest()

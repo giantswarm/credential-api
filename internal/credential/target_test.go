@@ -34,7 +34,7 @@ func TestTargetDistinguishesUnavailableNamespacesFromMissingOnes(t *testing.T) {
 	service := &Service{admin: client}
 	_, err := service.target(t.Context(), "tenant")
 	require.ErrorIs(t, err, errDependencyUnavailable)
-	require.NotErrorIs(t, err, errOperationGone)
+	require.NotErrorIs(t, err, errNamespaceNotServed)
 }
 
 func TestTargetBindsASelectedNamespaceByItsUID(t *testing.T) {
@@ -55,8 +55,8 @@ func TestTargetBindsASelectedNamespaceByItsUID(t *testing.T) {
 	}{
 		{namespace: "selected", want: "selected-uid"},
 		{namespace: "other", refused: errNamespaceNotServed},
-		{namespace: "terminating", refused: errOperationGone},
-		{namespace: "gone", refused: errOperationGone},
+		{namespace: "terminating", refused: errNamespaceNotServed},
+		{namespace: "gone", refused: errNamespaceNotServed},
 	} {
 		t.Run(test.namespace, func(t *testing.T) {
 			got, err := service.target(t.Context(), test.namespace)

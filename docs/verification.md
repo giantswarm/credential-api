@@ -8,13 +8,13 @@ The Go suite starts a real Kubernetes 1.37.0 API server and etcd through control
 
 The suite verifies:
 
-- ServiceAccount TokenReview authentication for the requested audience and token lifetime, rejection of human identities, and namespace-scoped manager authorization before namespace reads.
+- ServiceAccount TokenReview authentication for the requested audience and token lifetime with a 401 Bearer challenge, rejection of human identities, and manager authorization scoped to the namespace and the Secret's name (RBAC `resourceNames`) before namespace reads.
 - Operation ownership by manager username and UID, retention of the verified UID, groups and extra attributes for browser access reviews, and refusal after a binding is revoked.
 - Namespace selection and UID binding, including a namespace that stops being selected, a recreated namespace and temporary API unavailability.
-- `create`, `replace` and `add-destinations`, destination-list absence at open and save, and preservation of existing values when only destinations change.
+- `create` and `update`, with and without fields; additive entries; the Secret written before its entry, an entry write that fails after it and its completion by a later save or read; a full entry refused before any write; a missing Secret on update; destination-list absence at open and save; and preservation of existing values when only destinations change.
 - Bounded JSON syntax checks, preservation of file contents, rejection of request-supplied validation schemas, and the distinction between string enums and file uploads.
 - Browser ownership, OIDC issuer, audience, authorized party and nonce validation; CSRF, origin and request-header checks; encrypted server-side sessions; sign-out; and session expiry.
-- Version-pinned replacement, concurrent saves, disconnected writes, uncertain outcomes, audit reservation and recovery, encrypted-file retention, ETags, acknowledgement and cleanup.
+- Version-pinned updates that re-pin after a conflict, concurrent saves, disconnected writes, uncertain outcomes, audit reservation and recovery, encrypted-file retention, ETags, acknowledgement and cleanup.
 - Listing authorization and responses containing only destination metadata, with no Secret or consumer reads.
 - The rendered chart's API-server admission behavior, unbound manager/viewer roles, destination-list permissions, namespace-selector configuration, routes and restricted container security context.
 

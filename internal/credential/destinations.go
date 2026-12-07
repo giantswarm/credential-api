@@ -6,17 +6,18 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/util/retry"
+
+	"github.com/giantswarm/credential-api/destinations"
 )
 
-const (
-	// maxDestination bounds one destination, and maxEntry one credential's entry, so a list holds
-	// many credentials within the 1 MiB ConfigMap limit.
-	maxDestination = 512
-	maxEntry       = 64 << 10
-)
+// maxDestination bounds one destination; the destinations module bounds an entry, so a list holds
+// many credentials within the 1 MiB ConfigMap limit.
+const maxDestination = 512
 
 // printable reports whether value is 1 to limit bytes of printable ASCII without whitespace:
 // nothing that renders as something else, so a destination the person confirms reads as what is
@@ -39,18 +40,18 @@ func validDestination(destination string) bool {
 	return printable(destination, maxDestination) && !strings.Contains(destination, ",")
 }
 
-// normalizeConsumers returns the consumers with their destinations sorted and without
+// canonicalConsumers returns the consumers with their destinations sorted and without
 // duplicates, and refuses a request whose destinations do not fit in one entry.
-func normalizeConsumers(consumers []Consumer) ([]Consumer, error) {
-	normalized := make([]Consumer, 0, len(consumers))
+func canonicalConsumers(consumers []Consumer) ([]Consumer, error) {
+	canonical := make([]Consumer, 0, len(consumers))
 	for _, consumer := range consumers {
 		consumer.Destinations = sortedSet(slices.Clone(consumer.Destinations))
-		normalized = append(normalized, consumer)
+		canonical = append(canonical, consumer)
 	}
-	if _, err := formatEntry(confirmedDestinations(normalized)); err != nil {
+	if _, err := destinations.FormatEntry(confirmedDestinations(canonical)); err != nil {
 		return nil, errMalformedRequest
 	}
-	return normalized, nil
+	return canonical, nil
 }
 
 // confirmedDestinations is every consumer's destinations, sorted, without duplicates: what the
@@ -63,16 +64,12 @@ func confirmedDestinations(consumers []Consumer) []string {
 	return sortedSet(confirmed)
 }
 
-// nextEntry is the entry a save leaves: the confirmed destinations, joined with the current entry
-// when the operation only allows destinations. A value write states every destination of the
-// credential, so its entry replaces the current one; removing a destination never sends a value
-// anywhere new.
+// nextEntry is the entry a save leaves: the confirmed destinations added to the current entry.
+// No save removes a destination, so writing the entry again, after a lost answer or a restart,
+// leaves the same list, and an entry written ahead of or without its value never allows more
+// than was confirmed.
 func nextEntry(operation *Operation, current []string) []string {
-	confirmed := confirmedDestinations(operation.Consumers)
-	if operation.addsDestinations() {
-		return sortedSet(append(confirmed, current...))
-	}
-	return confirmed
+	return sortedSet(append(confirmedDestinations(operation.Consumers), current...))
 }
 
 func sortedSet(values []string) []string {
@@ -80,81 +77,72 @@ func sortedSet(values []string) []string {
 	return slices.Compact(values)
 }
 
-// parseEntry is the destinations of an entry, without blanks.
-func parseEntry(entry string) []string {
-	var destinations []string
-	for destination := range strings.SplitSeq(entry, ",") {
-		if destination = strings.TrimSpace(destination); destination != "" {
-			destinations = append(destinations, destination)
-		}
-	}
-	return destinations
-}
-
-// formatEntry joins destinations into an entry: sorted, without blanks or duplicates, at most
-// maxEntry bytes.
-func formatEntry(destinations []string) (string, error) {
-	destinations = sortedSet(slices.DeleteFunc(slices.Clone(destinations), func(destination string) bool { return destination == "" }))
-	entry := strings.Join(destinations, ",")
-	if len(entry) > maxEntry {
-		return "", errMalformedRequest
-	}
-	return entry, nil
-}
-
-// lists reads and writes the namespaces' destination lists: value-less ConfigMaps named name,
-// one key per credential Secret. The platform creates them; credential-api only changes the key
-// of the Secret a person saves.
+// lists reads and writes the namespaces' destination lists: value-less ConfigMaps named
+// destinations.ConfigMapName, one key per credential Secret. The platform creates them;
+// credential-api only adds to the key of the Secret a person saves.
 type lists struct {
 	service *Service
-	name    string
+}
+
+func (l *lists) get(ctx context.Context, namespace string) (*corev1.ConfigMap, error) {
+	list, err := l.service.admin.CoreV1().ConfigMaps(namespace).Get(ctx, destinations.ConfigMapName, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		return list, nil
+	case apierrors.IsNotFound(err):
+		return nil, refused(errDestinationListMissing, "destination list missing")
+	}
+	return nil, refused(errDependencyUnavailable, "destination list read: "+statusReason(err))
 }
 
 // exists refuses a save in a namespace without its list.
 func (l *lists) exists(ctx context.Context, namespace string) error {
-	_, err := l.service.admin.CoreV1().ConfigMaps(namespace).Get(ctx, l.name, metav1.GetOptions{})
-	return l.readError(err)
-}
-
-func (l *lists) readError(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case apierrors.IsNotFound(err):
-		return refused(errDestinationListMissing, "destination list missing")
-	}
-	return refused(errDependencyUnavailable, "destination list read: "+statusReason(err))
+	_, err := l.get(ctx, namespace)
+	return err
 }
 
 // current reads the operation's credential's entry from its namespace's list.
 func (l *lists) current(ctx context.Context, operation *Operation) ([]string, error) {
-	list, err := l.service.admin.CoreV1().ConfigMaps(operation.Namespace).Get(ctx, l.name, metav1.GetOptions{})
-	if err := l.readError(err); err != nil {
+	list, err := l.get(ctx, operation.Namespace)
+	if err != nil {
 		return nil, err
 	}
-	return parseEntry(list.Data[operation.name()]), nil
+	return destinations.ParseEntry(list.Data[operation.name()]), nil
 }
 
-// writeEntry writes the operation's entry to its namespace's list as credential-api and returns the
-// entry and the list's resource version. It never touches another key and never creates the list.
-// Every failure is a refusal: the entry is set, not added to, so a save that writes it again
-// leaves the same list.
+// fits refuses an operation whose entry, its confirmed destinations added to the current one, would
+// exceed its limit. The list can still fill up before the write; finish reports that.
+func (l *lists) fits(ctx context.Context, operation *Operation) error {
+	current, err := l.current(ctx, operation)
+	if err != nil {
+		return err
+	}
+	if _, err := destinations.FormatEntry(nextEntry(operation, current)); err != nil {
+		return refused(errDestinationListFull, "destination list entry above its limit")
+	}
+	return nil
+}
+
+// writeEntry adds the operation's confirmed destinations to its entry in the namespace's list, as
+// credential-api, and returns the entry and the list's resource version. It never touches another
+// key, never removes a destination and never creates the list, so writing it again leaves the
+// same list: every failure is a refusal a later save can repeat.
 func (l *lists) writeEntry(ctx context.Context, operation *Operation) ([]string, string, error) {
 	maps := l.service.admin.CoreV1().ConfigMaps(operation.Namespace)
 	var entry []string
 	var version string
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		list, err := maps.Get(ctx, l.name, metav1.GetOptions{})
-		if err := l.readError(err); err != nil {
+		list, err := l.get(ctx, operation.Namespace)
+		if err != nil {
 			return err
 		}
 		if list.Data == nil {
 			list.Data = map[string]string{}
 		}
-		entry = nextEntry(operation, parseEntry(list.Data[operation.name()]))
-		formatted, err := formatEntry(entry)
+		entry = nextEntry(operation, destinations.ParseEntry(list.Data[operation.name()]))
+		formatted, err := destinations.FormatEntry(entry)
 		if err != nil {
-			return refused(errMalformedRequest, "destination list entry above its limit")
+			return refused(errDestinationListFull, "destination list entry above its limit")
 		}
 		list.Data[operation.name()] = formatted
 		written, err := maps.Update(ctx, list, metav1.UpdateOptions{})
@@ -166,10 +154,12 @@ func (l *lists) writeEntry(ctx context.Context, operation *Operation) ([]string,
 	switch {
 	case err == nil:
 		return entry, version, nil
-	case errors.Is(err, errMalformedRequest), errors.Is(err, errDestinationListMissing), errors.Is(err, errDependencyUnavailable):
+	case errors.Is(err, errDestinationListFull), errors.Is(err, errDestinationListMissing), errors.Is(err, errDependencyUnavailable):
 		return nil, "", err
 	case apierrors.IsNotFound(err):
 		return nil, "", refused(errDestinationListMissing, "destination list missing")
+	case apierrors.IsRequestEntityTooLargeError(err), apierrors.HasStatusCause(err, metav1.CauseType(field.ErrorTypeTooLong)):
+		return nil, "", refused(errDestinationListFull, "destination list above the ConfigMap size limit: "+statusReason(err))
 	}
 	return nil, "", refused(errDependencyUnavailable, "destination list write: "+statusReason(err))
 }

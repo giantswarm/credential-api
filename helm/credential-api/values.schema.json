@@ -1,56 +1,5 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$defs": {
-        "_definitions.json": {
-            "definitions": {
-                "io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector": {
-                    "type": "object",
-                    "description": "A label selector is a label query over a set of resources. The result of matchLabels and matchExpressions are ANDed. An empty label selector matches all objects. A null label selector matches no objects.",
-                    "properties": {
-                        "matchExpressions": {
-                            "type": "array",
-                            "description": "matchExpressions is a list of label selector requirements. The requirements are ANDed.",
-                            "items": {
-                                "$ref": "#/$defs/_definitions.json/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelectorRequirement"
-                            }
-                        },
-                        "matchLabels": {
-                            "type": "object",
-                            "description": "matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels map is equivalent to an element of matchExpressions, whose key field is \"key\", the operator is \"In\", and the values array contains only \"value\". The requirements are ANDed.",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                },
-                "io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelectorRequirement": {
-                    "type": "object",
-                    "description": "A label selector requirement is a selector that contains values, a key, and an operator that relates the key and values.",
-                    "required": [
-                        "key",
-                        "operator"
-                    ],
-                    "properties": {
-                        "key": {
-                            "type": "string",
-                            "description": "key is the label key that the selector applies to."
-                        },
-                        "operator": {
-                            "type": "string",
-                            "description": "operator represents a key's relationship to a set of values. Valid operators are In, NotIn, Exists and DoesNotExist."
-                        },
-                        "values": {
-                            "type": "array",
-                            "description": "values is an array of string values. If the operator is In or NotIn, the values array must be non-empty. If the operator is Exists or DoesNotExist, the values array must be empty. This array is replaced during a strategic merge patch.",
-                            "items": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    },
     "type": "object",
     "additionalProperties": false,
     "properties": {
@@ -112,10 +61,6 @@
         },
         "credentialOrigin": {
             "type": "string"
-        },
-        "destinationList": {
-            "type": "string",
-            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"
         },
         "existingSecret": {
             "type": "string"
@@ -228,7 +173,48 @@
                     "type": "null"
                 },
                 {
-                    "$ref": "#/$defs/_definitions.json/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector"
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "matchExpressions": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "key",
+                                    "operator"
+                                ],
+                                "additionalProperties": false,
+                                "properties": {
+                                    "key": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    "operator": {
+                                        "enum": [
+                                            "In",
+                                            "NotIn",
+                                            "Exists",
+                                            "DoesNotExist"
+                                        ]
+                                    },
+                                    "values": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "string"
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "matchLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "minProperties": 1
                 }
             ]
         },

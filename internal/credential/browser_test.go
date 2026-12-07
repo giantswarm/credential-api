@@ -53,11 +53,21 @@ func TestIDTokenClaimsFollowOIDCCore(t *testing.T) {
 
 func TestOperationIdentifiersNeedTheKey(t *testing.T) {
 	request := Create{RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}}
-	first := identifier([]byte(strings.Repeat("a", 32)), managerIdentity, request)
+	manager := Manager{Username: managerIdentity, UID: "manager-uid"}
+	first := identifier([]byte(strings.Repeat("a", 32)), manager, request)
 	require.Len(t, first, 48)
-	require.Equal(t, first, identifier([]byte(strings.Repeat("a", 32)), managerIdentity, request))
-	require.NotEqual(t, first, identifier([]byte(strings.Repeat("b", 32)), managerIdentity, request))
-	require.NotEqual(t, first, digest([]any{managerIdentity, request.Person, request.RequestID})[:48])
+	require.Equal(t, first, identifier([]byte(strings.Repeat("a", 32)), manager, request))
+	require.NotEqual(t, first, identifier([]byte(strings.Repeat("b", 32)), manager, request))
+	require.NotEqual(t, first, digest([]any{managerIdentity, "manager-uid", request.Person, request.RequestID})[:48])
+}
+
+func TestOperationIdentifiersDifferByManagerUID(t *testing.T) {
+	key := []byte(strings.Repeat("a", 32))
+	request := Create{RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}}
+	original := identifier(key, Manager{Username: managerIdentity, UID: "original-uid"}, request)
+	recreated := identifier(key, Manager{Username: managerIdentity, UID: "recreated-uid"}, request)
+	require.NotEqual(t, original, recreated, "a recreated ServiceAccount with the same name opens its own operation")
+	require.Equal(t, original, identifier(key, Manager{Username: managerIdentity, UID: "original-uid", Groups: []string{"other"}}, request), "groups and extra do not name the operation")
 }
 
 func TestAuditPruningKeepsWithinRetentionAndCapacity(t *testing.T) {

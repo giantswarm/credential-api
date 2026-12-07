@@ -71,9 +71,11 @@ func TestOpenRefusalsMatchTheirProblemTypes(t *testing.T) {
 		body        string
 		notServed   bool
 		listMissing bool
+		listFull    bool
 	}{
-		"the unserved namespace's problem type": {status: http.StatusBadRequest, body: `{"type":"` + namespaceNotServedType + `","status":400,"detail":"not served"}`, notServed: true},
+		"the unserved namespace's problem type": {status: http.StatusForbidden, body: `{"type":"` + namespaceNotServedType + `","status":403,"detail":"not served"}`, notServed: true},
 		"the missing list's problem type":       {status: http.StatusConflict, body: `{"type":"` + destinationListMissingType + `","status":409,"detail":"no list"}`, listMissing: true},
+		"the full list's problem type":          {status: http.StatusConflict, body: `{"type":"` + destinationListFullType + `","status":409,"detail":"no room"}`, listFull: true},
 		"another conflict":                      {status: http.StatusConflict, body: `{"status":409,"detail":"changed"}`},
 		"another bad request":                   {status: http.StatusBadRequest, body: `{"status":400,"detail":"invalid credential request"}`},
 		"about:blank":                           {status: http.StatusBadRequest, body: `{"type":"about:blank","status":400}`},
@@ -101,10 +103,54 @@ func TestOpenRefusalsMatchTheirProblemTypes(t *testing.T) {
 			if errors.Is(err, ErrDestinationListMissing) != test.listMissing {
 				t.Fatalf("errors.Is(%v, ErrDestinationListMissing) = %v", err, !test.listMissing)
 			}
+			if errors.Is(err, ErrDestinationListFull) != test.listFull {
+				t.Fatalf("errors.Is(%v, ErrDestinationListFull) = %v", err, !test.listFull)
+			}
 			if errors.Is(err, ErrNotFound) != (test.status == http.StatusNotFound) {
 				t.Fatalf("errors.Is(%v, ErrNotFound) mismatched", err)
 			}
 		})
+	}
+}
+
+func TestOpenAcceptsANewAndAnExistingOperation(t *testing.T) {
+	for _, status := range []int{http.StatusCreated, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.Method != http.MethodPost || request.URL.Path != "/v1/operations" {
+					t.Errorf("request = %s %s", request.Method, request.URL.Path)
+				}
+				writer.Header().Set("Location", "/v1/operations/abc")
+				writer.WriteHeader(status)
+				_, _ = writer.Write([]byte(`{"id":"abc","state":"pending","mode":"apply"}`))
+			}))
+			t.Cleanup(server.Close)
+			client, err := New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			opened, err := client.Open(t.Context(), Request{RequestID: "request", Verb: VerbCreate})
+			if err != nil || opened.ID != "abc" || opened.State != StatePending {
+				t.Fatalf("open = %+v, %v", opened, err)
+			}
+		})
+	}
+}
+
+func TestOpenRefusesAnotherSuccessStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusAccepted)
+		_, _ = writer.Write([]byte(`{"id":"abc","state":"pending"}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Open(t.Context(), Request{RequestID: "request"})
+	var problem *Error
+	if !errors.As(err, &problem) || problem.Status != http.StatusAccepted {
+		t.Fatalf("open with 202 = %v", err)
 	}
 }
 

@@ -55,12 +55,14 @@ var (
 	errFilePreconditionInvalid  = errors.New("If-Match must contain explicit entity-tags; wildcard acknowledgements are unsupported")
 	errFilePreconditionFailed   = errors.New("file does not match the acknowledgement's If-Match")
 	errOperationGone            = errors.New("operation unavailable; restart from the original request")
-	// errNamespaceNotServed answers a creation in a namespace the namespace selector does not
-	// select.
+	// errNamespaceNotServed answers a request in a namespace the namespace selector does not
+	// select, or that does not exist.
 	errNamespaceNotServed = errors.New("credential-api does not serve this namespace")
 	// errDestinationListMissing answers an open or a save in a namespace without its destination
 	// list, which credential-api never creates.
 	errDestinationListMissing = errors.New("the namespace has no destination list; the platform must create it before credentials can be requested or saved there")
+	// errDestinationListFull answers a save whose entry or list would exceed its size limit.
+	errDestinationListFull = errors.New("the namespace's destination list has no room for this entry; ask an admin of the platform")
 	// errNoSession answers a browser request without a valid session: none, an expired or
 	// unreadable one, or a sign-in flow that did not complete.
 	errNoSession = errors.New("not signed in; open the link you were sent to sign in")
@@ -69,16 +71,21 @@ var (
 	errCrossSiteRequest = errors.New("request refused: it did not come from the credential page")
 	// errSignInMismatch answers a sign-in whose issuer and subject are not the operation's person's;
 	// the same person signed in through another login is another sign-in.
-	errSignInMismatch    = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
-	errTokenRejected     = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
-	errOperationChanged  = errors.New("operation changed; refresh the confirmation")
-	errManagerRefused    = errors.New("manager refused: the token or its ServiceAccount is not allowed")
-	errSecretWriteDenied = errors.New("person may not write the Secret")
-	errOutcomeUncertain  = errors.New("save outcome is uncertain; no unconditional retry is permitted")
-	errUnsupportedMode   = errors.New("unsupported mode: apply, or commit where the installation allows it")
-	errSecretExists      = errors.New("the Secret already exists in the cluster and the request does not replace it; start the request again as a replacement")
-	errFileTooLarge      = errors.New("the encrypted values exceed the 1 MiB Secret limit; enter smaller values")
-	errRateLimited       = errors.New("too many requests; try again shortly")
+	errSignInMismatch   = errors.New("this operation was opened for another sign-in; reload the page to sign in with that account, sharing a link does not transfer an operation")
+	errTokenRejected    = errors.New("the cluster did not accept this sign-in; reload the page to sign in again, and ask an admin if it happens again")
+	errOperationChanged = errors.New("operation changed; refresh the confirmation")
+	// errManagerUnauthenticated answers a manager call without a bearer token TokenReview accepts
+	// as a ServiceAccount's, for the service's audience, lasting at most an hour.
+	errManagerUnauthenticated = errors.New("manager token missing or not accepted")
+	errManagerRefused         = errors.New("manager refused: its ServiceAccount may not do this here")
+	errSecretWriteDenied      = errors.New("person may not write the Secret")
+	errOutcomeUncertain       = errors.New("save outcome is uncertain; no unconditional retry is permitted")
+	errUnsupportedMode        = errors.New("unsupported mode: apply, or commit where the installation allows it")
+	errSecretMissing          = errors.New("the Secret to update no longer exists; start the request again to create it")
+	errEntryPending           = errors.New("the value is saved but its destinations are not added yet; save again to finish")
+	errSecretExists           = errors.New("the Secret already exists in the cluster and the request does not update it; start the request again as an update")
+	errFileTooLarge           = errors.New("the encrypted values exceed the 1 MiB Secret limit; enter smaller values")
+	errRateLimited            = errors.New("too many requests; try again shortly")
 )
 
 type Person struct {
@@ -92,9 +99,9 @@ type Actor struct {
 }
 
 type Consumer struct {
-	Kind         string   `json:"kind" doc:"Kind of the consumer object referencing the Secret, 1 to 128 printable ASCII characters without whitespace."`
-	Name         string   `json:"name" doc:"Name of the consumer object, 1 to 253 printable ASCII characters without whitespace."`
-	Destinations []string `json:"destinations" doc:"Where the consumer sends the Secret, 1 to 64, opaque to credential-api: each 1 to 512 printable ASCII characters without whitespace or comma, stored and shown as given."`
+	Kind         string   `json:"kind" minLength:"1" maxLength:"128" pattern:"^[!-~]+$" doc:"Kind of the consumer object referencing the Secret, 1 to 128 printable ASCII characters without whitespace."`
+	Name         string   `json:"name" minLength:"1" maxLength:"253" pattern:"^[!-~]+$" doc:"Name of the consumer object, 1 to 253 printable ASCII characters without whitespace."`
+	Destinations []string `json:"destinations" minItems:"1" maxItems:"64" doc:"Where the consumer sends the Secret, opaque to credential-api: each 1 to 512 printable ASCII characters without whitespace or comma, stored and shown as given."`
 }
 
 type Field struct {
@@ -126,11 +133,11 @@ type Create struct {
 	Person      Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
 	Actor       *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
 	Namespace   string     `json:"namespace" doc:"Namespace of the Secret; the installation's namespace selector must select it."`
-	Secret      string     `json:"secret" doc:"Name of the Secret. With action create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and add-destinations name the existing Secret."`
+	Secret      string     `json:"secret" doc:"Name of the Secret. With verb create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; with verb update it names the existing Secret. The manager's access review carries this name, so RBAC resourceNames on operations can scope a manager to it."`
 	Mode        string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
-	Action      string     `json:"action" enum:"create,replace,add-destinations" doc:"create creates a new Secret; replace writes new values over an existing one; add-destinations keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields. These are credential-api actions, not MCP elicitation response actions."`
-	Fields      Fields     `json:"fields,omitzero" doc:"The values to ask for; empty with action add-destinations."`
-	Consumers   []Consumer `json:"consumers" doc:"Every object that uses the Secret and where each sends it, 1 to 64."`
+	Verb        string     `json:"verb" enum:"create,update" doc:"The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one or, with no fields, keeps its value. Both add the consumers' destinations to the Secret's entry in the namespace's destination list; nothing removes one."`
+	Fields      Fields     `json:"fields,omitzero" doc:"The values to ask for. Required with verb create; with verb update, empty keeps the existing value and only adds destinations."`
+	Consumers   []Consumer `json:"consumers" minItems:"1" maxItems:"64" doc:"Every object that uses the Secret and where each sends it."`
 	Recipients  []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
 	Description string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
 }
@@ -157,7 +164,8 @@ type Operation struct {
 	SavingSince          time.Time `json:"savingSince,omitzero"`
 	// FileState tracks a commit operation's encrypted file: waiting from the claim until it is deleted.
 	FileState string `json:"file,omitempty"`
-	// Destinations is the credential's list entry the save leaves, set before its receipt.
+	// Destinations is the credential's list entry the save leaves: set before the receipt when only
+	// destinations are added or in commit mode, and in finish after an apply value write.
 	Destinations []string `json:"destinations,omitempty"`
 }
 
@@ -173,12 +181,14 @@ func (o *Operation) name() string {
 type Status struct {
 	ID           string    `json:"id" doc:"Operation ID."`
 	State        string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain."`
-	Mode         string    `json:"mode" doc:"The operation's mode."`
+	Mode         string    `json:"mode" enum:"apply,commit" doc:"The operation's mode."`
 	FileState    string    `json:"fileState,omitempty" enum:"waiting,acknowledged,expired" doc:"A complete commit operation's encrypted file: waiting until its manager acknowledges receipt or it expires, five minutes after expiresAt."`
 	ExpiresAt    time.Time `json:"expiresAt" doc:"When a pending operation expires."`
 	URL          string    `json:"url" doc:"The standalone page to give the person."`
 	Secret       string    `json:"secret,omitempty" doc:"A complete operation's Secret: a new credential's name with its random suffix."`
-	Destinations []string  `json:"destinations,omitempty" doc:"A complete operation's entry in the namespace's destination list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret."`
+	Destinations []string  `json:"destinations,omitempty" doc:"A complete operation's entry in the namespace's destination list: the confirmed destinations added to the entry it held. In apply mode credential-api wrote it; in commit mode the manager commits it under the Secret's name in the list, added to the entry its repository holds, since another pending pull request may add to the same entry."`
+	// created is set when the call opened the operation, not when it returned an existing one.
+	created bool
 }
 
 // File carries ciphertext and its strong HTTP validator.
@@ -205,8 +215,8 @@ func digest(value any) string {
 }
 
 // identifier is stable for a manager's retries of one request, and unpredictable without the key.
-func identifier(key []byte, manager string, request Create) string {
-	body, _ := json.Marshal([]any{manager, request.Person, request.RequestID})
+func identifier(key []byte, manager Manager, request Create) string {
+	body, _ := json.Marshal([]any{manager.Username, manager.UID, request.Person, request.RequestID})
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil)[:24])

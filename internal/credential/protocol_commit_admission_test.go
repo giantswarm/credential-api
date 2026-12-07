@@ -58,16 +58,16 @@ func (f *protocolFixture) commitAdmission(t *testing.T) {
 		}
 	})
 
-	t.Run("replacement checks the verb the actual dry run needs", func(t *testing.T) {
-		for _, verb := range []string{"create", "update"} {
+	t.Run("the request's verb is the one reviewed and dry run", func(t *testing.T) {
+		for _, verb := range []string{verbCreate, verbUpdate} {
 			subject := verb + "-only"
 			_, err := f.admin.RbacV1().Roles("tenant").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: subject}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{verb}}}}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			_, err = f.admin.RbacV1().RoleBindings("tenant").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: subject}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: subject}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:" + subject}}}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			creation := f.commitRequest("commit-"+subject, subject)
-			creation.Action = actionReplace
-			if verb == "update" {
+			creation.Verb = verb
+			if verb == verbUpdate {
 				_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Secret}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
 				require.NoError(t, err)
 			}
@@ -75,6 +75,21 @@ func (f *protocolFixture) commitAdmission(t *testing.T) {
 			saved, err := f.commitSave(t, f.service, subject, operation.ID, values)
 			require.NoError(t, err)
 			require.Equal(t, complete, saved.State)
+
+			other := verbUpdate
+			if verb == verbUpdate {
+				other = verbCreate
+			}
+			creation.RequestID, creation.Verb = "commit-"+subject+"-other-verb", other
+			if other == verbUpdate {
+				_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Secret}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
+				require.NoError(t, err)
+			} else {
+				creation.Secret = "tenant-credential-model-commit-" + subject + "-new"
+			}
+			operation = f.open(t, creation)
+			_, err = f.commitSave(t, f.service, subject, operation.ID, values)
+			require.ErrorIs(t, err, errSecretWriteDenied, "%s rights do not stand in for %s", verb, other)
 		}
 	})
 }

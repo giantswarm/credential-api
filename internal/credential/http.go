@@ -2,8 +2,10 @@ package credential
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,23 +35,26 @@ type browserCall struct {
 	huma    huma.Context
 }
 
-// namespaceNotServedType is the RFC 9457 problem type of errNamespaceNotServed, which the client
-// module matches as ErrNamespaceNotServed, and destinationListMissingType that of
-// errDestinationListMissing.
+// The RFC 9457 problem types credential-api defines, each with its own title. The client module
+// matches them as ErrNamespaceNotServed, ErrDestinationListMissing and ErrDestinationListFull;
+// every other problem is about:blank with the status text as its title.
 const (
 	namespaceNotServedType     = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served"
 	destinationListMissingType = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-missing"
+	destinationListFullType    = "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-full"
 )
 
-// problemType is the RFC 9457 type of err's problem; empty stands for about:blank.
-func problemType(err error) string {
+// problemType is the RFC 9457 type and title of err's problem; empty for about:blank.
+func problemType(err error) (string, string) {
 	switch {
 	case errors.Is(err, errNamespaceNotServed):
-		return namespaceNotServedType
+		return namespaceNotServedType, "Namespace not served"
 	case errors.Is(err, errDestinationListMissing):
-		return destinationListMissingType
+		return destinationListMissingType, "Destination list missing"
+	case errors.Is(err, errDestinationListFull):
+		return destinationListFullType, "Destination list full"
 	}
-	return ""
+	return "", ""
 }
 
 func problem(err error) (int, string) {
@@ -58,17 +63,19 @@ func problem(err error) (int, string) {
 		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
 	}
 	switch {
-	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid, errNamespaceNotServed):
+	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge, errFilePreconditionInvalid):
 		status = http.StatusBadRequest
-	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errListingDenied):
+	case is(errManagerUnauthenticated):
+		status = http.StatusUnauthorized
+	case is(errNoSession, errCrossSiteRequest, errSignInMismatch, errTokenRejected, errManagerRefused, errSecretWriteDenied, errListingDenied, errNamespaceNotServed):
 		status = http.StatusForbidden
-	case is(errOperationGone, errNamespaceNotListed):
+	case is(errOperationGone):
 		status = http.StatusNotFound
 	case is(errFilePreconditionRequired):
 		status = http.StatusPreconditionRequired
 	case is(errFilePreconditionFailed):
 		status = http.StatusPreconditionFailed
-	case is(errOperationChanged, errOutcomeUncertain, errSecretExists, errDestinationListMissing):
+	case is(errOperationChanged, errOutcomeUncertain, errSecretExists, errSecretMissing, errEntryPending, errDestinationListMissing, errDestinationListFull):
 		status = http.StatusConflict
 	case is(errRateLimited):
 		status = http.StatusTooManyRequests
@@ -82,15 +89,34 @@ func problem(err error) (int, string) {
 	return status, err.Error()
 }
 
+// details is err as RFC 9457 problem details.
+func details(err error) (int, string, string, string) {
+	status, detail := problem(err)
+	kind, title := problemType(err)
+	if title == "" {
+		title = http.StatusText(status)
+	}
+	return status, kind, title, detail
+}
+
 // respondError writes err as RFC 9457 problem details, the format the API's own errors use.
 func respondError(writer http.ResponseWriter, err error) {
-	status, detail := problem(err)
-	httpx.WriteProblem(writer, httpx.Problem{Type: problemType(err), Title: http.StatusText(status), Status: status, Detail: detail})
+	status, kind, title, detail := details(err)
+	httpx.WriteProblem(writer, httpx.Problem{Type: kind, Title: title, Status: status, Detail: detail})
 }
 
 func apiError(err error) error {
-	status, detail := problem(err)
-	return &huma.ErrorModel{Type: problemType(err), Title: http.StatusText(status), Status: status, Detail: detail}
+	status, kind, title, detail := details(err)
+	return &huma.ErrorModel{Type: kind, Title: title, Status: status, Detail: detail}
+}
+
+// bearerChallenge is the RFC 6750 section 3 challenge of a refused manager token: without a token
+// only the scheme, otherwise invalid_token.
+func bearerChallenge(token string) string {
+	if token == "" {
+		return `Bearer realm="credential-api"`
+	}
+	return `Bearer realm="credential-api", error="invalid_token"`
 }
 
 // browserError ends the session when signing in again is the way forward, so a reload offers
@@ -123,6 +149,12 @@ type confirmationOutput struct {
 		Operation *Confirmation `json:"operation"`
 		CSRF      string        `json:"csrf" doc:"Send back as X-CSRF-Token on save and cancel."`
 	}
+}
+
+type openOutput struct {
+	Status   int
+	Location string `header:"Location" doc:"The operation's URL on this API."`
+	Body     *Status
 }
 
 type openInput struct {
@@ -214,8 +246,10 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."},
 	}
 	refuse := func(ctx huma.Context, err error) {
-		status, detail := problem(err)
-		_ = huma.WriteErr(api, ctx, status, detail)
+		status, kind, title, detail := details(err)
+		ctx.SetHeader("Content-Type", "application/problem+json")
+		ctx.SetStatus(status)
+		_ = json.NewEncoder(ctx.BodyWriter()).Encode(&huma.ErrorModel{Type: kind, Title: title, Status: status, Detail: detail})
 	}
 	manager := func(ctx huma.Context, next func(huma.Context)) {
 		request, _ := humago.Unwrap(ctx)
@@ -229,6 +263,9 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		}
 		manager, err := b.service.AuthenticateManager(ctx.Context(), token)
 		if err != nil {
+			if errors.Is(err, errManagerUnauthenticated) {
+				ctx.SetHeader("WWW-Authenticate", bearerChallenge(token))
+			}
 			refuse(ctx, err)
 			return
 		}
@@ -257,21 +294,32 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 	huma.Register(api, huma.Operation{
 		OperationID: "openOperation", Method: http.MethodPost, Path: managerAPI, Tags: managerTags,
 		Summary:     "Open an operation, or return the existing one for the same request.",
-		Description: "Opening the same requestId again with identical metadata returns the existing operation: a pending one until it expires, and a complete, cancelled or uncertain one for an hour after expiry. Different metadata under the same requestId is refused with 409.",
+		Description: "A new operation answers 201 with its URL in Location. Opening the same requestId again with identical metadata answers 200 with the existing operation: a pending one until it expires, and a complete, cancelled or uncertain one for an hour after expiry. Different metadata under the same requestId is refused with 409. A full operation capacity answers 429.",
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager}, DefaultStatus: http.StatusCreated, MaxBodyBytes: 128 * 1024,
-		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
-	}, func(ctx context.Context, input *openInput) (*statusOutput, error) {
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "The existing operation for the same request.",
+				Headers:     map[string]*huma.Param{"Location": {Description: "The operation's URL on this API.", Schema: &huma.Schema{Type: huma.TypeString}}},
+				Content:     map[string]*huma.MediaType{"application/json": {Schema: document.Components.Schemas.Schema(reflect.TypeFor[Status](), true, "")}},
+			},
+		},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, input *openInput) (*openOutput, error) {
 		status, err := b.service.Open(ctx, ctx.Value(managerKey).(Manager), input.Body)
 		if err != nil {
 			return nil, apiError(err)
 		}
-		return &statusOutput{Body: status}, nil
+		output := &openOutput{Status: http.StatusOK, Location: managerAPI + "/" + status.ID, Body: status}
+		if status.created {
+			output.Status = http.StatusCreated
+		}
+		return output, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "getOperation", Method: http.MethodGet, Path: managerAPI + "/{id}", Tags: managerTags,
 		Summary:  "The operation's status, for the manager that opened it.",
 		Security: managerSecurity, Middlewares: huma.Middlewares{manager},
-		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
+		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
 		status, err := b.service.ManagerStatus(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
@@ -284,7 +332,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Summary:     "End a pending operation, for example after the person declined.",
 		Description: "A pending operation becomes cancelled and its link can no longer save. A complete or cancelled operation is returned unchanged; an uncertain one is refused with 409.",
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
-		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
+		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
 		status, err := b.service.Withdraw(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
@@ -300,7 +348,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The encrypted file.", Content: map[string]*huma.MediaType{"application/yaml": {}}},
 		},
-		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
+		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*fileOutput, error) {
 		file, err := b.service.FetchFile(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
@@ -313,7 +361,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Summary:     "Acknowledge receipt of the encrypted file once the pull request carrying it is open; the file is deleted.",
 		Description: "Send the fetched file's strong ETag in If-Match. A missing precondition answers 428; wildcard acknowledgements are unsupported and answer 400; a different or weak ETag answers 412. Acknowledging the same file again answers 204. Unknown, other-manager, incomplete, apply-mode and expired files answer 404.",
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager}, DefaultStatus: http.StatusNoContent,
-		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusPreconditionRequired, http.StatusServiceUnavailable},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusPreconditionRequired, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *acknowledgeFileInput) (*struct{}, error) {
 		if err := b.service.AcknowledgeFile(ctx, ctx.Value(managerKey).(Manager), input.ID, input.IfMatch); err != nil {
 			return nil, apiError(err)
@@ -397,7 +445,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Summary:     "The namespace's destination list entries, never values.",
 		Description: "Answers a person whose SelfSubjectAccessReview allows list on credential.giantswarm.io credentials in a served namespace. Reads namespace metadata and its destination list ConfigMap only. No Secret or consumer object is read. Destinations are policy metadata, not OAuth resource indicators or proof of runtime enforcement.",
 		Security:    browserSecurity, Parameters: readParameters, Middlewares: huma.Middlewares{browser(false)},
-		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
+		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *namespacePath) (*credentialListingOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
 		listing, err := b.service.ListCredentials(ctx, call.session.Person, call.session.Token, input.Namespace)

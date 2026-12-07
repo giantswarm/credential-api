@@ -57,6 +57,37 @@ func TestJSONFileContentChecksSyntaxAndPreservesTheUpload(t *testing.T) {
 	require.NoError(t, err, "a file without a media type is taken as given")
 }
 
+func TestJSONFileContentIsBoundedInSizeAndDepth(t *testing.T) {
+	fields := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeFile, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key"}}
+	file := func(content string) map[string]json.RawMessage {
+		encoded, err := json.Marshal(content)
+		require.NoError(t, err)
+		return map[string]json.RawMessage{"key": encoded}
+	}
+	largest := `"` + strings.Repeat("a", 64*1024-2) + `"`
+	data, err := fieldValues(fields, file(largest))
+	require.NoError(t, err, "a file of 64 KiB")
+	require.Len(t, data["key"], 64*1024)
+	_, err = fieldValues(fields, file(`"`+strings.Repeat("a", 64*1024-1)+`"`))
+	require.ErrorIs(t, err, errMalformedRequest, "a file above 64 KiB")
+
+	nested := strings.Repeat("[", 100) + strings.Repeat("]", 100)
+	data, err = fieldValues(fields, file(nested))
+	require.NoError(t, err)
+	require.Equal(t, nested, string(data["key"]))
+	for name, content := range map[string]string{
+		"nesting that fills the size limit": strings.Repeat("[", 32*1024) + strings.Repeat("]", 32*1024),
+		"unclosed nesting":                  strings.Repeat(`{"a":`, 12*1024),
+		"nesting closed by the wrong kind":  strings.Repeat("[", 1024) + strings.Repeat("}", 1024),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.LessOrEqual(t, len(content), 64*1024)
+			_, err := fieldValues(fields, file(content))
+			require.ErrorIs(t, err, errMalformedRequest)
+		})
+	}
+}
+
 func TestFileMediaTypeAndEnumerationBoundaries(t *testing.T) {
 	for name, field := range map[string]Field{
 		"a media type on a string": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON},

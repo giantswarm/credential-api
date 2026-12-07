@@ -35,13 +35,6 @@ components:
     Confirmation:
       additionalProperties: false
       properties:
-        action:
-          description: create creates a new Secret; replace writes new values over an existing one; add-destinations keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields. These are credential-api actions, not MCP elicitation response actions.
-          enum:
-            - create
-            - replace
-            - add-destinations
-          type: string
         actor:
           $ref: "#/components/schemas/Actor"
           description: The agent acting for the person, as verified by the manager.
@@ -49,9 +42,11 @@ components:
           description: Digest of what the person confirms; send back on save.
           type: string
         consumers:
-          description: Every object that uses the Secret and where each sends it, 1 to 64.
+          description: Every object that uses the Secret and where each sends it.
           items:
             $ref: "#/components/schemas/Consumer"
+          maxItems: 64
+          minItems: 1
           type:
             - array
             - "null"
@@ -63,7 +58,7 @@ components:
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for; empty with action add-destinations.
+          description: The values to ask for. Required with verb create; with verb update, empty keeps the existing value and only adds destinations.
         id:
           description: Operation ID.
           type: string
@@ -93,7 +88,7 @@ components:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret. With action create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and add-destinations name the existing Secret.
+          description: Name of the Secret. With verb create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; with verb update it names the existing Secret. The manager's access review carries this name, so RBAC resourceNames on operations can scope a manager to it.
           type: string
         state:
           enum:
@@ -102,6 +97,12 @@ components:
             - complete
             - cancelled
             - uncertain
+          type: string
+        verb:
+          description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one or, with no fields, keeps its value. Both add the consumers' destinations to the Secret's entry in the namespace's destination list; nothing removes one.
+          enum:
+            - create
+            - update
           type: string
         version:
           description: Send back on save or cancel.
@@ -119,7 +120,7 @@ components:
         - namespace
         - secret
         - mode
-        - action
+        - verb
         - consumers
       type: object
     ConfirmationOutputBody:
@@ -138,17 +139,25 @@ components:
       additionalProperties: false
       properties:
         destinations:
-          description: "Where the consumer sends the Secret, 1 to 64, opaque to credential-api: each 1 to 512 printable ASCII characters without whitespace or comma, stored and shown as given."
+          description: "Where the consumer sends the Secret, opaque to credential-api: each 1 to 512 printable ASCII characters without whitespace or comma, stored and shown as given."
           items:
             type: string
+          maxItems: 64
+          minItems: 1
           type:
             - array
             - "null"
         kind:
           description: Kind of the consumer object referencing the Secret, 1 to 128 printable ASCII characters without whitespace.
+          maxLength: 128
+          minLength: 1
+          pattern: ^[!-~]+$
           type: string
         name:
           description: Name of the consumer object, 1 to 253 printable ASCII characters without whitespace.
+          maxLength: 253
+          minLength: 1
+          pattern: ^[!-~]+$
           type: string
       required:
         - kind
@@ -158,20 +167,15 @@ components:
     Create:
       additionalProperties: false
       properties:
-        action:
-          description: create creates a new Secret; replace writes new values over an existing one; add-destinations keeps the existing Secret's value and only adds the consumers' destinations to its entry in the namespace's destination list, with no fields. These are credential-api actions, not MCP elicitation response actions.
-          enum:
-            - create
-            - replace
-            - add-destinations
-          type: string
         actor:
           $ref: "#/components/schemas/Actor"
           description: The agent acting for the person, as verified by the manager.
         consumers:
-          description: Every object that uses the Secret and where each sends it, 1 to 64.
+          description: Every object that uses the Secret and where each sends it.
           items:
             $ref: "#/components/schemas/Consumer"
+          maxItems: 64
+          minItems: 1
           type:
             - array
             - "null"
@@ -180,7 +184,7 @@ components:
           type: string
         fields:
           $ref: "#/components/schemas/Fields"
-          description: The values to ask for; empty with action add-destinations.
+          description: The values to ask for. Required with verb create; with verb update, empty keeps the existing value and only adds destinations.
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
@@ -201,7 +205,13 @@ components:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
         secret:
-          description: Name of the Secret. With action create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; replace and add-destinations name the existing Secret.
+          description: Name of the Secret. With verb create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; with verb update it names the existing Secret. The manager's access review carries this name, so RBAC resourceNames on operations can scope a manager to it.
+          type: string
+        verb:
+          description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one or, with no fields, keeps its value. Both add the consumers' destinations to the Secret's entry in the namespace's destination list; nothing removes one.
+          enum:
+            - create
+            - update
           type: string
       required:
         - requestId
@@ -209,7 +219,7 @@ components:
         - namespace
         - secret
         - mode
-        - action
+        - verb
         - consumers
       type: object
     CredentialEntry:
@@ -406,7 +416,7 @@ components:
       additionalProperties: false
       properties:
         destinations:
-          description: A complete operation's entry in the namespace's destination list. In apply mode credential-api wrote it; in commit mode the manager commits it with the file, as the list's key secret.
+          description: "A complete operation's entry in the namespace's destination list: the confirmed destinations added to the entry it held. In apply mode credential-api wrote it; in commit mode the manager commits it under the Secret's name in the list, added to the entry its repository holds, since another pending pull request may add to the same entry."
           items:
             type: string
           type:
@@ -428,6 +438,9 @@ components:
           type: string
         mode:
           description: The operation's mode.
+          enum:
+            - apply
+            - commit
           type: string
         secret:
           description: "A complete operation's Secret: a new credential's name with its random suffix."
@@ -514,12 +527,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Forbidden
-        "404":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Not Found
         "422":
           content:
             application/problem+json:
@@ -986,7 +993,7 @@ paths:
         - browser
   /v1/operations:
     post:
-      description: "Opening the same requestId again with identical metadata returns the existing operation: a pending one until it expires, and a complete, cancelled or uncertain one for an hour after expiry. Different metadata under the same requestId is refused with 409."
+      description: "A new operation answers 201 with its URL in Location. Opening the same requestId again with identical metadata answers 200 with the existing operation: a pending one until it expires, and a complete, cancelled or uncertain one for an hour after expiry. Different metadata under the same requestId is refused with 409. A full operation capacity answers 429."
       operationId: openOperation
       requestBody:
         content:
@@ -995,30 +1002,46 @@ paths:
               $ref: "#/components/schemas/Create"
         required: true
       responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+          description: The existing operation for the same request.
+          headers:
+            Location:
+              description: The operation's URL on this API.
+              schema:
+                type: string
         "201":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Status"
           description: Created
+          headers:
+            Location:
+              schema:
+                description: The operation's URL on this API.
+                type: string
         "400":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
         "403":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Forbidden
-        "404":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Not Found
         "409":
           content:
             application/problem+json:
@@ -1031,6 +1054,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Too Many Requests
         "500":
           content:
             application/problem+json:
@@ -1066,6 +1095,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/Status"
           description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
         "403":
           content:
             application/problem+json:
@@ -1120,6 +1155,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/Status"
           description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
         "403":
           content:
             application/problem+json:
@@ -1192,6 +1233,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorModel"
           description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
         "403":
           content:
             application/problem+json:
@@ -1263,6 +1310,12 @@ paths:
               schema:
                 description: Strong validator identifying this encrypted file; send it in If-Match when acknowledging receipt.
                 type: string
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
         "403":
           content:
             application/problem+json:
