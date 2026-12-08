@@ -119,11 +119,11 @@ func TestAuthorizeManagerReviewsTheTargetNamespaceAndSecret(t *testing.T) {
 				require.Equal(t, manager.UID, review.Spec.UID)
 				require.Equal(t, manager.Groups, review.Spec.Groups)
 				require.Equal(t, authorizationv1.ExtraValue{"model-manager"}, review.Spec.Extra["authentication.kubernetes.io/pod-name"])
-				require.Equal(t, &authorizationv1.ResourceAttributes{Namespace: "tenant", Verb: "create", Group: "credential.giantswarm.io", Version: "v1", Resource: "operations", Name: "tenant-credential-model"}, review.Spec.ResourceAttributes, "the target namespace, not credential-api's own, and the Secret's name")
+				require.Equal(t, &authorizationv1.ResourceAttributes{Namespace: "tenant", Verb: "create", Group: "credential.giantswarm.io", Version: "v1", Resource: "operations"}, review.Spec.ResourceAttributes, "the target namespace, not credential-api's own, and no resource name, as for any create")
 				return true, &authorizationv1.SubjectAccessReview{Status: test.status}, test.reviewError
 			})
 			service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials"}}
-			err := service.authorizeManager(t.Context(), manager, "tenant", "tenant-credential-model")
+			err := service.authorizeManager(t.Context(), manager, "tenant")
 			if test.refused == nil {
 				require.NoError(t, err)
 			} else {

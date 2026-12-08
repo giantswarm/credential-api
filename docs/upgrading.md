@@ -11,9 +11,10 @@ What managers send now:
 | `consumers[].destinations` | Removed; `consumers` carry `kind` and `name` only, shown as text |
 | `update` without `fields` adds destinations | Every request carries `fields` |
 | `secret`: a stem for `create` (credential-api added a dash), the name for `update` | Kubernetes `metadata` words: `generateName` for `create`, with its own trailing separator and cut to 58 characters like the API server's, and `name` for `update` |
-| Status `state` (`pending`, `saving`, `complete`, `cancelled`, `uncertain`) and `secret` | Status `conditions` shaped like `metav1.Condition`, as on a CertificateSigningRequest: none while pending, `Approved`, `Complete` (`True`, or `Unknown` with reason `OutcomeUncertain`) and `Denied` (reason `CancelledByPerson` or `CancelledByManager`); the Secret's name in `name` |
+| Status `state` (`pending`, `saving`, `complete`, `cancelled`, `uncertain`) and `secret` | Status `conditions` shaped like `metav1.Condition` (`Approved` and `Denied` as on a CertificateSigningRequest, `Complete` as on a Job): none while pending, `Approved`, `Complete` (`True`, or `Unknown` with reason `OutcomeUncertain`) and `Denied` (reason `CancelledByPerson` or `CancelledByManager`); the Secret's name in `name` |
 | Status `destinations`: the list entry to commit | Removed |
 | `GET` and `DELETE /v1/operations/{id}/file`, `fileState` | The complete commit operation's status carries the encrypted file in `file`, for the opening manager, until the record expires an hour after `expiresAt`; nothing to acknowledge |
+| The manager's access review named the Secret, so a Role with `resourceNames` on `operations` scoped a manager to named Secrets | The review names no resource, as for any Kubernetes create: a Role with `resourceNames` on `operations` grants nothing, bind `credential-api:manager` per namespace |
 | Problem types namespace not served, destination list missing and destination list full | Removed; every problem is `about:blank` |
 
 What credential-api writes and keeps now:

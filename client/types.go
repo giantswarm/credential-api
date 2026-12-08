@@ -78,8 +78,8 @@ const (
 // the same operation.
 //
 // Kubernetes RBAC must allow the manager create on credential.giantswarm.io operations in
-// Namespace, for the resource name Name (VerbUpdate) or GenerateName (VerbCreate): RBAC
-// resourceNames can scope a manager to named Secrets or to a name prefix.
+// Namespace. As for any Kubernetes create, the review names no resource, so RBAC resourceNames
+// cannot scope it.
 //
 // Name and GenerateName follow Kubernetes metadata. VerbUpdate names the existing Secret in Name.
 // VerbCreate sets GenerateName, the new Secret's name prefix including its trailing separator:
@@ -110,7 +110,8 @@ type Condition struct {
 	LastTransitionTime time.Time `json:"lastTransitionTime"`
 }
 
-// Condition types, as for a Kubernetes CertificateSigningRequest. A pending operation has none.
+// Condition types: Approved and Denied as on a Kubernetes CertificateSigningRequest, Complete as
+// on a Job. A pending operation has none.
 const (
 	// ConditionApproved is True once the person confirmed and the save began.
 	ConditionApproved = "Approved"

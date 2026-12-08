@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -71,36 +70,25 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		require.NotErrorIs(t, err, client.ErrNotFound, "a manager learns nothing of a namespace it may not use")
 	})
 
-	t.Run("a Role with resourceNames scopes a manager to named Secrets", func(t *testing.T) {
+	t.Run("a Role with resourceNames grants no create, as in Kubernetes", func(t *testing.T) {
 		logged := auditLog(t)
 		f.credentialNamespace(t, "named")
 		named := f.managerClient(t, f.manager(t, "named", "credential-api"))
-		allowed := f.request("named-allowed", "alice")
-		allowed.Namespace = "named"
-		_, err := f.admin.RbacV1().Roles("named").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}, ResourceNames: []string{allowed.GenerateName}}}}, metav1.CreateOptions{})
+		request := f.request("named", "alice")
+		request.Namespace = "named"
+		_, err := f.admin.RbacV1().Roles("named").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}, ResourceNames: []string{request.GenerateName}}}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		_, err = f.admin.RbacV1().RoleBindings("named").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "named-manager"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "named", Namespace: "managers"}}}, metav1.CreateOptions{})
 		require.NoError(t, err)
-		var opened client.Status
-		require.Eventually(t, func() bool {
-			opened, err = named.Open(t.Context(), clientRequest(t, allowed))
+		// Refused before and after the RBAC cache holds the Role.
+		require.Never(t, func() bool {
+			_, err = named.Open(t.Context(), clientRequest(t, request))
 			return err == nil
-		}, 5*time.Second, 50*time.Millisecond, "the Secret the Role names")
-		other := f.request("named-other", "alice")
-		other.Namespace = "named"
-		_, err = named.Open(t.Context(), clientRequest(t, other))
+		}, time.Second, 100*time.Millisecond, "the review names no resource, so resourceNames never match")
 		refusedManager(t, err)
 		refusals := logged("", string(outcomeRefusedManager))
-		require.Equal(t, other.GenerateName, refusals[len(refusals)-1]["secret"])
+		require.Equal(t, request.GenerateName, refusals[len(refusals)-1]["secret"])
 		require.Equal(t, "access review denied create on operations", refusals[len(refusals)-1]["reason"])
-
-		status, err := named.Status(t.Context(), opened.ID)
-		require.NoError(t, err, "reading the operation reviews the same name")
-		require.Equal(t, pending, clientPhase(status))
-		saved, err := f.saveAs(t, "alice", opened.ID, values)
-		require.NoError(t, err, "the person's link works while the manager may use the name")
-		require.Equal(t, complete, phase(saved.Conditions))
-		require.True(t, strings.HasPrefix(saved.Name, allowed.GenerateName), "a create's access review names its generateName")
 	})
 
 	t.Run("a ClusterRoleBinding lets a manager into every namespace", func(t *testing.T) {

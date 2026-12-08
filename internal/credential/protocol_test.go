@@ -808,7 +808,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Empty(t, logged(stored.ID, string(outcomeComplete)), "a completion is logged once it is stored")
 		stored, err = f.service.store.read(t.Context(), stored.ID)
 		require.NoError(t, err)
-		require.NotEmpty(t, stored.WriteResourceVersion)
+		require.NotEmpty(t, stored.Receipt)
 		status, err := f.service.Save(t.Context(), stored.Person, token, stored.ID, input)
 		require.NoError(t, err)
 		require.Equal(t, complete, phase(status.Conditions))

@@ -24,7 +24,7 @@ func TestBrowserAccessReviewPreservesTheManagersVerifiedIdentity(t *testing.T) {
 		require.Equal(t, manager.UID, spec.UID)
 		require.Equal(t, manager.Groups, spec.Groups)
 		require.Equal(t, manager.Extra, spec.Extra)
-		require.Equal(t, "tenant-credential-model-sonnet-", spec.ResourceAttributes.Name, "the request's generateName, also when the browser reads the operation")
+		require.Empty(t, spec.ResourceAttributes.Name, "no resource name, as for any create, also when the browser reads the operation")
 		return true, &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}, nil
 	})
 	request := validRequest()

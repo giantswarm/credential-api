@@ -92,7 +92,7 @@ func logEvent(operation *Operation, person Person, outcome outcome) {
 func refuseManager(manager Manager, request *Create, err error) {
 	entry := audit{Manager: manager.Username, ManagerUID: manager.UID, Outcome: outcomeRefusedManager}
 	if request != nil {
-		entry.Person, entry.Actor, entry.Namespace, entry.Name, entry.Verb, entry.Mode = request.Person, request.Actor, request.Namespace, request.resourceName(), request.Verb, request.Mode
+		entry.Person, entry.Actor, entry.Namespace, entry.Name, entry.Verb, entry.Mode = request.Person, request.Actor, request.Namespace, request.requestedName(), request.Verb, request.Mode
 	}
 	logAudit(entry, reasonOf(err))
 }

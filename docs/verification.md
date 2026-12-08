@@ -8,7 +8,7 @@ The Go suite starts a real Kubernetes 1.37.0 API server and etcd through control
 
 The suite verifies:
 
-- ServiceAccount TokenReview authentication for the requested audience and token lifetime with a 401 Bearer challenge, rejection of human identities, and manager authorization scoped to the namespace and the Secret's name (RBAC `resourceNames`) before namespace reads.
+- ServiceAccount TokenReview authentication for the requested audience and token lifetime with a 401 Bearer challenge, rejection of human identities, and manager authorization scoped to the namespace, with no resource name, before anything else.
 - Operation ownership by manager username and UID, retention of the verified UID, groups and extra attributes for browser access reviews, and refusal after a binding is revoked.
 - `create` and `update`, both with fields and refused without them; the operation ID annotation on the applied Secret and no other metadata; request fields that carry destinations refused; a missing Secret on update.
 - Bounded JSON syntax checks, preservation of file contents, rejection of request-supplied validation schemas, and the distinction between string enums and file uploads.

@@ -173,14 +173,15 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (Manage
 }
 
 // authorizeManager asks Kubernetes, with a SubjectAccessReview for the manager's verified
-// identity, whether it may create credential.giantswarm.io operations for secret in namespace, so
-// RBAC resourceNames can scope a manager to named Secrets. The answer is decided as the API server
-// decides a webhook authorizer's: Allow stands with an evaluation error, anything else refuses.
-func (s *Service) authorizeManager(ctx context.Context, manager Manager, namespace, secret string) error {
+// identity, whether it may create credential.giantswarm.io operations in namespace. The review
+// names no resource: as for any Kubernetes create, RBAC resourceNames cannot scope it. The answer
+// is decided as the API server decides a webhook authorizer's: Allow stands with an evaluation
+// error, anything else refuses.
+func (s *Service) authorizeManager(ctx context.Context, manager Manager, namespace string) error {
 	review, err := s.admin.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: manager.Username, UID: manager.UID, Groups: manager.Groups, Extra: manager.Extra,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "create", Group: credentialGroup, Version: credentialVersion, Resource: "operations", Name: secret},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "create", Group: credentialGroup, Version: credentialVersion, Resource: "operations"},
 		},
 	}, metav1.CreateOptions{})
 	if err != nil {
@@ -207,7 +208,7 @@ func (s *Service) open(ctx context.Context, manager Manager, request Create) (*S
 	if err := validateCreate(request); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeManager(ctx, manager, request.Namespace, request.resourceName()); err != nil {
+	if err := s.authorizeManager(ctx, manager, request.Namespace); err != nil {
 		return nil, err
 	}
 	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager, request), SecretName: secretName(request), Manager: manager.Username, ManagerUID: manager.UID, ManagerGroups: manager.Groups, ManagerExtra: manager.Extra, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
@@ -244,7 +245,7 @@ func (s *Service) managed(ctx context.Context, manager Manager, id string) (*Ope
 	if operation.Manager != manager.Username || operation.ManagerUID != manager.UID || !operation.visible(time.Now()) {
 		return nil, errOperationGone
 	}
-	if err := s.authorizeManager(ctx, manager, operation.Namespace, operation.resourceName()); err != nil {
+	if err := s.authorizeManager(ctx, manager, operation.Namespace); err != nil {
 		return operation, err
 	}
 	s.settle(ctx, operation)
@@ -333,7 +334,7 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 		return nil, errOperationGone
 	}
 	// A manager that lost its rights in the namespace leaves its operations without a way to save.
-	if err := s.authorizeManager(ctx, Manager{Username: operation.Manager, UID: operation.ManagerUID, Groups: operation.ManagerGroups, Extra: operation.ManagerExtra}, operation.Namespace, operation.resourceName()); err != nil {
+	if err := s.authorizeManager(ctx, Manager{Username: operation.Manager, UID: operation.ManagerUID, Groups: operation.ManagerGroups, Extra: operation.ManagerExtra}, operation.Namespace); err != nil {
 		if errors.Is(err, errManagerRefused) {
 			return nil, refused(errOperationGone, "manager no longer allowed in the namespace")
 		}

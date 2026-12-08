@@ -29,9 +29,9 @@ func (c Create) createsSecret() bool { return c.Verb == verbCreate }
 // replacesSecret is an update: new values over an existing Secret.
 func (c Create) replacesSecret() bool { return c.Verb == verbUpdate }
 
-// resourceName is the name the manager's access review carries: the existing Secret's for an
-// update, the generateName prefix for a create.
-func (c Create) resourceName() string {
+// requestedName is the Secret the request names: the existing Secret for an update, the
+// generateName prefix for a create.
+func (c Create) requestedName() string {
 	if c.createsSecret() {
 		return c.GenerateName
 	}

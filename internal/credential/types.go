@@ -111,8 +111,8 @@ type Create struct {
 	Person       Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
 	Actor        *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
 	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
-	Name         string     `json:"name,omitempty" doc:"Verb update only: the name of the existing Secret, as Kubernetes metadata.name. The manager's access review carries it as the resource name, so RBAC resourceNames on operations can scope a manager to named Secrets."`
-	GenerateName string     `json:"generateName,omitempty" doc:"Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete. The manager's access review carries the prefix as the resource name."`
+	Name         string     `json:"name,omitempty" doc:"Verb update only: the name of the existing Secret, as Kubernetes metadata.name."`
+	GenerateName string     `json:"generateName,omitempty" doc:"Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete."`
 	Mode         string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
 	Verb         string     `json:"verb" enum:"create,update" doc:"The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one."`
 	Fields       Fields     `json:"fields" doc:"The values to ask for."`
@@ -141,9 +141,10 @@ type Operation struct {
 	EndedAt         time.Time `json:"endedAt,omitzero"`
 	Confirmation    string    `json:"confirmation"`
 	ExpectedVersion string    `json:"expectedVersion,omitempty"`
-	// The persisted key appliedVersion carries the write receipt in both modes.
-	WriteResourceVersion string    `json:"appliedVersion,omitempty"`
-	SavingSince          time.Time `json:"savingSince,omitzero"`
+	// Receipt proves the write happened: the Secret's resource version in apply mode, the claim's
+	// start in commit mode.
+	Receipt     string    `json:"receipt,omitempty"`
+	SavingSince time.Time `json:"savingSince,omitzero"`
 	// File is a commit operation's encrypted file, kept in the record beside the operation and
 	// written with the receipt.
 	File string `json:"-"`
@@ -172,7 +173,7 @@ type Status struct {
 	ExpiresAt  time.Time   `json:"expiresAt" doc:"When a pending operation expires."`
 	URL        string      `json:"url" doc:"The standalone page to give the person."`
 	Name       string      `json:"name,omitempty" doc:"A complete operation's Secret name; for verb create, the generated one."`
-	Conditions []Condition `json:"conditions" doc:"Empty while the operation is pending, as with Kubernetes CertificateSigningRequest conditions."`
+	Conditions []Condition `json:"conditions" doc:"Empty while the operation is pending. Approved and Denied as on a Kubernetes CertificateSigningRequest, Complete as on a Job."`
 	File       string      `json:"file,omitempty" doc:"A complete commit operation's SOPS-encrypted v1 Secret, data encrypted for the operation's recipients, ready to commit at the Secret's path. Only the manager that opened the operation reads it, from this operation's status, until the record expires."`
 	// created is set when the call opened the operation, not when it returned an existing one.
 	created bool

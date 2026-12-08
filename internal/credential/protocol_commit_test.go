@@ -291,7 +291,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		require.Equal(t, saving, stored.State)
-		require.NotEmpty(t, stored.WriteResourceVersion, "the update was applied, only its answer lost")
+		require.NotEmpty(t, stored.Receipt, "the update was applied, only its answer lost")
 		require.NotEmpty(t, stored.File, "with its file")
 		status, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
 		require.NoError(t, err)

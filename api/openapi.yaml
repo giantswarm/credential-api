@@ -103,7 +103,7 @@ components:
           $ref: "#/components/schemas/Fields"
           description: The values to ask for.
         generateName:
-          description: "Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete. The manager's access review carries the prefix as the resource name."
+          description: "Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete."
           type: string
         id:
           description: Operation ID.
@@ -118,7 +118,7 @@ components:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
         name:
-          description: "Verb update only: the name of the existing Secret, as Kubernetes metadata.name. The manager's access review carries it as the resource name, so RBAC resourceNames on operations can scope a manager to named Secrets."
+          description: "Verb update only: the name of the existing Secret, as Kubernetes metadata.name."
           type: string
         namespace:
           description: Namespace of the Secret.
@@ -214,13 +214,13 @@ components:
           $ref: "#/components/schemas/Fields"
           description: The values to ask for.
         generateName:
-          description: "Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete. The manager's access review carries the prefix as the resource name."
+          description: "Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete."
           type: string
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
           type: string
         name:
-          description: "Verb update only: the name of the existing Secret, as Kubernetes metadata.name. The manager's access review carries it as the resource name, so RBAC resourceNames on operations can scope a manager to named Secrets."
+          description: "Verb update only: the name of the existing Secret, as Kubernetes metadata.name."
           type: string
         namespace:
           description: Namespace of the Secret.
@@ -414,7 +414,7 @@ components:
       additionalProperties: false
       properties:
         conditions:
-          description: Empty while the operation is pending, as with Kubernetes CertificateSigningRequest conditions.
+          description: Empty while the operation is pending. Approved and Denied as on a Kubernetes CertificateSigningRequest, Complete as on a Job.
           items:
             $ref: "#/components/schemas/Condition"
           type:

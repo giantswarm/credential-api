@@ -29,7 +29,7 @@ func (o *Operation) stateAt(now time.Time) string {
 // stalled reports whether a claimed write has outlived its budget without an outcome. A write
 // with its receipt has one: finishing it needs no second write.
 func (o *Operation) stalled(now time.Time) bool {
-	return o.State == saving && o.WriteResourceVersion == "" && now.Sub(o.SavingSince) > writeBudget
+	return o.State == saving && o.Receipt == "" && now.Sub(o.SavingSince) > writeBudget
 }
 
 // abandoned reports whether a claimed write has outlived the whole save, so no replica can still
@@ -68,7 +68,7 @@ func (o *Operation) guarded() bool { return o.State == saving || o.State == unce
 
 // recoverable reports whether a claimed write recorded its receipt, so completing it needs no
 // second write.
-func (o *Operation) recoverable() bool { return o.guarded() && o.WriteResourceVersion != "" }
+func (o *Operation) recoverable() bool { return o.guarded() && o.Receipt != "" }
 
 // attempt names the current claim; a commit write's receipt.
 func (o *Operation) attempt() string { return o.SavingSince.UTC().Format(time.RFC3339Nano) }
@@ -79,7 +79,7 @@ func (o *Operation) release() { o.State, o.SavingSince, o.File = pending, time.T
 
 func (o *Operation) markUncertain() { o.State = uncertain }
 
-func (o *Operation) receipt(version string) { o.WriteResourceVersion = version }
+func (o *Operation) receipt(version string) { o.Receipt = version }
 
 func (o *Operation) complete(now time.Time) { o.State, o.EndedAt = complete, now }
 
@@ -99,7 +99,8 @@ func (o *Operation) cancel(by string, now time.Time) (changed bool, err error) {
 	return false, errOutcomeUncertain
 }
 
-// Condition types and reasons, as in Kubernetes CertificateSigningRequest conditions.
+// Condition types and reasons: Approved and Denied as on a Kubernetes CertificateSigningRequest,
+// Complete as on a Job.
 const (
 	conditionApproved  = "Approved"
 	conditionDenied    = "Denied"

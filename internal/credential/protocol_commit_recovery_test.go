@@ -34,7 +34,7 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 					require.NoError(t, json.Unmarshal(body, &item))
 					var stored Operation
 					_ = json.Unmarshal([]byte(item.Data[operationKey]), &stored)
-					refuse := failure == "receipt" && stored.State == saving && stored.WriteResourceVersion != "" ||
+					refuse := failure == "receipt" && stored.State == saving && stored.Receipt != "" ||
 						failure == "completion state" && stored.State == complete
 					if refuse {
 						failures++

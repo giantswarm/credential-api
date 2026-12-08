@@ -52,9 +52,14 @@ func (w *secretWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// review checks that the person may write the Secret at all.
+// review checks that the person may write the Secret at all, with the attributes the API server
+// authorizes the write with: an update names the Secret, a create names none.
 func (w *secretWrite) review(ctx context.Context, verb string) error {
-	decision, _, err := w.authz.Authorize(ctx, authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, Name: w.operation.name(), ResourceRequest: true})
+	attributes := authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, ResourceRequest: true}
+	if w.operation.replacesSecret() {
+		attributes.Name = w.operation.name()
+	}
+	decision, _, err := w.authz.Authorize(ctx, attributes)
 	if decision == authorizer.DecisionAllow {
 		return nil
 	}
