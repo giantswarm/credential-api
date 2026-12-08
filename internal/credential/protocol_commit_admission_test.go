@@ -45,15 +45,14 @@ func (f *protocolFixture) commitAdmission(t *testing.T) {
 			saved, err := f.service.Save(t.Context(), person, token, operation.ID, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: submitted})
 			if valid {
 				require.NoError(t, err)
-				require.Equal(t, complete, saved.State)
+				require.Equal(t, complete, phase(saved.Conditions))
 			} else {
 				require.ErrorIs(t, err, errMalformedRequest)
 				refusals := logged(operation.ID, string(outcomeRefused))
 				require.Len(t, refusals, 1)
 				require.Equal(t, "Secret write: Invalid (422)", refusals[0]["reason"])
 				require.Empty(t, logged(operation.ID, string(outcomeAttempt)))
-				_, err := f.admin.CoreV1().Secrets(f.service.configuration.Namespace).Get(t.Context(), fileName(operation.ID), metav1.GetOptions{})
-				require.True(t, apierrors.IsNotFound(err))
+				f.noFile(t, operation.ID)
 			}
 		}
 	})
@@ -66,26 +65,27 @@ func (f *protocolFixture) commitAdmission(t *testing.T) {
 			_, err = f.admin.RbacV1().RoleBindings("tenant").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: subject}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: subject}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:" + subject}}}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			creation := f.commitRequest("commit-"+subject, subject)
-			creation.Verb = verb
+			creation = asVerb(creation, verb)
 			if verb == verbUpdate {
-				_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Secret}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
+				_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Name}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
 				require.NoError(t, err)
 			}
 			operation := f.open(t, creation)
 			saved, err := f.commitSave(t, f.service, subject, operation.ID, values)
 			require.NoError(t, err)
-			require.Equal(t, complete, saved.State)
+			require.Equal(t, complete, phase(saved.Conditions))
 
 			other := verbUpdate
 			if verb == verbUpdate {
 				other = verbCreate
 			}
-			creation.RequestID, creation.Verb = "commit-"+subject+"-other-verb", other
+			creation.RequestID = "commit-" + subject + "-other-verb"
+			creation = asVerb(creation, other)
 			if other == verbUpdate {
-				_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Secret}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
+				_, err := f.admin.CoreV1().Secrets("tenant").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: creation.Name}, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
 				require.NoError(t, err)
 			} else {
-				creation.Secret = "tenant-credential-model-commit-" + subject + "-new"
+				creation.GenerateName = "tenant-credential-model-commit-" + subject + "-new-"
 			}
 			operation = f.open(t, creation)
 			_, err = f.commitSave(t, f.service, subject, operation.ID, values)

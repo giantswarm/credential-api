@@ -14,13 +14,11 @@ type Actor struct {
 	Subject string `json:"subject"`
 }
 
-// Consumer is an object that uses the Secret and every destination it sends it to. credential-api
-// treats destinations as opaque: each is 1 to 512 printable ASCII characters without whitespace
-// or comma, stored and shown as given. Kind and Name are printable ASCII without whitespace.
+// Consumer is an object that uses the Secret, shown to the person as text. Kind and Name are
+// printable ASCII without whitespace.
 type Consumer struct {
-	Kind         string   `json:"kind"`
-	Name         string   `json:"name"`
-	Destinations []string `json:"destinations"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 
 // Field is one value to ask for, as a JSON Schema 2020-12 property: string, number, integer or
@@ -68,68 +66,101 @@ const (
 	ModeCommit = "commit"
 )
 
-// Verbs are the Kubernetes verbs the person needs on the Secret. Both add the consumers'
-// destinations to the Secret's entry in the namespace's destination list; nothing removes one.
+// Verbs are the Kubernetes verbs the person needs on the Secret. Both need Fields.
 const (
-	// VerbCreate writes a new Secret. Fields is required.
+	// VerbCreate writes a new Secret.
 	VerbCreate = "create"
-	// VerbUpdate writes new values over an existing Secret or, with empty Fields, keeps its value
-	// and only adds destinations.
+	// VerbUpdate writes new values over an existing Secret.
 	VerbUpdate = "update"
 )
 
 // Request opens an operation. Opening the same RequestID again with the same request returns
 // the same operation.
 //
-// Namespace must be one the installation's namespace selector selects, and Kubernetes RBAC must
-// allow the manager create on credential.giantswarm.io operations there, for the name in Secret:
-// RBAC resourceNames can scope a manager to named Secrets.
+// Kubernetes RBAC must allow the manager create on credential.giantswarm.io operations in
+// Namespace. As for any Kubernetes create, the review names no resource, so RBAC resourceNames
+// cannot scope it.
 //
-// Secret is the name of the Secret. With VerbCreate it is a stem of at most 247 characters:
-// credential-api adds a dash and five random characters and returns the name in Status.Secret
-// once the operation is complete. VerbUpdate names the existing Secret.
+// Name and GenerateName follow Kubernetes metadata. VerbUpdate names the existing Secret in Name.
+// VerbCreate sets GenerateName, the new Secret's name prefix including its trailing separator:
+// like the API server, credential-api cuts it to 58 characters and appends five random
+// characters, and returns the name in Status.Name once the operation is complete.
 type Request struct {
-	RequestID   string     `json:"requestId"`
-	Person      Person     `json:"person"`
-	Actor       *Actor     `json:"actor,omitempty"`
-	Namespace   string     `json:"namespace"`
-	Secret      string     `json:"secret"`
-	Mode        string     `json:"mode"`
-	Verb        string     `json:"verb"`
-	Fields      Fields     `json:"fields,omitzero"`
-	Consumers   []Consumer `json:"consumers"`
-	Recipients  []string   `json:"recipients,omitempty"`
-	Description string     `json:"description,omitempty"`
+	RequestID    string     `json:"requestId"`
+	Person       Person     `json:"person"`
+	Actor        *Actor     `json:"actor,omitempty"`
+	Namespace    string     `json:"namespace"`
+	Name         string     `json:"name,omitempty"`
+	GenerateName string     `json:"generateName,omitempty"`
+	Mode         string     `json:"mode"`
+	Verb         string     `json:"verb"`
+	Fields       Fields     `json:"fields"`
+	Consumers    []Consumer `json:"consumers"`
+	Recipients   []string   `json:"recipients,omitempty"`
+	Description  string     `json:"description,omitempty"`
 }
 
-// Operation states.
+// Condition is one observation of an operation, in the JSON shape of a Kubernetes
+// metav1.Condition.
+type Condition struct {
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	Reason             string    `json:"reason"`
+	Message            string    `json:"message"`
+	LastTransitionTime time.Time `json:"lastTransitionTime"`
+}
+
+// Condition types: Approved and Denied as on a Kubernetes CertificateSigningRequest, Complete as
+// on a Job. A pending operation has none.
 const (
-	StatePending   = "pending"
-	StateSaving    = "saving"
-	StateComplete  = "complete"
-	StateCancelled = "cancelled"
-	StateUncertain = "uncertain"
+	// ConditionApproved is True once the person confirmed and the save began.
+	ConditionApproved = "Approved"
+	// ConditionDenied is True once the operation was cancelled, by the person
+	// (ReasonCancelledByPerson) or the manager (ReasonCancelledByManager). Nothing was saved.
+	ConditionDenied = "Denied"
+	// ConditionComplete is True once the values are saved (apply) or encrypted (commit); Unknown
+	// with ReasonOutcomeUncertain when an apply save may or may not have happened, which is never
+	// retried unconditionally.
+	ConditionComplete = "Complete"
 )
 
-// States of a complete commit operation's file.
+// Condition statuses.
 const (
-	FileWaiting      = "waiting"
-	FileAcknowledged = "acknowledged"
-	FileExpired      = "expired"
+	ConditionTrue    = "True"
+	ConditionFalse   = "False"
+	ConditionUnknown = "Unknown"
 )
 
-// Status is what a manager sees of an operation; it never holds a value. Secret and Destinations
-// are set once the operation is complete: the Secret's name and the credential's entry in the
-// namespace's destination list, the confirmed destinations added to the entry the cluster held. In
-// commit mode the manager commits that entry under the Secret's name with the encrypted file, added
-// to the entry its repository holds, since another pending pull request may add to it too.
+// Condition reasons.
+const (
+	ReasonConfirmedByPerson  = "ConfirmedByPerson"
+	ReasonCancelledByPerson  = "CancelledByPerson"
+	ReasonCancelledByManager = "CancelledByManager"
+	ReasonSaved              = "Saved"
+	ReasonEncrypted          = "Encrypted"
+	ReasonOutcomeUncertain   = "OutcomeUncertain"
+)
+
+// Status is what a manager sees of an operation; it never holds a value. Name, the Secret's name,
+// is set once the operation is complete. File is set only on Status, for the manager that opened a
+// complete commit operation: the SOPS-encrypted v1 Secret to commit, until the operation's record
+// expires an hour after ExpiresAt.
 type Status struct {
-	ID           string    `json:"id"`
-	State        string    `json:"state"`
-	Mode         string    `json:"mode"`
-	FileState    string    `json:"fileState,omitempty"`
-	ExpiresAt    time.Time `json:"expiresAt"`
-	URL          string    `json:"url"`
-	Secret       string    `json:"secret,omitempty"`
-	Destinations []string  `json:"destinations,omitempty"`
+	ID         string      `json:"id"`
+	Mode       string      `json:"mode"`
+	ExpiresAt  time.Time   `json:"expiresAt"`
+	URL        string      `json:"url"`
+	Name       string      `json:"name,omitempty"`
+	Conditions []Condition `json:"conditions"`
+	File       string      `json:"file,omitempty"`
+}
+
+// Condition returns the condition of conditionType, or nil when the status has none.
+func (s Status) Condition(conditionType string) *Condition {
+	for index := range s.Conditions {
+		if s.Conditions[index].Type == conditionType {
+			return &s.Conditions[index]
+		}
+	}
+	return nil
 }

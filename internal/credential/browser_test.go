@@ -70,27 +70,6 @@ func TestOperationIdentifiersDifferByManagerUID(t *testing.T) {
 	require.Equal(t, original, identifier(key, Manager{Username: managerIdentity, UID: "original-uid", Groups: []string{"other"}}, request), "groups and extra do not name the operation")
 }
 
-func TestAuditPruningKeepsWithinRetentionAndCapacity(t *testing.T) {
-	client := fake.NewClientset()
-	maps := client.CoreV1().ConfigMaps("credentials")
-	now := time.Now()
-	for index, age := range []time.Duration{100 * time.Hour, 50 * time.Hour, 3 * time.Hour, 2 * time.Hour, time.Hour} {
-		_, err := maps.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "audit-" + string(rune('a'+index)), CreationTimestamp: metav1.NewTime(now.Add(-age)), Labels: map[string]string{auditLabel: labelEnabled}}}, metav1.CreateOptions{})
-		require.NoError(t, err)
-	}
-	_, err := maps.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "credential-other", CreationTimestamp: metav1.NewTime(now.Add(-1000 * time.Hour))}}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	store := &Store{maps: maps, auditCapacity: 2, auditRetention: 72 * time.Hour}
-	store.pruneAudit(t.Context())
-	items, err := maps.List(t.Context(), metav1.ListOptions{})
-	require.NoError(t, err)
-	var names []string
-	for _, item := range items.Items {
-		names = append(names, item.Name)
-	}
-	require.ElementsMatch(t, []string{"audit-d", "audit-e", "credential-other"}, names)
-}
-
 func TestNumbersKeepTheirExactText(t *testing.T) {
 	limit := new(float64(5))
 	fields := Fields{Type: "object", Properties: map[string]Field{"count": {Type: "integer", WriteOnly: true}, "ratio": {Type: "number", WriteOnly: true, Maximum: limit}}}
@@ -189,27 +168,11 @@ func TestSignInLimitAsksToRetry(t *testing.T) {
 	require.Equal(t, "1", recorder.Header().Get("Retry-After"))
 }
 
-func TestListingSignInsDoNotConsumeOperationBudget(t *testing.T) {
-	browser := &Browser{service: &Service{store: &Store{}}, signIns: rate.NewLimiter(rate.Limit(1), 1), listingSignIns: rate.NewLimiter(rate.Limit(1), 1)}
-	require.True(t, browser.listingSignIns.Allow())
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?namespace=org-example", nil)
-	browser.signIn(recorder, request, "https://credentials.example.test")
-	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, "1", recorder.Header().Get("Retry-After"))
-	require.True(t, browser.signIns.Allow(), "list sign-ins never spend the operation bucket")
-
-	recorder = httptest.NewRecorder()
-	request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?namespace=Not_A_Namespace", nil)
-	browser.signIn(recorder, request, "https://credentials.example.test")
-	require.Equal(t, http.StatusBadRequest, recorder.Code)
-}
-
-func TestSignInRequiresOneTarget(t *testing.T) {
+func TestSignInRequiresOneOperation(t *testing.T) {
 	for _, query := range []string{
-		"namespace=org-example&operation=" + strings.Repeat("0", 48),
-		"namespace=org-example&namespace=org-other",
+		"namespace=org-example",
 		"operation=" + strings.Repeat("0", 48) + "&operation=" + strings.Repeat("1", 48),
+		"operation=not-an-operation",
 		"",
 	} {
 		t.Run(query, func(t *testing.T) {

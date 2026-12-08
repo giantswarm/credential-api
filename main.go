@@ -39,7 +39,6 @@ type configuration struct {
 	ValkeyCAFile       string            `json:"valkeyCaFile"`
 	ValkeyAddress      string            `json:"valkeyAddress"`
 	ValkeyTLS          bool              `json:"valkeyTls"`
-	AuditRetention     string            `json:"auditRetention"`
 	SignInRate         float64           `json:"signInRate"`
 	SignInBurst        int               `json:"signInBurst"`
 }
@@ -118,10 +117,6 @@ func run(configurationFile, secretDirectory, address, metricsAddress string) err
 	interval, err := time.ParseDuration(configuration.CleanupInterval)
 	if err != nil || interval < time.Second || interval > time.Minute {
 		return errors.New("cleanup interval must be between one second and one minute")
-	}
-	configuration.Service.AuditRetention, err = time.ParseDuration(configuration.AuditRetention)
-	if err != nil {
-		return fmt.Errorf("audit retention: %w", err)
 	}
 	configuration.Service.IdentifierKey = derive(key, "credential-api operation identifier v1")
 	base, err := rest.InClusterConfig()

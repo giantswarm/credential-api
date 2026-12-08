@@ -12,15 +12,13 @@ import (
 	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 )
 
 func (f *protocolFixture) commitRecovery(t *testing.T) {
 	values := map[string]json.RawMessage{"client_id": json.RawMessage(`"synthetic-id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"synthetic-file"`)}
 	t.Run("failed bookkeeping is retryable without an uncertain outcome", func(t *testing.T) {
-		for _, failure := range []string{"receipt", "completion audit", "completion state", "release"} {
+		for _, failure := range []string{"receipt", "completion state"} {
 			t.Run(failure, func(t *testing.T) {
 				logged := auditLog(t)
 				operation := f.open(t, f.commitRequest("commit-bookkeeping-"+strings.ReplaceAll(failure, " ", "-"), "alice"))
@@ -36,12 +34,8 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 					require.NoError(t, json.Unmarshal(body, &item))
 					var stored Operation
 					_ = json.Unmarshal([]byte(item.Data[operationKey]), &stored)
-					var entry audit
-					_ = json.Unmarshal([]byte(item.Data["audit"]), &entry)
-					refuse := failure == "receipt" && stored.State == saving && stored.WriteResourceVersion != "" ||
-						failure == "completion audit" && entry.Outcome == outcomeComplete ||
-						failure == "completion state" && stored.State == complete ||
-						failure == "release" && (entry.Outcome == outcomeAttempt || stored.State == pending)
+					refuse := failure == "receipt" && stored.State == saving && stored.Receipt != "" ||
+						failure == "completion state" && stored.State == complete
 					if refuse {
 						failures++
 					}
@@ -58,22 +52,15 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 				stored, err := f.service.store.read(t.Context(), operation.ID)
 				require.NoError(t, err)
 				stored.SavingSince = time.Now().Add(-saveBudget - time.Second)
-				files := f.admin.CoreV1().Secrets(f.service.configuration.Namespace)
-				if file, readError := files.Get(t.Context(), fileName(operation.ID), metav1.GetOptions{}); readError == nil {
-					file.Annotations[attemptAnnotation] = stored.attempt()
-					_, updateError := files.Update(t.Context(), file, metav1.UpdateOptions{})
-					require.NoError(t, updateError)
-				}
 				require.NoError(t, f.service.store.put(t.Context(), stored))
 				recovered, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
 				require.NoError(t, err)
-				_, fileError := f.admin.CoreV1().Secrets(f.service.configuration.Namespace).Get(t.Context(), fileName(operation.ID), metav1.GetOptions{})
-				if failure == "release" {
-					require.Equal(t, pending, recovered.State)
-					require.True(t, apierrors.IsNotFound(fileError))
+				if failure == "receipt" {
+					require.Equal(t, pending, phase(recovered.Conditions), "the record holds neither the receipt nor the file")
+					require.Empty(t, recovered.File)
 				} else {
-					require.Equal(t, complete, recovered.State)
-					require.NoError(t, fileError)
+					require.Equal(t, complete, phase(recovered.Conditions))
+					require.NotEmpty(t, recovered.File)
 				}
 			})
 		}
@@ -95,7 +82,7 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 		saved, err := slow.Save(t.Context(), person, token, operation.ID, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: values})
 		require.NoError(t, err)
 		require.True(t, delayed)
-		require.Equal(t, complete, saved.State)
+		require.Equal(t, complete, phase(saved.Conditions))
 	})
 }
 

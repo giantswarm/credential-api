@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
-
-	"github.com/giantswarm/credential-api/destinations"
 )
 
 // renderChart runs helm template on the chart with the CI values and extra arguments, and
@@ -119,117 +117,88 @@ func TestChartSignInRateLimitRefusesInvalidSettings(t *testing.T) {
 	}
 }
 
-func TestChartLetsTheServiceKeepFilesByNameWithinAQuota(t *testing.T) {
+func TestChartKeepsOperationRecordsWithinAQuotaAndNoSecrets(t *testing.T) {
 	objects, output, err := renderChart(t, "--set", "operationCapacity=100")
 	require.NoError(t, err, output)
 	rules, found, err := unstructured.NestedSlice(objects["Role/credential-api"].Object, "rules")
 	require.NoError(t, err)
 	require.True(t, found)
-	var secretVerbs []any
+	var resources []string
 	for _, rule := range rules {
-		resources, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources")
-		if slices.Contains(resources, "secrets") {
-			secretVerbs, _, _ = unstructured.NestedSlice(rule.(map[string]any), "verbs")
-		}
+		names, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources")
+		resources = append(resources, names...)
 	}
-	require.ElementsMatch(t, []any{"create", "get", "delete"}, secretVerbs, "no list: files are found by name")
+	require.Equal(t, []string{"configmaps"}, resources, "encrypted files wait in the operation records, not in Secrets")
 	hard, _, err := unstructured.NestedStringMap(objects["ResourceQuota/credential-operations"].Object, "spec", "hard")
 	require.NoError(t, err)
-	require.Equal(t, "264", hard["count/secrets"], "two lifetimes of files at full capacity, and room for the release's own Secrets")
-	require.Equal(t, "4096", hard["count/configmaps"])
+	require.Equal(t, map[string]string{"count/configmaps": "4096"}, hard)
 }
 
 // chartService decodes the service configuration the chart renders.
-func chartService(t *testing.T, objects map[string]*unstructured.Unstructured) Config {
+func chartService(t *testing.T, objects map[string]*unstructured.Unstructured) map[string]any {
 	t.Helper()
 	raw, _, err := unstructured.NestedString(objects["ConfigMap/credential-api-config"].Object, "data", "config.json")
 	require.NoError(t, err)
-	var rendered struct {
-		Service Config `json:"service"`
-	}
+	var rendered map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raw), &rendered))
-	return rendered.Service
+	return rendered
 }
 
-func TestChartRendersTheServedNamespacesAndTheFixedDestinationList(t *testing.T) {
-	objects, output, err := renderChart(t, "--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`)
+func TestChartServesWhereManagersAreBoundAndKeepsNoAuditRecords(t *testing.T) {
+	objects, output, err := renderChart(t)
 	require.NoError(t, err, output)
-	configuration := chartService(t, objects)
-	namespaces, err := newServedNamespaces(configuration.NamespaceSelector)
+	rendered := chartService(t, objects)
+	require.NotContains(t, rendered, "auditRetention")
+	service := rendered["service"].(map[string]any)
+	for _, removed := range []string{"namespaceSelector", "auditCapacity"} {
+		require.NotContains(t, service, removed)
+	}
+	encoded, err := json.Marshal(service)
 	require.NoError(t, err)
-	require.Equal(t, "served.example.test/credentials=true", namespaces.selector.String())
-	raw, _, err := unstructured.NestedString(objects["ConfigMap/credential-api-config"].Object, "data", "config.json")
-	require.NoError(t, err)
-	require.NotContains(t, raw, "destinationList", "the list's name is fixed")
+	var configuration Config
+	strict(t, encoded, &configuration)
 	rules, _, err := unstructured.NestedSlice(objects["ClusterRole/agent-platform-credential-api-credential-api"].Object, "rules")
 	require.NoError(t, err)
-	var lists []any
+	var resources []string
 	for _, rule := range rules {
-		if resources, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources"); slices.Contains(resources, "configmaps") {
-			require.Nil(t, lists, "one ConfigMap rule")
-			lists = []any{rule}
-			names, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resourceNames")
-			require.Equal(t, []string{destinations.ConfigMapName}, names)
-			verbs, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "verbs")
-			require.ElementsMatch(t, []string{"get", "update"}, verbs, "credential-api never creates a list")
-		}
+		names, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources")
+		resources = append(resources, names...)
 	}
-	require.NotNil(t, lists)
+	require.ElementsMatch(t, []string{"tokenreviews", "subjectaccessreviews"}, resources, "credential-api reads nothing in the namespaces it writes credentials in")
 
-	objects, output, err = renderChart(t, "--set-json", `namespaceSelector={"matchExpressions":[{"key":"served.example.test/credentials","operator":"Exists"}]}`)
-	require.NoError(t, err, output)
-	namespaces, err = newServedNamespaces(chartService(t, objects).NamespaceSelector)
-	require.NoError(t, err)
-	require.Equal(t, "served.example.test/credentials", namespaces.selector.String(), "matchExpressions alone select")
-
-	for name, test := range map[string]struct {
-		arguments []string
-		output    string
-	}{
-		"without a selector":          {arguments: []string{"--set", "namespaceSelector=null"}, output: "namespaceSelector is required"},
-		"with an empty one":           {arguments: []string{"--set-json", "namespaceSelector={}"}},
-		"with a string":               {arguments: []string{"--set-json", `namespaceSelector="served"`}},
-		"with empty matchLabels":      {arguments: []string{"--set-json", `namespaceSelector={"matchLabels":{}}`}, output: "needs matchLabels or matchExpressions"},
-		"with empty matchExpressions": {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[]}`}, output: "needs matchLabels or matchExpressions"},
-		"with an unknown key":         {arguments: []string{"--set-json", `namespaceSelector={"matchLabels":{"a":"b"},"matchFields":{"a":"b"}}`}, output: "matchFields"},
-		"with an unknown operator":    {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[{"key":"a","operator":"Matches"}]}`}},
-		"without an operator":         {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[{"key":"a"}]}`}},
-		"with an empty key":           {arguments: []string{"--set-json", `namespaceSelector={"matchExpressions":[{"key":"","operator":"Exists"}]}`}},
-		"with a destination list":     {arguments: []string{"--set", "destinationList=allowed-destinations"}, output: "destinationList"},
+	for name, arguments := range map[string][]string{
+		"a namespace selector": {"--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`},
+		"audit capacity":       {"--set", "auditCapacity=10"},
+		"audit retention":      {"--set", "auditRetention=720h"},
+		"a destination list":   {"--set", "destinationList=allowed-destinations"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, output, err := renderChart(t, test.arguments...)
+			_, output, err := renderChart(t, arguments...)
 			require.Error(t, err, output)
-			require.Contains(t, output, test.output)
 		})
 	}
 }
 
-func TestChartShipsTheRBACRolesAndNoPlatformKnowledge(t *testing.T) {
+func TestChartShipsTheManagerRoleAndNoPlatformKnowledge(t *testing.T) {
 	objects, output, err := renderChart(t)
 	require.NoError(t, err, output)
-	for name, want := range map[string]map[string]any{
-		"ClusterRole/credential-api:manager": {"apiGroups": []any{"credential.giantswarm.io"}, "resources": []any{"operations"}, "verbs": []any{"create"}},
-		"ClusterRole/credential-api:viewer":  {"apiGroups": []any{"credential.giantswarm.io"}, "resources": []any{"credentials"}, "verbs": []any{"list"}},
-	} {
-		role, found := objects[name]
-		require.True(t, found, name)
-		rules, _, err := unstructured.NestedSlice(role.Object, "rules")
-		require.NoError(t, err)
-		require.Equal(t, []any{want}, rules, name)
-	}
+	role, found := objects["ClusterRole/credential-api:manager"]
+	require.True(t, found)
+	rules, _, err := unstructured.NestedSlice(role.Object, "rules")
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"apiGroups": []any{"credential.giantswarm.io"}, "resources": []any{"operations"}, "verbs": []any{"create"}}}, rules)
 	for key, object := range objects {
 		if object.GetKind() == "RoleBinding" || object.GetKind() == "ClusterRoleBinding" {
 			roleName, _, _ := unstructured.NestedString(object.Object, "roleRef", "name")
-			require.NotContains(t, roleName, "credential-api:", "%s: whoever deploys a manager or a viewer binds the role", key)
+			require.NotContains(t, roleName, "credential-api:", "%s: whoever deploys a manager binds the role", key)
 		}
+		require.NotContains(t, []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"}, object.GetKind(), key)
 	}
-	_, found := objects["Role/credential-managers"]
+	_, found = objects["ClusterRole/credential-api:viewer"]
+	require.False(t, found, "there is no listing")
+	_, found = objects["Role/credential-managers"]
 	require.False(t, found)
 	for _, platform := range []string{"agent-platform.giantswarm.io", "muster.giantswarm.io", "kagent", "organization"} {
 		require.NotContains(t, output, platform)
 	}
-	validations, _, err := unstructured.NestedSlice(objects["ValidatingAdmissionPolicy/agent-platform-credential-api-credential-target"].Object, "spec", "validations")
-	require.NoError(t, err)
-	require.Len(t, validations, 1, "the namespace UID is the only identity compared")
 }

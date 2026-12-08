@@ -2,6 +2,3 @@ installation: ci
 credentialOrigin: https://credentials.ci.example.test
 oauth:
   issuer: https://dex.ci.example.test
-namespaceSelector:
-  matchLabels:
-    credential.example.test/served: "true"

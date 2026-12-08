@@ -7,22 +7,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
-
-	"github.com/giantswarm/credential-api/destinations"
 )
 
 func TestBrowserAccessReviewPreservesTheManagersVerifiedIdentity(t *testing.T) {
 	manager := Manager{Username: managerIdentity, UID: "manager-uid", Groups: testManagerUser.Groups, Extra: map[string]authorizationv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"models"}}}
-	client := fake.NewClientset(testNamespace("tenant", "namespace-uid", map[string]string{testServedLabel: "true"}), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinations.ConfigMapName, Namespace: "tenant"}})
-	namespaces, err := newServedNamespaces(testSelector)
-	require.NoError(t, err)
-	service := &Service{admin: client, namespaces: namespaces, configuration: Config{IdentifierKey: []byte(strings.Repeat("k", 32))}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
-	service.lists = &lists{service: service}
+	client := fake.NewClientset()
+	service := &Service{admin: client, configuration: Config{IdentifierKey: []byte(strings.Repeat("k", 32))}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
 	var reviews int
 	client.PrependReactor("create", "subjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		reviews++
@@ -31,7 +24,7 @@ func TestBrowserAccessReviewPreservesTheManagersVerifiedIdentity(t *testing.T) {
 		require.Equal(t, manager.UID, spec.UID)
 		require.Equal(t, manager.Groups, spec.Groups)
 		require.Equal(t, manager.Extra, spec.Extra)
-		require.Equal(t, "tenant-credential-model-sonnet", spec.ResourceAttributes.Name, "the request's Secret, also when the browser reads the operation")
+		require.Empty(t, spec.ResourceAttributes.Name, "no resource name, as for any create, also when the browser reads the operation")
 		return true, &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}, nil
 	})
 	request := validRequest()
@@ -51,11 +44,10 @@ func TestRecreatedServiceAccountCannotAdoptAnOperation(t *testing.T) {
 	recreated := Manager{Username: operation.Manager, UID: "recreated-uid"}
 	_, err := service.managed(t.Context(), recreated, operation.ID)
 	require.ErrorIs(t, err, errOperationGone)
-	_, err = service.FetchFile(t.Context(), recreated, operation.ID)
+	_, err = service.ManagerStatus(t.Context(), recreated, operation.ID)
 	require.ErrorIs(t, err, errOperationGone)
 	_, err = service.Withdraw(t.Context(), recreated, operation.ID)
 	require.ErrorIs(t, err, errOperationGone)
-	require.ErrorIs(t, service.AcknowledgeFile(t.Context(), recreated, operation.ID, nil), errOperationGone)
 	retry := *operation
 	retry.ManagerUID = recreated.UID
 	_, err = store.prepare(t.Context(), &retry)

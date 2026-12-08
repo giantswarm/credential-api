@@ -15,8 +15,8 @@ const saveCutoff = 45 * time.Second
 //	   └──cancel──▶ cancelled
 //
 // An apply operation whose write budget has passed while saving reads as uncertain without being
-// stored so. A commit operation is never uncertain: its file's presence decides between complete
-// and pending (settle).
+// stored so. A commit operation is never uncertain: its record holds the file exactly when it holds
+// the receipt, which decides between complete and pending (settle).
 
 // stateAt is the state a manager or person sees.
 func (o *Operation) stateAt(now time.Time) string {
@@ -29,7 +29,7 @@ func (o *Operation) stateAt(now time.Time) string {
 // stalled reports whether a claimed write has outlived its budget without an outcome. A write
 // with its receipt has one: finishing it needs no second write.
 func (o *Operation) stalled(now time.Time) bool {
-	return o.State == saving && o.WriteResourceVersion == "" && now.Sub(o.SavingSince) > writeBudget
+	return o.State == saving && o.Receipt == "" && now.Sub(o.SavingSince) > writeBudget
 }
 
 // abandoned reports whether a claimed write has outlived the whole save, so no replica can still
@@ -59,11 +59,8 @@ func (o *Operation) visible(now time.Time) bool {
 	return now.Before(o.ExpiresAt.Add(retention))
 }
 
-// removable reports whether the stored operation may be deleted. A record whose file may still
-// exist stays, so the expiry loop can find the file by name.
-func (o *Operation) removable(now time.Time) bool {
-	return !o.visible(now) && o.FileState != fileWaiting
-}
+// removable reports whether the stored operation may be deleted.
+func (o *Operation) removable(now time.Time) bool { return !o.visible(now) }
 
 // guarded reports whether the record must outlive any trimming: a saving or uncertain record is
 // what stops its link from writing a second time.
@@ -71,55 +68,27 @@ func (o *Operation) guarded() bool { return o.State == saving || o.State == unce
 
 // recoverable reports whether a claimed write recorded its receipt, so completing it needs no
 // second write.
-func (o *Operation) recoverable() bool { return o.guarded() && o.WriteResourceVersion != "" }
+func (o *Operation) recoverable() bool { return o.guarded() && o.Receipt != "" }
 
-// attempt names the current claim; a commit file carries it, so a file left by an earlier claim
-// is told apart from this one's.
+// attempt names the current claim; a commit write's receipt.
 func (o *Operation) attempt() string { return o.SavingSince.UTC().Format(time.RFC3339Nano) }
 
-// fileExpiresAt is when a waiting file becomes unavailable and due for cleanup.
-func (o *Operation) fileExpiresAt() time.Time { return o.ExpiresAt.Add(fileGrace) }
+func (o *Operation) startSave(now time.Time) { o.State, o.SavingSince = saving, now }
 
-// fileDue reports whether the operation's file may exist and must now be deleted.
-func (o *Operation) fileDue(now time.Time) bool {
-	return o.FileState == fileWaiting && !now.Before(o.fileExpiresAt())
-}
-
-// fileAt is the state of a complete commit operation's file its manager sees; empty for any other
-// operation.
-func (o *Operation) fileAt(now time.Time) string {
-	if o.Mode != modeCommit || o.State != complete {
-		return ""
-	}
-	if o.FileState == fileWaiting && !now.Before(o.fileExpiresAt()) {
-		return fileExpired
-	}
-	return o.FileState
-}
-
-// startSave starts a write. A commit claim with values marks the file as waiting before it can
-// exist, so every file has a record that deletes it.
-func (o *Operation) startSave(now time.Time) {
-	o.State, o.SavingSince = saving, now
-	if o.Mode == modeCommit && !o.addsDestinations() {
-		o.FileState = fileWaiting
-	}
-}
-
-func (o *Operation) release() { o.State, o.SavingSince = pending, time.Time{} }
+func (o *Operation) release() { o.State, o.SavingSince, o.File = pending, time.Time{}, "" }
 
 func (o *Operation) markUncertain() { o.State = uncertain }
 
-func (o *Operation) receipt(version string) { o.WriteResourceVersion = version }
+func (o *Operation) receipt(version string) { o.Receipt = version }
 
-func (o *Operation) complete() { o.State = complete }
+func (o *Operation) complete(now time.Time) { o.State, o.EndedAt = complete, now }
 
 // cancel ends a pending operation. A finished one keeps its outcome and reports done; a saving or
 // uncertain one cannot be cancelled.
-func (o *Operation) cancel() (changed bool, err error) {
+func (o *Operation) cancel(by string, now time.Time) (changed bool, err error) {
 	switch o.State {
 	case pending:
-		o.State = cancelled
+		o.State, o.CancelledBy, o.EndedAt = cancelled, by, now
 		return true, nil
 	case complete, cancelled:
 		return false, nil
@@ -128,4 +97,68 @@ func (o *Operation) cancel() (changed bool, err error) {
 		return false, errOperationChanged
 	}
 	return false, errOutcomeUncertain
+}
+
+// Condition types and reasons: Approved and Denied as on a Kubernetes CertificateSigningRequest,
+// Complete as on a Job.
+const (
+	conditionApproved  = "Approved"
+	conditionDenied    = "Denied"
+	conditionComplete  = "Complete"
+	conditionTrue      = "True"
+	conditionUnknown   = "Unknown"
+	reasonConfirmed    = "ConfirmedByPerson"
+	reasonByPerson     = "CancelledByPerson"
+	reasonByManager    = "CancelledByManager"
+	reasonSaved        = "Saved"
+	reasonEncrypted    = "Encrypted"
+	reasonUncertain    = "OutcomeUncertain"
+	cancelledByPerson  = "person"
+	cancelledByManager = "manager"
+)
+
+// conditions describes the operation at now: none while pending; Approved once the person's save
+// began; Complete, True when saved or Unknown when an apply save's outcome is uncertain; Denied
+// when cancelled.
+func (o *Operation) conditions(now time.Time) []Condition {
+	ended := o.EndedAt
+	if ended.IsZero() {
+		ended = o.SavingSince
+	}
+	if ended.IsZero() {
+		ended = o.ExpiresAt.Add(-lifetime)
+	}
+	approved := Condition{Type: conditionApproved, Status: conditionTrue, Reason: reasonConfirmed, Message: "The person confirmed the Secret and saved the values.", LastTransitionTime: o.SavingSince}
+	if approved.LastTransitionTime.IsZero() {
+		approved.LastTransitionTime = ended
+	}
+	switch o.stateAt(now) {
+	case saving:
+		return []Condition{approved}
+	case uncertain:
+		return []Condition{approved, {Type: conditionComplete, Status: conditionUnknown, Reason: reasonUncertain, Message: "The write may or may not have happened; it is never retried unconditionally.", LastTransitionTime: o.SavingSince.Add(writeBudget)}}
+	case complete:
+		done := Condition{Type: conditionComplete, Status: conditionTrue, Reason: reasonSaved, Message: "The values are saved in the Secret.", LastTransitionTime: ended}
+		if o.Mode == modeCommit {
+			done.Reason, done.Message = reasonEncrypted, "The Secret is encrypted for the pull request."
+		}
+		return []Condition{approved, done}
+	case cancelled:
+		denied := Condition{Type: conditionDenied, Status: conditionTrue, Reason: reasonByPerson, Message: "The person cancelled the operation; nothing was saved.", LastTransitionTime: ended}
+		if o.CancelledBy == cancelledByManager {
+			denied.Reason, denied.Message = reasonByManager, "The manager cancelled the operation; nothing was saved."
+		}
+		return []Condition{denied}
+	}
+	return []Condition{}
+}
+
+// hasCondition reports whether conditions hold one of the type with the status.
+func hasCondition(conditions []Condition, conditionType, status string) bool {
+	for _, condition := range conditions {
+		if condition.Type == conditionType && condition.Status == status {
+			return true
+		}
+	}
+	return false
 }

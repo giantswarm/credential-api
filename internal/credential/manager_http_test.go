@@ -12,14 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
-
-	"github.com/giantswarm/credential-api/destinations"
 )
 
 func TestManagerHTTPAuthorizationRequiresOneBearerCredential(t *testing.T) {
@@ -68,22 +64,18 @@ func TestManagerHTTPAuthorizationRequiresOneBearerCredential(t *testing.T) {
 	}
 }
 
-// managerHTTP serves the manager API of a service on client, with tenant served and its
-// destination list created unless the test removes them.
+// managerHTTP serves the manager API of a service on client.
 func managerHTTP(t *testing.T, client *fake.Clientset) *http.ServeMux {
 	t.Helper()
-	namespaces, err := newServedNamespaces(testSelector)
-	require.NoError(t, err)
-	service := &Service{admin: client, namespaces: namespaces, configuration: Config{Audience: "credential-api", Namespace: "credentials", IdentifierKey: []byte(strings.Repeat("k", 32))}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
-	service.lists = &lists{service: service}
+	service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials", IdentifierKey: []byte(strings.Repeat("k", 32))}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
 	mux := http.NewServeMux()
 	(&Browser{service: service}).API(mux)
 	return mux
 }
 
-func managerClient(t *testing.T, review authenticationv1.TokenReviewStatus, reviewErr error, access authorizationv1.SubjectAccessReviewStatus, objects ...runtime.Object) *fake.Clientset {
+func managerClient(t *testing.T, review authenticationv1.TokenReviewStatus, reviewErr error, access authorizationv1.SubjectAccessReviewStatus) *fake.Clientset {
 	t.Helper()
-	client := fake.NewClientset(objects...)
+	client := fake.NewClientset()
 	client.PrependReactor("create", "tokenreviews", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, &authenticationv1.TokenReview{Status: review}, reviewErr
 	})
@@ -91,10 +83,6 @@ func managerClient(t *testing.T, review authenticationv1.TokenReviewStatus, revi
 		return true, &authorizationv1.SubjectAccessReview{Status: access}, nil
 	})
 	return client
-}
-
-func servedTenant() []runtime.Object {
-	return []runtime.Object{testNamespace("tenant", "tenant-uid", map[string]string{testServedLabel: "true"}), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinations.ConfigMapName, Namespace: "tenant"}}}
 }
 
 func openOverHTTP(t *testing.T, mux *http.ServeMux, token string, request Create) (*httptest.ResponseRecorder, map[string]any) {
@@ -142,7 +130,7 @@ func TestManagerHTTPAnswersAnUnauthenticatedManagerWithABearerChallenge(t *testi
 				}
 				token = managerToken(t, lifetime)
 			}
-			mux := managerHTTP(t, managerClient(t, test.review, test.reviewErr, test.access, servedTenant()...))
+			mux := managerHTTP(t, managerClient(t, test.review, test.reviewErr, test.access))
 			response, body := openOverHTTP(t, mux, token, validRequest())
 			require.Equal(t, test.status, response.Code, body)
 			require.Equal(t, test.challenge, response.Header().Get("WWW-Authenticate"), "only an unauthenticated manager is challenged")
@@ -156,7 +144,7 @@ func TestManagerHTTPAnswersAnUnauthenticatedManagerWithABearerChallenge(t *testi
 }
 
 func TestOpenAnswersCreatedThenTheExistingOperation(t *testing.T) {
-	mux := managerHTTP(t, managerClient(t, authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: []string{"credential-api"}, User: testManagerUser}, nil, authorizationv1.SubjectAccessReviewStatus{Allowed: true}, servedTenant()...))
+	mux := managerHTTP(t, managerClient(t, authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: []string{"credential-api"}, User: testManagerUser}, nil, authorizationv1.SubjectAccessReviewStatus{Allowed: true}))
 	token := managerToken(t, 10*time.Minute)
 	first, opened := openOverHTTP(t, mux, token, validRequest())
 	require.Equal(t, http.StatusCreated, first.Code, opened)
@@ -172,33 +160,4 @@ func TestOpenAnswersCreatedThenTheExistingOperation(t *testing.T) {
 	conflict, _ := openOverHTTP(t, mux, token, changed)
 	require.Equal(t, http.StatusConflict, conflict.Code, "other metadata under the same request is refused")
 	require.Empty(t, conflict.Header().Get("Location"))
-}
-
-func TestOpenRefusesANamespaceItDoesNotServeWithItsProblemType(t *testing.T) {
-	terminating := testNamespace("tenant", "tenant-uid", map[string]string{testServedLabel: "true"})
-	terminating.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	terminating.Finalizers = []string{"kubernetes"}
-	list := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinations.ConfigMapName, Namespace: "tenant"}}
-	for name, objects := range map[string][]runtime.Object{
-		"not selected":  {testNamespace("tenant", "tenant-uid", map[string]string{testServedLabel: "false"}), list},
-		"missing":       nil,
-		"being deleted": {terminating, list},
-	} {
-		t.Run(name, func(t *testing.T) {
-			mux := managerHTTP(t, managerClient(t, authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: []string{"credential-api"}, User: testManagerUser}, nil, authorizationv1.SubjectAccessReviewStatus{Allowed: true}, objects...))
-			response, body := openOverHTTP(t, mux, managerToken(t, 10*time.Minute), validRequest())
-			require.Equal(t, http.StatusForbidden, response.Code, body)
-			require.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
-			require.Equal(t, namespaceNotServedType, body["type"])
-			require.Equal(t, "Namespace not served", body["title"])
-		})
-	}
-}
-
-func TestOpenRefusesANamespaceWithoutItsListWithItsProblemType(t *testing.T) {
-	mux := managerHTTP(t, managerClient(t, authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: []string{"credential-api"}, User: testManagerUser}, nil, authorizationv1.SubjectAccessReviewStatus{Allowed: true}, testNamespace("tenant", "tenant-uid", map[string]string{testServedLabel: "true"})))
-	response, body := openOverHTTP(t, mux, managerToken(t, 10*time.Minute), validRequest())
-	require.Equal(t, http.StatusConflict, response.Code, body)
-	require.Equal(t, destinationListMissingType, body["type"])
-	require.Equal(t, "Destination list missing", body["title"])
 }

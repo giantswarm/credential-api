@@ -6,12 +6,6 @@
         "audience": {
             "type": "string"
         },
-        "auditCapacity": {
-            "type": "integer"
-        },
-        "auditRetention": {
-            "type": "string"
-        },
         "baseDomain": {
             "type": "string"
         },
@@ -165,58 +159,6 @@
         },
         "managementCluster": {
             "type": "string"
-        },
-        "namespaceSelector": {
-            "description": "Required Kubernetes LabelSelector for served namespaces.",
-            "anyOf": [
-                {
-                    "type": "null"
-                },
-                {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "matchExpressions": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "required": [
-                                    "key",
-                                    "operator"
-                                ],
-                                "additionalProperties": false,
-                                "properties": {
-                                    "key": {
-                                        "type": "string",
-                                        "minLength": 1
-                                    },
-                                    "operator": {
-                                        "enum": [
-                                            "In",
-                                            "NotIn",
-                                            "Exists",
-                                            "DoesNotExist"
-                                        ]
-                                    },
-                                    "values": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "string"
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "matchLabels": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "minProperties": 1
-                }
-            ]
         },
         "networkPolicy": {
             "type": "object",
