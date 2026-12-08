@@ -65,7 +65,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		require.Equal(t, "scoped", refusals[len(refusals)-1]["namespace"])
 		opened, err := connectors.Open(t.Context(), in("scoped-connectors", "scoped"))
 		require.NoError(t, err, "the manager bound there opens it")
-		require.Equal(t, client.StatePending, opened.State)
+		require.Equal(t, pending, clientPhase(opened))
 		_, err = models.Open(t.Context(), in("missing", "missing"))
 		refusedManager(t, err)
 		require.NotErrorIs(t, err, client.ErrNotFound, "a manager learns nothing of a namespace it may not use")
@@ -77,7 +77,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		named := f.managerClient(t, f.manager(t, "named", "credential-api"))
 		allowed := f.request("named-allowed", "alice")
 		allowed.Namespace = "named"
-		_, err := f.admin.RbacV1().Roles("named").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}, ResourceNames: []string{allowed.Secret}}}}, metav1.CreateOptions{})
+		_, err := f.admin.RbacV1().Roles("named").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}, ResourceNames: []string{allowed.GenerateName}}}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		_, err = f.admin.RbacV1().RoleBindings("named").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "named-manager"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "named-manager"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "named", Namespace: "managers"}}}, metav1.CreateOptions{})
 		require.NoError(t, err)
@@ -91,16 +91,16 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		_, err = named.Open(t.Context(), clientRequest(t, other))
 		refusedManager(t, err)
 		refusals := logged("", string(outcomeRefusedManager))
-		require.Equal(t, other.Secret, refusals[len(refusals)-1]["secret"])
+		require.Equal(t, other.GenerateName, refusals[len(refusals)-1]["secret"])
 		require.Equal(t, "access review denied create on operations", refusals[len(refusals)-1]["reason"])
 
 		status, err := named.Status(t.Context(), opened.ID)
 		require.NoError(t, err, "reading the operation reviews the same name")
-		require.Equal(t, client.StatePending, status.State)
+		require.Equal(t, pending, clientPhase(status))
 		saved, err := f.saveAs(t, "alice", opened.ID, values)
 		require.NoError(t, err, "the person's link works while the manager may use the name")
-		require.Equal(t, complete, saved.State)
-		require.True(t, strings.HasPrefix(saved.Secret, allowed.Secret+"-"), "a create's access review names its stem")
+		require.Equal(t, complete, phase(saved.Conditions))
+		require.True(t, strings.HasPrefix(saved.Name, allowed.GenerateName), "a create's access review names its generateName")
 	})
 
 	t.Run("a ClusterRoleBinding lets a manager into every namespace", func(t *testing.T) {
@@ -174,7 +174,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		reopened, err := recreated.Open(t.Context(), clientRequest(t, creation))
 		require.NoError(t, err, "the recreated account's retry is its own operation")
 		require.NotEqual(t, opened.ID, reopened.ID)
-		require.Equal(t, client.StatePending, reopened.State)
+		require.Equal(t, pending, clientPhase(reopened))
 		stored, err := f.service.store.read(t.Context(), opened.ID)
 		require.NoError(t, err)
 		require.Equal(t, complete, stored.State, "the earlier account's operation is left as it was")
@@ -200,8 +200,8 @@ func TestJSONFileSyntaxAndSchemaRejectionThroughTheProtocol(t *testing.T) {
 	}
 	saved, err := f.saveAs(t, "alice", operation.ID, file(`{"type":"service_account","client_email":"a@example.test","private_key":"synthetic"}`))
 	require.NoError(t, err)
-	require.Equal(t, complete, saved.State)
-	written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), saved.Secret, metav1.GetOptions{})
+	require.Equal(t, complete, phase(saved.Conditions))
+	written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), saved.Name, metav1.GetOptions{})
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"service_account","client_email":"a@example.test","private_key":"synthetic"}`, string(written.Data["key.json"]))
 

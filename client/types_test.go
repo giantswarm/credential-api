@@ -7,7 +7,7 @@ import (
 
 func TestRequestEncodesTheVerbAndTheContentVocabulary(t *testing.T) {
 	request := Request{
-		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "key", Mode: ModeApply, Verb: VerbCreate,
+		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", GenerateName: "key-", Mode: ModeApply, Verb: VerbCreate,
 		Fields: Fields{Type: "object", Properties: map[string]Field{"key": {
 			Type: "string", WriteOnly: true, ContentMediaType: MediaTypeJSON,
 		}}, Required: []string{"key"}},
@@ -21,13 +21,13 @@ func TestRequestEncodesTheVerbAndTheContentVocabulary(t *testing.T) {
 	if err := json.Unmarshal(encoded, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if sent["verb"] != "create" {
+	if sent["verb"] != "create" || sent["generateName"] != "key-" {
 		t.Fatalf("verb = %v", sent["verb"])
 	}
 	if consumer := sent["consumers"].([]any)[0].(map[string]any); len(consumer) != 2 {
 		t.Fatalf("a consumer is its kind and name only: %v", consumer)
 	}
-	for _, removed := range []string{"action", "replace", "destinationsOnly", "organization", "destinations", "destinationsInUse"} {
+	for _, removed := range []string{"action", "replace", "destinationsOnly", "organization", "destinations", "destinationsInUse", "secret", "name"} {
 		if _, found := sent[removed]; found {
 			t.Fatalf("%s is not part of the request", removed)
 		}

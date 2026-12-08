@@ -13,4 +13,4 @@ _Avoid_: User, which denotes a person in authorization protocols.
 
 **Encrypted file**: The encrypted Secret that a manager includes in a pull request in commit mode. It waits in the operation's record and reaches the opening manager in the operation's status.
 
-**Complete**: The operation state after values have been saved in apply mode or the encrypted file has been saved in commit mode. It does not mean a pull request has merged or a workload has started using the credential.
+The operation's status uses Kubernetes words: `name` and `generateName` as in object metadata, and conditions as on a CertificateSigningRequest (`Approved`, `Denied`, `Complete`). `Complete` means the values were saved in apply mode or the encrypted file was saved in commit mode; it does not mean a pull request has merged or a workload has started using the credential.

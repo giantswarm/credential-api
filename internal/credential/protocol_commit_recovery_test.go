@@ -56,10 +56,10 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 				recovered, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
 				require.NoError(t, err)
 				if failure == "receipt" {
-					require.Equal(t, pending, recovered.State, "the record holds neither the receipt nor the file")
+					require.Equal(t, pending, phase(recovered.Conditions), "the record holds neither the receipt nor the file")
 					require.Empty(t, recovered.File)
 				} else {
-					require.Equal(t, complete, recovered.State)
+					require.Equal(t, complete, phase(recovered.Conditions))
 					require.NotEmpty(t, recovered.File)
 				}
 			})
@@ -82,7 +82,7 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 		saved, err := slow.Save(t.Context(), person, token, operation.ID, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: values})
 		require.NoError(t, err)
 		require.True(t, delayed)
-		require.Equal(t, complete, saved.State)
+		require.Equal(t, complete, phase(saved.Conditions))
 	})
 }
 

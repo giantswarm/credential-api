@@ -87,8 +87,8 @@ subjects:
 # Bound by whoever deploys a manager, with a RoleBinding in each namespace the manager may write
 # credentials in; the binding is the only scope credential-api has, so not cluster-wide.
 # credential-api reviews create on operations in the namespace an operation targets, named after
-# the Secret the operation writes (a new credential's stem), so a Role with resourceNames scopes a
-# manager to named Secrets. The ClusterRole name is fixed: one credential-api per cluster.
+# the request's name (an update) or generateName (a create), so a Role with resourceNames scopes a
+# manager to named Secrets or name prefixes. The ClusterRole name is fixed: one credential-api per cluster.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -296,13 +296,13 @@ func protocolRequest(t *testing.T, client *http.Client, method, address string, 
 }
 
 func (f *protocolFixture) request(name, subject string) Create {
-	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Namespace: "tenant", Secret: "tenant-credential-model-" + name, Mode: "apply", Verb: verbCreate, Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "string", WriteOnly: true, ContentMediaType: mediaTypeText}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name}}}
+	return Create{RequestID: name, Person: Person{Issuer: f.idp.server.URL, Subject: subject}, Namespace: "tenant", GenerateName: "tenant-credential-model-" + name + "-", Mode: "apply", Verb: verbCreate, Fields: Fields{Type: "object", Properties: map[string]Field{"client_id": {Type: "string", WriteOnly: true}, "client_secret": {Type: "string", WriteOnly: true, MinLength: 1}, "file": {Type: "string", WriteOnly: true, ContentMediaType: mediaTypeText}}, Required: []string{"client_id", "client_secret", "file"}}, Consumers: []Consumer{{Kind: "Model", Name: name}}}
 }
 
 // update replaces the value of the Secret name.
 func (f *protocolFixture) update(requestID, secret, subject string) Create {
 	creation := f.request(requestID, subject)
-	creation.Verb, creation.Secret = verbUpdate, secret
+	creation.Verb, creation.GenerateName, creation.Name = verbUpdate, "", secret
 	return creation
 }
 
@@ -343,7 +343,7 @@ func (f *protocolFixture) name(t *testing.T, id string) string {
 	t.Helper()
 	stored, err := f.service.store.read(t.Context(), id)
 	require.NoError(t, err)
-	return stored.Name
+	return stored.name()
 }
 
 func (f *protocolFixture) login(t *testing.T, client *http.Client, origin, id, subject string) {
@@ -402,7 +402,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		creation = f.request("commit", "alice")
 		creation.Mode, creation.Recipients = "commit", []string{f.commitKey.Recipient().String()}
 		committed := f.open(t, creation)
-		require.Equal(t, pending, committed.State)
+		require.Equal(t, pending, phase(committed.Conditions))
 		applyOnly := f.service.configuration
 		applyOnly.CommitRecipients = nil
 		withoutKeys, err := New(applyOnly, f.base)
@@ -459,7 +459,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		}
 		status, body, headers := protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
 		require.Equal(t, http.StatusOK, status, string(body))
-		require.Contains(t, string(body), `"state":"complete"`)
+		require.Contains(t, string(body), `"type":"Complete","status":"True"`)
 		require.NotContains(t, string(body), sentinel)
 		require.Contains(t, headers.Get("Cache-Control"), "no-store")
 		require.Equal(t, "DENY", headers.Get("X-Frame-Options"))
@@ -477,7 +477,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, status, "the session ends with the saved operation")
 		again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID, input)
 		require.NoError(t, err)
-		require.Equal(t, complete, again.State)
+		require.Equal(t, complete, phase(again.Conditions))
 	})
 	t.Run("commit mode", func(t *testing.T) {
 		f.commitMode(t)
@@ -496,7 +496,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			case "update":
 				saved, err := f.saveAs(t, "alice", f.open(t, creation).ID, map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)})
 				require.NoError(t, err)
-				creation = f.update(fmt.Sprintf("dom-%d-update", index), saved.Secret, "alice")
+				creation = f.update(fmt.Sprintf("dom-%d-update", index), saved.Name, "alice")
 			}
 			operation := f.open(t, creation)
 			f.idp.mu.Lock()
@@ -508,7 +508,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			require.Contains(t, string(output), "isolation passed")
 			status, err := f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)
 			require.NoError(t, err)
-			require.Equal(t, complete, status.State)
+			require.Equal(t, complete, phase(status.Conditions))
 		}
 	})
 	t.Run("owner and RBAC", func(t *testing.T) {
@@ -608,8 +608,12 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation := f.open(t, f.request("cancel", "alice"))
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		require.ErrorIs(t, f.service.Cancel(t.Context(), stored.Person, stored.ID, "stale"), errOperationChanged)
-		require.NoError(t, f.service.Cancel(t.Context(), stored.Person, stored.ID, stored.Version))
+		_, err = f.service.Cancel(t.Context(), stored.Person, stored.ID, "stale")
+		require.ErrorIs(t, err, errOperationChanged)
+		conditions, err := f.service.Cancel(t.Context(), stored.Person, stored.ID, stored.Version)
+		require.NoError(t, err)
+		require.Equal(t, cancelled, phase(conditions))
+		require.Equal(t, reasonByPerson, conditions[0].Reason)
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation})
 		require.ErrorIs(t, err, errOperationChanged)
 		operation = f.open(t, f.request("expiry", "alice"))
@@ -673,7 +677,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.EqualValues(t, 1, writes.Load())
 		status, err := restarted.ManagerStatus(t.Context(), f.modelManager, stored.ID)
 		require.NoError(t, err)
-		require.Equal(t, uncertain, status.State)
+		require.Equal(t, uncertain, phase(status.Conditions))
 	})
 	t.Run("an update confirmation pins the Secret version and re-pins after a conflict", func(t *testing.T) {
 		creation := f.request("replacement", "alice")
@@ -684,8 +688,8 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		values := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"original"`), "file": json.RawMessage(`"file"`)}
 		_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: values})
 		require.NoError(t, err)
-		first := f.open(t, f.update("replace-first", stored.Name, "alice"))
-		second := f.open(t, f.update("replace-second", stored.Name, "alice"))
+		first := f.open(t, f.update("replace-first", stored.name(), "alice"))
+		second := f.open(t, f.update("replace-second", stored.name(), "alice"))
 		firstConfirmation, err := f.service.Confirmation(t.Context(), stored.Person, token, first.ID)
 		require.NoError(t, err)
 		secondConfirmation, err := f.service.Confirmation(t.Context(), stored.Person, token, second.ID)
@@ -695,11 +699,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NotEmpty(t, pinned.ExpectedVersion)
 		_, err = f.service.Save(t.Context(), stored.Person, token, first.ID, Save{Version: firstConfirmation.Version, Confirmation: firstConfirmation.Confirmation, Values: values})
 		require.NoError(t, err)
-		written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.Name, metav1.GetOptions{})
+		written, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.name(), metav1.GetOptions{})
 		require.NoError(t, err)
 		_, err = f.service.Save(t.Context(), stored.Person, token, second.ID, Save{Version: secondConfirmation.Version, Confirmation: secondConfirmation.Confirmation, Values: values})
 		require.ErrorIs(t, err, errOperationChanged)
-		unchanged, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.Name, metav1.GetOptions{})
+		unchanged, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.name(), metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Equal(t, first.ID, unchanged.Annotations[operationAnnotation], "a refused Secret write changes nothing")
 		released, err := f.service.store.read(t.Context(), second.ID)
@@ -714,8 +718,8 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, written.ResourceVersion, repinned.ExpectedVersion)
 		saved, err := f.service.Save(t.Context(), stored.Person, token, second.ID, Save{Version: again.Version, Confirmation: again.Confirmation, Values: values})
 		require.NoError(t, err)
-		require.Equal(t, complete, saved.State)
-		rotated, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.Name, metav1.GetOptions{})
+		require.Equal(t, complete, phase(saved.Conditions))
+		rotated, err := f.admin.CoreV1().Secrets("tenant").Get(t.Context(), stored.name(), metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Equal(t, second.ID, rotated.Annotations[operationAnnotation])
 	})
@@ -728,15 +732,15 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		values := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"original"`), "file": json.RawMessage(`"file"`)}
 		_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: values})
 		require.NoError(t, err)
-		update := f.open(t, f.update("racing-update", stored.Name, "alice"))
+		update := f.open(t, f.update("racing-update", stored.name(), "alice"))
 		confirmation, err := f.service.Confirmation(t.Context(), stored.Person, token, update.ID)
 		require.NoError(t, err)
 
 		secrets := f.admin.CoreV1().Secrets("tenant")
 		var raced atomic.Bool
 		racing := f.withTransport(t, func(request *http.Request) bool {
-			if request.Method == http.MethodPut && strings.HasSuffix(request.URL.Path, "/secrets/"+stored.Name) && request.URL.Query().Get("dryRun") == "" && raced.CompareAndSwap(false, true) {
-				secret, err := secrets.Get(t.Context(), stored.Name, metav1.GetOptions{})
+			if request.Method == http.MethodPut && strings.HasSuffix(request.URL.Path, "/secrets/"+stored.name()) && request.URL.Query().Get("dryRun") == "" && raced.CompareAndSwap(false, true) {
+				secret, err := secrets.Get(t.Context(), stored.name(), metav1.GetOptions{})
 				require.NoError(t, err)
 				secret.Annotations["example.test/written-meanwhile"] = "true"
 				_, err = secrets.Update(t.Context(), secret, metav1.UpdateOptions{})
@@ -747,7 +751,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		_, err = racing.Save(t.Context(), stored.Person, token, update.ID, Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: values})
 		require.True(t, raced.Load())
 		require.ErrorIs(t, err, errOperationChanged)
-		unchanged, err := secrets.Get(t.Context(), stored.Name, metav1.GetOptions{})
+		unchanged, err := secrets.Get(t.Context(), stored.name(), metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Equal(t, stored.ID, unchanged.Annotations[operationAnnotation], "a refused Secret write changes nothing")
 		released, err := f.service.store.read(t.Context(), update.ID)
@@ -757,7 +761,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 
 		saved, err := f.saveAs(t, "alice", update.ID, values)
 		require.NoError(t, err, "the next confirmation pins the version written meanwhile")
-		require.Equal(t, complete, saved.State)
+		require.Equal(t, complete, phase(saved.Conditions))
 	})
 	t.Run("a lost completion recovers without another Secret write", func(t *testing.T) {
 		logged := auditLog(t)
@@ -807,7 +811,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NotEmpty(t, stored.WriteResourceVersion)
 		status, err := f.service.Save(t.Context(), stored.Person, token, stored.ID, input)
 		require.NoError(t, err)
-		require.Equal(t, complete, status.State)
+		require.Equal(t, complete, phase(status.Conditions))
 		require.EqualValues(t, 1, writes.Load(), "the receipt completes the save without writing again")
 		require.Len(t, logged(stored.ID, string(outcomeComplete)), 1)
 	})
@@ -849,7 +853,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(body))
 		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusOK, status, string(body))
-		require.Contains(t, string(body), `"state":"cancelled"`)
+		require.Contains(t, string(body), `"type":"Denied","status":"True","reason":"CancelledByManager"`)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
@@ -858,9 +862,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		retained, err := f.service.ManagerStatus(t.Context(), f.modelManager, stored.ID)
 		require.NoError(t, err)
-		require.Equal(t, cancelled, retained.State)
+		require.Equal(t, cancelled, phase(retained.Conditions))
 		reopened := f.reopen(t, creation)
-		require.Equal(t, cancelled, reopened.State, "a retry of the same request keeps its outcome")
+		require.Equal(t, cancelled, phase(reopened.Conditions), "a retry of the same request keeps its outcome")
 
 		creation = f.request("retained-complete", "alice")
 		operation = f.open(t, creation)
@@ -872,10 +876,10 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		stored.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		require.Equal(t, complete, f.reopen(t, creation).State)
+		require.Equal(t, complete, phase(f.reopen(t, creation).Conditions))
 		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusOK, status, string(body))
-		require.Contains(t, string(body), `"state":"complete"`)
+		require.Contains(t, string(body), `"type":"Complete","status":"True"`)
 		stored.ExpiresAt = time.Now().Add(-retention - time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		_, err = f.service.ManagerStatus(t.Context(), f.modelManager, stored.ID)
@@ -1138,7 +1142,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.ErrorIs(t, err, errSecretWriteDenied)
 		requireAudit(t, logged(editor.ID, "refused"), "save", "editor")
 
-		err = f.service.Cancel(t.Context(), stored.Person, editor.ID, "stale")
+		_, err = f.service.Cancel(t.Context(), stored.Person, editor.ID, "stale")
 		require.ErrorIs(t, err, errOperationChanged)
 		requireAudit(t, logged(editor.ID, "refused"), "cancel", "editor")
 

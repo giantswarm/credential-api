@@ -127,6 +127,7 @@ function input(name, field, required) {
 }
 function properties() { return (operation.fields && operation.fields.properties) || {}; }
 function ready() { save.disabled = new Date(operation.expiresAt) <= Date.now(); }
+function holds(object, type, status) { return (object.conditions || []).some(c => c.type === type && c.status === status); }
 async function start() {
   if (document.body.hasAttribute('` + otherLoginMarker + `')) { otherLogin(); return; }
   const result = await request(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
@@ -137,10 +138,10 @@ async function start() {
   const title = (update ? 'New value for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
   document.getElementById('title').textContent = title; document.title = title;
   document.getElementById('purpose').textContent = (update ?
-      'The credential ' + operation.secret + ' gets a new value, for ' + list(consumers) + '.' :
+      'The credential ' + operation.name + ' gets a new value, for ' + list(consumers) + '.' :
       list(consumers) + ' will use it.') +
     (operation.mode === 'commit' ? ' The change is put into a pull request and takes effect once that pull request is merged.' : ' It takes effect as soon as you save.');
-  fact(facts, 'Secret', [operation.secret + ' in namespace ' + operation.namespace]);
+  fact(facts, 'Secret', [operation.name + ' in namespace ' + operation.namespace]);
   fact(facts, 'Used by', consumers);
   fact(facts, 'Requested by', [account(operation.manager)]);
   if (operation.actor) fact(facts, 'Started by', [operation.actor.subject + ' (' + operation.actor.issuer + ')']);
@@ -154,9 +155,9 @@ async function start() {
   if (operation.actor) fact(details, 'Agent', [operation.actor.issuer + ' · ' + operation.actor.subject + ', verified by ' + account(operation.manager)]);
   fact(details, 'Expires', [new Date(operation.expiresAt).toLocaleString()]);
   confirmation.hidden = false;
-  if (operation.state === 'complete') { saved(); show('success', 'This request is already saved', 'The value is not shown again. You can close this window.'); return; }
-  if (operation.state === 'cancelled') { confirmation.hidden = true; show('neutral', 'This request was cancelled', 'Nothing was saved. ' + startAgain); return; }
-  if (operation.state !== 'pending') { show('danger', 'An earlier save of this request did not finish', startAgain); return; }
+  if (holds(operation, 'Complete', 'True')) { saved(); show('success', 'This request is already saved', 'The value is not shown again. You can close this window.'); return; }
+  if (holds(operation, 'Denied', 'True')) { confirmation.hidden = true; show('neutral', 'This request was cancelled', 'Nothing was saved. ' + startAgain); return; }
+  if ((operation.conditions || []).length) { show('danger', 'An earlier save of this request did not finish', startAgain); return; }
   const required = (operation.fields && operation.fields.required) || [];
   for (const [name, field] of Object.entries(properties())) {
     const element = input(name, field, required.includes(name));
@@ -193,8 +194,8 @@ form.addEventListener('submit', async event => {
     fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (result.state === 'complete' && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
-    else if (result.state === 'complete') { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
+    if (holds(result, 'Complete', 'True') && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
+    else if (holds(result, 'Complete', 'True')) { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
   finally { clear(); fields.disabled = false; save.textContent = 'Save credential'; ready(); for (const key of Object.keys(values)) delete values[key]; }

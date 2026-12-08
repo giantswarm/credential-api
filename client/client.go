@@ -78,7 +78,7 @@ func New(baseURL string, tokenSource TokenSource, httpClient *http.Client) (*Cli
 // Open opens an operation, or returns the existing one for the same request.
 func (c *Client) Open(ctx context.Context, request Request) (Status, error) {
 	var status Status
-	body, err := json.Marshal(request) // #nosec G117 -- The secret field is the Secret's name, not a value.
+	body, err := json.Marshal(request) // #nosec G117 -- The request carries the Secret's name, never a value.
 	if err != nil {
 		return status, fmt.Errorf("credential-api: encode request: %w", err)
 	}

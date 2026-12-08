@@ -6,44 +6,62 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apiserver/pkg/storage/names"
 )
 
 func validRequest() Create {
 	return Create{
-		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", Secret: "tenant-credential-model-sonnet", Mode: modeApply, Verb: verbCreate,
+		RequestID: "request", Person: Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Namespace: "tenant", GenerateName: "tenant-credential-model-sonnet-", Mode: modeApply, Verb: verbCreate,
 		Fields:    Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true}}, Required: []string{"key"}},
 		Consumers: []Consumer{{Kind: "ModelConfig", Name: "sonnet"}},
 	}
 }
 
-func TestSecretNameAddsARandomSuffixOnlyToANewCredential(t *testing.T) {
+func TestSecretNameAppendsARandomSuffixToGenerateNameOnlyForANewCredential(t *testing.T) {
 	request := validRequest()
-	names := map[string]bool{}
+	generated := map[string]bool{}
 	for range 64 {
 		name := secretName(request)
-		stem, suffix, found := strings.Cut(strings.TrimPrefix(name, request.Secret), "-")
-		require.True(t, found && stem == "", name)
+		suffix, found := strings.CutPrefix(name, request.GenerateName)
+		require.True(t, found, name)
 		require.Len(t, suffix, suffixLength)
 		require.Empty(t, strings.Trim(suffix, suffixAlphabet), "only the alphabet's characters")
 		require.Empty(t, validation.IsDNS1123Subdomain(name))
-		names[name] = true
+		generated[name] = true
 	}
-	require.Greater(t, len(names), 60, "every operation draws its own suffix")
-	request.Verb = verbUpdate
-	require.Equal(t, request.Secret, secretName(request), "an update names the existing Secret")
+	require.Greater(t, len(generated), 60, "every operation draws its own suffix")
+	update := asVerb(request, verbUpdate)
+	require.Equal(t, update.Name, secretName(update), "an update names the existing Secret")
 }
 
-func TestValidateCreateBoundsTheStemOfANewCredential(t *testing.T) {
+func TestSecretNameCutsGenerateNameLikeTheAPIServer(t *testing.T) {
 	request := validRequest()
-	request.Secret = strings.Repeat("a", maxStem)
+	request.GenerateName = strings.Repeat("a", 200) + "-"
 	require.NoError(t, validateCreate(request))
-	require.Len(t, secretName(request), validation.DNS1123SubdomainMaxLength)
-	request.Secret += "a"
+	name := secretName(request)
+	require.Len(t, name, names.MaxGeneratedNameLength+suffixLength)
+	require.True(t, strings.HasPrefix(name, request.GenerateName[:names.MaxGeneratedNameLength]))
+}
+
+func TestValidateCreateTakesNameOrGenerateNameByVerb(t *testing.T) {
+	request := validRequest()
+	request.GenerateName = "Not_A_Prefix-"
 	require.ErrorIs(t, validateCreate(request), errMalformedRequest)
-	request.Verb = verbUpdate
-	require.NoError(t, validateCreate(request), "an existing Secret keeps its full name")
-	request.Secret = "Not_A_Secret"
-	require.ErrorIs(t, validateCreate(request), errMalformedRequest)
+	request.GenerateName = ""
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "a create needs generateName")
+	request = validRequest()
+	request.Name = "tenant-credential-model-sonnet"
+	require.ErrorIs(t, validateCreate(request), errMalformedRequest, "a create takes no name")
+
+	update := asVerb(validRequest(), verbUpdate)
+	require.NoError(t, validateCreate(update))
+	update.Name = strings.Repeat("a", validation.DNS1123SubdomainMaxLength)
+	require.NoError(t, validateCreate(update), "an existing Secret keeps its full name")
+	update.Name = "Not_A_Secret"
+	require.ErrorIs(t, validateCreate(update), errMalformedRequest)
+	update = asVerb(validRequest(), verbUpdate)
+	update.GenerateName = "tenant-credential-model-sonnet-"
+	require.ErrorIs(t, validateCreate(update), errMalformedRequest, "an update takes no generateName")
 }
 
 func TestValidateCreateTakesTheVerbEnum(t *testing.T) {
@@ -51,6 +69,9 @@ func TestValidateCreateTakesTheVerbEnum(t *testing.T) {
 		t.Run(verb, func(t *testing.T) {
 			request := validRequest()
 			request.Verb = verb
+			if verb == verbUpdate {
+				request = asVerb(request, verb)
+			}
 			if valid {
 				require.NoError(t, validateCreate(request))
 			} else {
@@ -62,8 +83,8 @@ func TestValidateCreateTakesTheVerbEnum(t *testing.T) {
 
 func TestEveryVerbNeedsTheValue(t *testing.T) {
 	for _, verb := range []string{verbCreate, verbUpdate} {
-		request := validRequest()
-		request.Verb, request.Fields = verb, Fields{}
+		request := asVerb(validRequest(), verb)
+		request.Fields = Fields{}
 		require.ErrorIs(t, validateCreate(request), errMalformedRequest, "%s without fields", verb)
 	}
 }

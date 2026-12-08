@@ -207,10 +207,10 @@ func (s *Service) open(ctx context.Context, manager Manager, request Create) (*S
 	if err := validateCreate(request); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeManager(ctx, manager, request.Namespace, request.Secret); err != nil {
+	if err := s.authorizeManager(ctx, manager, request.Namespace, request.resourceName()); err != nil {
 		return nil, err
 	}
-	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager, request), Name: secretName(request), Manager: manager.Username, ManagerUID: manager.UID, ManagerGroups: manager.Groups, ManagerExtra: manager.Extra, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
+	operation := &Operation{Create: request, ID: identifier(s.configuration.IdentifierKey, manager, request), SecretName: secretName(request), Manager: manager.Username, ManagerUID: manager.UID, ManagerGroups: manager.Groups, ManagerExtra: manager.Extra, ExpiresAt: time.Now().Add(lifetime), State: pending, Confirmation: digest(request)}
 	prepared, err := s.store.prepare(ctx, operation)
 	if err != nil {
 		return nil, err
@@ -226,9 +226,10 @@ func (s *Service) open(ctx context.Context, manager Manager, request Create) (*S
 // status names the Secret only once the operation is complete, so a manager cannot reference a
 // new credential before the person saved it. It never carries the file.
 func (s *Service) status(operation *Operation) *Status {
-	status := &Status{ID: operation.ID, State: operation.stateAt(time.Now()), Mode: operation.Mode, ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID}
-	if status.State == complete {
-		status.Secret = operation.name()
+	now := time.Now()
+	status := &Status{ID: operation.ID, Mode: operation.Mode, ExpiresAt: operation.ExpiresAt, URL: s.configuration.Origin + browserPrefix + "/" + operation.ID, Conditions: operation.conditions(now)}
+	if operation.stateAt(now) == complete {
+		status.Name = operation.name()
 	}
 	return status
 }
@@ -243,7 +244,7 @@ func (s *Service) managed(ctx context.Context, manager Manager, id string) (*Ope
 	if operation.Manager != manager.Username || operation.ManagerUID != manager.UID || !operation.visible(time.Now()) {
 		return nil, errOperationGone
 	}
-	if err := s.authorizeManager(ctx, manager, operation.Namespace, operation.Secret); err != nil {
+	if err := s.authorizeManager(ctx, manager, operation.Namespace, operation.resourceName()); err != nil {
 		return operation, err
 	}
 	s.settle(ctx, operation)
@@ -281,7 +282,7 @@ func (s *Service) ManagerStatus(ctx context.Context, manager Manager, id string)
 		return nil, err
 	}
 	status := s.status(operation)
-	if status.State == complete && operation.Mode == modeCommit {
+	if operation.State == complete && operation.Mode == modeCommit {
 		status.File = operation.File
 	}
 	return status, nil
@@ -297,7 +298,7 @@ func (s *Service) Withdraw(ctx context.Context, manager Manager, id string) (*St
 		}
 		return nil, err
 	}
-	changed, err := operation.cancel()
+	changed, err := operation.cancel(cancelledByManager, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +333,7 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 		return nil, errOperationGone
 	}
 	// A manager that lost its rights in the namespace leaves its operations without a way to save.
-	if err := s.authorizeManager(ctx, Manager{Username: operation.Manager, UID: operation.ManagerUID, Groups: operation.ManagerGroups, Extra: operation.ManagerExtra}, operation.Namespace, operation.Secret); err != nil {
+	if err := s.authorizeManager(ctx, Manager{Username: operation.Manager, UID: operation.ManagerUID, Groups: operation.ManagerGroups, Extra: operation.ManagerExtra}, operation.Namespace, operation.resourceName()); err != nil {
 		if errors.Is(err, errManagerRefused) {
 			return nil, refused(errOperationGone, "manager no longer allowed in the namespace")
 		}
@@ -375,26 +376,28 @@ func (s *Service) prepareConfirmation(ctx context.Context, token string, operati
 		}
 	}
 	shown := operation.Create
-	shown.Secret = operation.name()
-	return &Confirmation{Create: shown, ID: operation.ID, Version: operation.Version, Manager: operation.Manager, Installation: s.configuration.Installation, State: operation.stateAt(time.Now()), ExpiresAt: operation.ExpiresAt, Confirmation: operation.Confirmation}, nil
+	shown.Name = operation.name()
+	return &Confirmation{Create: shown, ID: operation.ID, Version: operation.Version, Manager: operation.Manager, Installation: s.configuration.Installation, Conditions: operation.conditions(time.Now()), ExpiresAt: operation.ExpiresAt, Confirmation: operation.Confirmation}, nil
 }
 
-func (s *Service) Cancel(ctx context.Context, person Person, id, version string) error {
+// Cancel ends a pending operation as its person and returns its conditions.
+func (s *Service) Cancel(ctx context.Context, person Person, id, version string) ([]Condition, error) {
 	operation, err := s.owned(ctx, person, id)
 	if err == nil {
 		err = s.cancel(ctx, person, operation, version)
 	}
 	if err != nil {
 		s.refuse(ctx, operation, id, person, stepCancel, err)
+		return nil, err
 	}
-	return err
+	return operation.conditions(time.Now()), nil
 }
 
 func (s *Service) cancel(ctx context.Context, person Person, operation *Operation, version string) error {
 	if version == "" || operation.Version != version || operation.State != pending {
 		return errOperationChanged
 	}
-	_, _ = operation.cancel()
+	_, _ = operation.cancel(cancelledByPerson, time.Now())
 	if err := s.store.put(ctx, operation); err != nil {
 		return err
 	}
@@ -504,7 +507,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 // finish completes a write whose receipt is stored, also after a restart, without writing the
 // Secret again, and logs the outcome once the completion is stored.
 func (s *Service) finish(ctx context.Context, person Person, operation *Operation) (*Status, error) {
-	operation.complete()
+	operation.complete(time.Now())
 	if err := s.store.put(ctx, operation); err != nil {
 		return nil, errOutcomeUncertain
 	}

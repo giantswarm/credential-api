@@ -59,7 +59,7 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 		operation := f.open(t, creation)
 		saved, err := f.saveAs(t, "alice", operation.ID, values)
 		require.NoError(t, err)
-		require.Equal(t, complete, saved.State)
+		require.Equal(t, complete, phase(saved.Conditions))
 		operations = append(operations, operation.ID)
 	}
 	refused, err := f.saveAs(t, "editor", f.open(t, f.request("logged-refused", "editor")).ID, values)

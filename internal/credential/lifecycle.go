@@ -81,14 +81,14 @@ func (o *Operation) markUncertain() { o.State = uncertain }
 
 func (o *Operation) receipt(version string) { o.WriteResourceVersion = version }
 
-func (o *Operation) complete() { o.State = complete }
+func (o *Operation) complete(now time.Time) { o.State, o.EndedAt = complete, now }
 
 // cancel ends a pending operation. A finished one keeps its outcome and reports done; a saving or
 // uncertain one cannot be cancelled.
-func (o *Operation) cancel() (changed bool, err error) {
+func (o *Operation) cancel(by string, now time.Time) (changed bool, err error) {
 	switch o.State {
 	case pending:
-		o.State = cancelled
+		o.State, o.CancelledBy, o.EndedAt = cancelled, by, now
 		return true, nil
 	case complete, cancelled:
 		return false, nil
@@ -97,4 +97,67 @@ func (o *Operation) cancel() (changed bool, err error) {
 		return false, errOperationChanged
 	}
 	return false, errOutcomeUncertain
+}
+
+// Condition types and reasons, as in Kubernetes CertificateSigningRequest conditions.
+const (
+	conditionApproved  = "Approved"
+	conditionDenied    = "Denied"
+	conditionComplete  = "Complete"
+	conditionTrue      = "True"
+	conditionUnknown   = "Unknown"
+	reasonConfirmed    = "ConfirmedByPerson"
+	reasonByPerson     = "CancelledByPerson"
+	reasonByManager    = "CancelledByManager"
+	reasonSaved        = "Saved"
+	reasonEncrypted    = "Encrypted"
+	reasonUncertain    = "OutcomeUncertain"
+	cancelledByPerson  = "person"
+	cancelledByManager = "manager"
+)
+
+// conditions describes the operation at now: none while pending; Approved once the person's save
+// began; Complete, True when saved or Unknown when an apply save's outcome is uncertain; Denied
+// when cancelled.
+func (o *Operation) conditions(now time.Time) []Condition {
+	ended := o.EndedAt
+	if ended.IsZero() {
+		ended = o.SavingSince
+	}
+	if ended.IsZero() {
+		ended = o.ExpiresAt.Add(-lifetime)
+	}
+	approved := Condition{Type: conditionApproved, Status: conditionTrue, Reason: reasonConfirmed, Message: "The person confirmed the Secret and saved the values.", LastTransitionTime: o.SavingSince}
+	if approved.LastTransitionTime.IsZero() {
+		approved.LastTransitionTime = ended
+	}
+	switch o.stateAt(now) {
+	case saving:
+		return []Condition{approved}
+	case uncertain:
+		return []Condition{approved, {Type: conditionComplete, Status: conditionUnknown, Reason: reasonUncertain, Message: "The write may or may not have happened; it is never retried unconditionally.", LastTransitionTime: o.SavingSince.Add(writeBudget)}}
+	case complete:
+		done := Condition{Type: conditionComplete, Status: conditionTrue, Reason: reasonSaved, Message: "The values are saved in the Secret.", LastTransitionTime: ended}
+		if o.Mode == modeCommit {
+			done.Reason, done.Message = reasonEncrypted, "The Secret is encrypted for the pull request."
+		}
+		return []Condition{approved, done}
+	case cancelled:
+		denied := Condition{Type: conditionDenied, Status: conditionTrue, Reason: reasonByPerson, Message: "The person cancelled the operation; nothing was saved.", LastTransitionTime: ended}
+		if o.CancelledBy == cancelledByManager {
+			denied.Reason, denied.Message = reasonByManager, "The manager cancelled the operation; nothing was saved."
+		}
+		return []Condition{denied}
+	}
+	return []Condition{}
+}
+
+// hasCondition reports whether conditions hold one of the type with the status.
+func hasCondition(conditions []Condition, conditionType, status string) bool {
+	for _, condition := range conditions {
+		if condition.Type == conditionType && condition.Status == status {
+			return true
+		}
+	}
+	return false
 }

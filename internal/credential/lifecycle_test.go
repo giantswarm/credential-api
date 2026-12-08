@@ -63,7 +63,7 @@ func TestAClaimedWriteIsGuardedUntilItCompletes(t *testing.T) {
 	require.False(t, operation.recoverable())
 	operation.receipt("42")
 	require.True(t, operation.recoverable())
-	operation.complete()
+	operation.complete(now)
 	require.False(t, operation.guarded())
 	require.False(t, operation.recoverable())
 }
@@ -81,7 +81,7 @@ func TestCancelEndsOnlyPendingOperations(t *testing.T) {
 		uncertain: {false, errOutcomeUncertain, uncertain},
 	} {
 		operation := &Operation{State: state}
-		changed, err := operation.cancel()
+		changed, err := operation.cancel(cancelledByManager, time.Now())
 		require.Equal(t, want.changed, changed, state)
 		require.ErrorIs(t, err, want.err, state)
 		require.Equal(t, want.after, operation.State, state)
@@ -100,7 +100,46 @@ func TestCommitOperationsAreNeverUncertain(t *testing.T) {
 	require.Empty(t, operation.File, "a released attempt holds no file")
 	require.NotEqual(t, (&Operation{SavingSince: now}).attempt(), (&Operation{SavingSince: now.Add(time.Nanosecond)}).attempt())
 	operation.startSave(now)
-	changed, err := operation.cancel()
+	changed, err := operation.cancel(cancelledByPerson, now)
 	require.False(t, changed)
 	require.ErrorIs(t, err, errOperationChanged)
+}
+
+func TestConditionsFollowTheOperationLikeACertificateSigningRequest(t *testing.T) {
+	now := time.Now()
+	operation := &Operation{State: pending, ExpiresAt: now.Add(lifetime)}
+	require.Empty(t, operation.conditions(now), "a pending operation has no conditions")
+
+	operation.startSave(now)
+	conditions := operation.conditions(now)
+	require.Equal(t, []string{conditionApproved}, []string{conditions[0].Type})
+	require.Len(t, conditions, 1)
+	uncertainAt := now.Add(writeBudget + time.Second)
+	conditions = operation.conditions(uncertainAt)
+	require.Equal(t, conditionComplete, conditions[1].Type)
+	require.Equal(t, conditionUnknown, conditions[1].Status)
+	require.Equal(t, reasonUncertain, conditions[1].Reason)
+
+	operation.receipt("42")
+	operation.complete(now.Add(time.Second))
+	conditions = operation.conditions(uncertainAt)
+	require.Equal(t, conditionTrue, conditions[1].Status)
+	require.Equal(t, reasonSaved, conditions[1].Reason)
+	require.Equal(t, now.Add(time.Second), conditions[1].LastTransitionTime)
+
+	commit := &Operation{Create: Create{Mode: modeCommit}, State: pending, ExpiresAt: now.Add(lifetime)}
+	commit.startSave(now)
+	commit.complete(now)
+	require.Equal(t, reasonEncrypted, commit.conditions(now)[1].Reason)
+
+	for by, reason := range map[string]string{cancelledByPerson: reasonByPerson, cancelledByManager: reasonByManager} {
+		cancelled := &Operation{State: pending, ExpiresAt: now.Add(lifetime)}
+		_, err := cancelled.cancel(by, now)
+		require.NoError(t, err)
+		conditions := cancelled.conditions(now)
+		require.Len(t, conditions, 1)
+		require.Equal(t, conditionDenied, conditions[0].Type)
+		require.Equal(t, reason, conditions[0].Reason)
+		require.Equal(t, now, conditions[0].LastTransitionTime)
+	}
 }

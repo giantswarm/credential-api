@@ -10,6 +10,8 @@ What managers send now:
 | --- | --- |
 | `consumers[].destinations` | Removed; `consumers` carry `kind` and `name` only, shown as text |
 | `update` without `fields` adds destinations | Every request carries `fields` |
+| `secret`: a stem for `create` (credential-api added a dash), the name for `update` | Kubernetes `metadata` words: `generateName` for `create`, with its own trailing separator and cut to 58 characters like the API server's, and `name` for `update` |
+| Status `state` (`pending`, `saving`, `complete`, `cancelled`, `uncertain`) and `secret` | Status `conditions` shaped like `metav1.Condition`, as on a CertificateSigningRequest: none while pending, `Approved`, `Complete` (`True`, or `Unknown` with reason `OutcomeUncertain`) and `Denied` (reason `CancelledByPerson` or `CancelledByManager`); the Secret's name in `name` |
 | Status `destinations`: the list entry to commit | Removed |
 | `GET` and `DELETE /v1/operations/{id}/file`, `fileState` | The complete commit operation's status carries the encrypted file in `file`, for the opening manager, until the record expires an hour after `expiresAt`; nothing to acknowledge |
 | Problem types namespace not served, destination list missing and destination list full | Removed; every problem is `about:blank` |
@@ -25,11 +27,11 @@ What credential-api writes and keeps now:
 | Encrypted file in the Secret `credential-file-<id>` | Encrypted file in the operation's record ConfigMap, data key `file` |
 | Audit ConfigMaps, `auditCapacity`, `auditRetention` | The service log only, one structured event per outcome |
 
-The client module's Go API changes with it: `FetchFile`, `AcknowledgeFile`, `File`, `FileWaiting`, `FileAcknowledged`, `FileExpired`, `Status.FileState`, `Status.Destinations`, `Consumer.Destinations`, `Error.Type`, `ErrNamespaceNotServed`, `ErrDestinationListMissing` and `ErrDestinationListFull` are removed; `Status.File` is added. The `github.com/giantswarm/credential-api/destinations` module is removed.
+The client module's Go API changes with it: `FetchFile`, `AcknowledgeFile`, `File`, `FileWaiting`, `FileAcknowledged`, `FileExpired`, `Status.FileState`, `Status.Destinations`, `Consumer.Destinations`, `Error.Type`, `ErrNamespaceNotServed`, `ErrDestinationListMissing` and `ErrDestinationListFull` are removed; `Status.File` is added. `Request.Secret`, `Status.State`, `Status.Secret` and the `State*` constants are removed; `Request.Name`, `Request.GenerateName`, `Status.Name`, `Status.Conditions`, `Condition`, `Status.Condition` and the `Condition*` and `Reason*` constants are added. The `github.com/giantswarm/credential-api/destinations` module is removed.
 
 1. Drop the `credential-destinations` lists, their policies and their seeding from the platform.
 2. Replace any ClusterRoleBinding of `credential-api:manager` with RoleBindings in the namespaces each manager serves, and remove `namespaceSelector`, `auditCapacity` and `auditRetention` from the values and any binding of `credential-api:viewer`.
-3. Update managers: stop sending consumer destinations, send `fields` on every request, and in commit mode read `file` from `Status` and check its plaintext name and namespace against the request before committing it.
+3. Update managers: stop sending consumer destinations, send `fields` on every request, send `generateName` (with its trailing separator) or `name` instead of `secret`, read the outcome from `conditions` and the name from `name`, and in commit mode read `file` from `Status` and check its plaintext name and namespace against the request before committing it.
 4. Stop opening operations on the old service; finish or cancel pending ones and collect completed commit files with the old client before switching. Old operation records keep their file in a separate Secret the new service neither reads nor deletes: remove the `credential-file-*` Secrets and `credential.giantswarm.io/audit` ConfigMaps from credential-api's namespace after the switch.
 
 ## From `client/v0.4.0`: uploaded fields are JSON Schema strings

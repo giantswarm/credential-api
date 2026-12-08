@@ -107,35 +107,40 @@ type Fields struct {
 }
 
 type Create struct {
-	RequestID   string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
-	Person      Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
-	Actor       *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
-	Namespace   string     `json:"namespace" doc:"Namespace of the Secret."`
-	Secret      string     `json:"secret" doc:"Name of the Secret. With verb create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; with verb update it names the existing Secret. The manager's access review carries this name, so RBAC resourceNames on operations can scope a manager to it."`
-	Mode        string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
-	Verb        string     `json:"verb" enum:"create,update" doc:"The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one."`
-	Fields      Fields     `json:"fields" doc:"The values to ask for."`
-	Consumers   []Consumer `json:"consumers" minItems:"1" maxItems:"64" doc:"Every object that uses the Secret, shown to the person as text."`
-	Recipients  []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
-	Description string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
+	RequestID    string     `json:"requestId" doc:"The manager's ID for this request, at most 256 characters. Opening it again returns the same operation."`
+	Person       Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
+	Actor        *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
+	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
+	Name         string     `json:"name,omitempty" doc:"Verb update only: the name of the existing Secret, as Kubernetes metadata.name. The manager's access review carries it as the resource name, so RBAC resourceNames on operations can scope a manager to named Secrets."`
+	GenerateName string     `json:"generateName,omitempty" doc:"Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete. The manager's access review carries the prefix as the resource name."`
+	Mode         string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
+	Verb         string     `json:"verb" enum:"create,update" doc:"The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one."`
+	Fields       Fields     `json:"fields" doc:"The values to ask for."`
+	Consumers    []Consumer `json:"consumers" minItems:"1" maxItems:"64" doc:"Every object that uses the Secret, shown to the person as text."`
+	Recipients   []string   `json:"recipients,omitempty" doc:"Commit mode only: the age public keys the repository's .sops.yaml names for the Secret's file, 1 to 16. Each must be on the installation's list."`
+	Description  string     `json:"description,omitempty" doc:"Shown as plain text, labelled with the manager, at most 2048 characters."`
 }
 
 type Operation struct {
 	Create
 	ID      string `json:"id"`
 	Version string `json:"-"`
-	// Name is the Secret the operation writes: a new credential's name with its random suffix,
-	// otherwise the request's.
-	Name    string `json:"name,omitempty"`
-	Manager string `json:"manager"`
+	// SecretName is the Secret the operation writes: for a create the name generated when the
+	// operation opened, otherwise the request's name.
+	SecretName string `json:"secretName,omitempty"`
+	Manager    string `json:"manager"`
 	// Access reviews use the complete identity TokenReview established when the operation opened.
-	ManagerUID      string                                `json:"managerUid"`
-	ManagerGroups   []string                              `json:"managerGroups,omitempty"`
-	ManagerExtra    map[string]authorizationv1.ExtraValue `json:"managerExtra,omitempty"`
-	ExpiresAt       time.Time                             `json:"expiresAt"`
-	State           string                                `json:"state"`
-	Confirmation    string                                `json:"confirmation"`
-	ExpectedVersion string                                `json:"expectedVersion,omitempty"`
+	ManagerUID    string                                `json:"managerUid"`
+	ManagerGroups []string                              `json:"managerGroups,omitempty"`
+	ManagerExtra  map[string]authorizationv1.ExtraValue `json:"managerExtra,omitempty"`
+	ExpiresAt     time.Time                             `json:"expiresAt"`
+	State         string                                `json:"state"`
+	// CancelledBy is who ended a cancelled operation: the person or the manager.
+	CancelledBy string `json:"cancelledBy,omitempty"`
+	// EndedAt is when the operation became complete or cancelled.
+	EndedAt         time.Time `json:"endedAt,omitzero"`
+	Confirmation    string    `json:"confirmation"`
+	ExpectedVersion string    `json:"expectedVersion,omitempty"`
 	// The persisted key appliedVersion carries the write receipt in both modes.
 	WriteResourceVersion string    `json:"appliedVersion,omitempty"`
 	SavingSince          time.Time `json:"savingSince,omitzero"`
@@ -144,36 +149,44 @@ type Operation struct {
 	File string `json:"-"`
 }
 
-// name is the Secret the operation writes; an operation without a chosen name writes the
-// request's.
+// name is the Secret the operation writes: the name generated when it opened, or the request's.
 func (o *Operation) name() string {
-	if o.Name != "" {
-		return o.Name
+	if o.SecretName != "" {
+		return o.SecretName
 	}
-	return o.Secret
+	return o.Name
+}
+
+// Condition is one observation of an operation, in the shape of a Kubernetes metav1.Condition.
+type Condition struct {
+	Type               string    `json:"type" enum:"Approved,Denied,Complete" doc:"Approved: the person confirmed and the save began. Denied: the operation was cancelled. Complete: True once the values are saved; Unknown while an apply save's outcome is uncertain, which is never retried unconditionally."`
+	Status             string    `json:"status" enum:"True,False,Unknown"`
+	Reason             string    `json:"reason" doc:"A CamelCase reason for the condition."`
+	Message            string    `json:"message" doc:"A human-readable explanation."`
+	LastTransitionTime time.Time `json:"lastTransitionTime" doc:"When the condition last changed."`
 }
 
 type Status struct {
-	ID        string    `json:"id" doc:"Operation ID."`
-	State     string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain" doc:"saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain."`
-	Mode      string    `json:"mode" enum:"apply,commit" doc:"The operation's mode."`
-	ExpiresAt time.Time `json:"expiresAt" doc:"When a pending operation expires."`
-	URL       string    `json:"url" doc:"The standalone page to give the person."`
-	Secret    string    `json:"secret,omitempty" doc:"A complete operation's Secret: a new credential's name with its random suffix."`
-	File      string    `json:"file,omitempty" doc:"A complete commit operation's SOPS-encrypted v1 Secret, data encrypted for the operation's recipients, ready to commit at the Secret's path. Only the manager that opened the operation reads it, from this operation's status, until the record expires."`
+	ID         string      `json:"id" doc:"Operation ID."`
+	Mode       string      `json:"mode" enum:"apply,commit" doc:"The operation's mode."`
+	ExpiresAt  time.Time   `json:"expiresAt" doc:"When a pending operation expires."`
+	URL        string      `json:"url" doc:"The standalone page to give the person."`
+	Name       string      `json:"name,omitempty" doc:"A complete operation's Secret name; for verb create, the generated one."`
+	Conditions []Condition `json:"conditions" doc:"Empty while the operation is pending, as with Kubernetes CertificateSigningRequest conditions."`
+	File       string      `json:"file,omitempty" doc:"A complete commit operation's SOPS-encrypted v1 Secret, data encrypted for the operation's recipients, ready to commit at the Secret's path. Only the manager that opened the operation reads it, from this operation's status, until the record expires."`
 	// created is set when the call opened the operation, not when it returned an existing one.
 	created bool
 }
 
 type Confirmation struct {
 	Create
-	ID           string    `json:"id" doc:"Operation ID."`
-	Version      string    `json:"version" doc:"Send back on save or cancel."`
-	Manager      string    `json:"manager" doc:"The manager that opened the operation."`
-	Installation string    `json:"installation" doc:"The installation the Secret is written in."`
-	State        string    `json:"state" enum:"pending,saving,complete,cancelled,uncertain"`
-	ExpiresAt    time.Time `json:"expiresAt"`
-	Confirmation string    `json:"confirmation" doc:"Digest of what the person confirms; send back on save."`
+	ID           string      `json:"id" doc:"Operation ID."`
+	Version      string      `json:"version" doc:"Send back on save or cancel."`
+	Manager      string      `json:"manager" doc:"The manager that opened the operation."`
+	Installation string      `json:"installation" doc:"The installation the Secret is written in."`
+	Conditions   []Condition `json:"conditions" doc:"Empty while the operation is pending."`
+	ExpiresAt    time.Time   `json:"expiresAt"`
+	Confirmation string      `json:"confirmation" doc:"Digest of what the person confirms; send back on save."`
 }
 
 func digest(value any) string {

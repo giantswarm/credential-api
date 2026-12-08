@@ -17,7 +17,7 @@ func TestClientSendsTheTokenAndReadsTheFileFromTheStatus(t *testing.T) {
 		seen = append(seen, request.Method+" "+request.URL.Path+" "+request.Header.Get("Authorization"))
 		switch request.Method + " " + request.URL.Path {
 		case "GET /v1/operations/abc":
-			_, _ = writer.Write([]byte(`{"id":"abc","state":"complete","mode":"commit","secret":"key-b2c4d","file":"apiVersion: v1\nkind: Secret\n"}`))
+			_, _ = writer.Write([]byte(`{"id":"abc","mode":"commit","name":"key-b2c4d","conditions":[{"type":"Approved","status":"True","reason":"ConfirmedByPerson","message":"m","lastTransitionTime":"2026-12-08T10:00:00Z"},{"type":"Complete","status":"True","reason":"Encrypted","message":"m","lastTransitionTime":"2026-12-08T10:00:01Z"}],"file":"apiVersion: v1\nkind: Secret\n"}`))
 		default:
 			writer.Header().Set("Content-Type", "application/problem+json")
 			writer.WriteHeader(http.StatusNotFound)
@@ -35,7 +35,7 @@ func TestClientSendsTheTokenAndReadsTheFileFromTheStatus(t *testing.T) {
 	}
 	ctx := t.Context()
 	status, err := client.Status(ctx, "abc")
-	if err != nil || status.State != StateComplete || status.Mode != ModeCommit || status.Secret != "key-b2c4d" || status.File != "apiVersion: v1\nkind: Secret\n" {
+	if err != nil || status.Condition(ConditionComplete) == nil || status.Condition(ConditionComplete).Status != ConditionTrue || status.Condition(ConditionDenied) != nil || status.Mode != ModeCommit || status.Name != "key-b2c4d" || status.File != "apiVersion: v1\nkind: Secret\n" {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	_, err = client.Status(ctx, "other")
@@ -93,7 +93,7 @@ func TestOpenAcceptsANewAndAnExistingOperation(t *testing.T) {
 				}
 				writer.Header().Set("Location", "/v1/operations/abc")
 				writer.WriteHeader(status)
-				_, _ = writer.Write([]byte(`{"id":"abc","state":"pending","mode":"apply"}`))
+				_, _ = writer.Write([]byte(`{"id":"abc","mode":"apply","conditions":[]}`))
 			}))
 			t.Cleanup(server.Close)
 			client, err := New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())
@@ -101,7 +101,7 @@ func TestOpenAcceptsANewAndAnExistingOperation(t *testing.T) {
 				t.Fatal(err)
 			}
 			opened, err := client.Open(t.Context(), Request{RequestID: "request", Verb: VerbCreate})
-			if err != nil || opened.ID != "abc" || opened.State != StatePending {
+			if err != nil || opened.ID != "abc" || len(opened.Conditions) != 0 {
 				t.Fatalf("open = %+v, %v", opened, err)
 			}
 		})
@@ -111,7 +111,7 @@ func TestOpenAcceptsANewAndAnExistingOperation(t *testing.T) {
 func TestOpenRefusesAnotherSuccessStatus(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusAccepted)
-		_, _ = writer.Write([]byte(`{"id":"abc","state":"pending"}`))
+		_, _ = writer.Write([]byte(`{"id":"abc","conditions":[]}`))
 	}))
 	t.Cleanup(server.Close)
 	client, err := New(server.URL, func(context.Context) (string, error) { return "synthetic-token", nil }, server.Client())

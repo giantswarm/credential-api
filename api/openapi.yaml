@@ -25,12 +25,48 @@ components:
     CancelOutputBody:
       additionalProperties: false
       properties:
-        state:
+        conditions:
+          description: The Denied condition of the cancelled operation.
+          items:
+            $ref: "#/components/schemas/Condition"
+          type:
+            - array
+            - "null"
+      required:
+        - conditions
+      type: object
+    Condition:
+      additionalProperties: false
+      properties:
+        lastTransitionTime:
+          description: When the condition last changed.
+          format: date-time
+          type: string
+        message:
+          description: A human-readable explanation.
+          type: string
+        reason:
+          description: A CamelCase reason for the condition.
+          type: string
+        status:
           enum:
-            - cancelled
+            - "True"
+            - "False"
+            - Unknown
+          type: string
+        type:
+          description: "Approved: the person confirmed and the save began. Denied: the operation was cancelled. Complete: True once the values are saved; Unknown while an apply save's outcome is uncertain, which is never retried unconditionally."
+          enum:
+            - Approved
+            - Denied
+            - Complete
           type: string
       required:
-        - state
+        - type
+        - status
+        - reason
+        - message
+        - lastTransitionTime
       type: object
     Confirmation:
       additionalProperties: false
@@ -38,6 +74,13 @@ components:
         actor:
           $ref: "#/components/schemas/Actor"
           description: The agent acting for the person, as verified by the manager.
+        conditions:
+          description: Empty while the operation is pending.
+          items:
+            $ref: "#/components/schemas/Condition"
+          type:
+            - array
+            - "null"
         confirmation:
           description: Digest of what the person confirms; send back on save.
           type: string
@@ -59,6 +102,9 @@ components:
         fields:
           $ref: "#/components/schemas/Fields"
           description: The values to ask for.
+        generateName:
+          description: "Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete. The manager's access review carries the prefix as the resource name."
+          type: string
         id:
           description: Operation ID.
           type: string
@@ -70,6 +116,9 @@ components:
           type: string
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
+          type: string
+        name:
+          description: "Verb update only: the name of the existing Secret, as Kubernetes metadata.name. The manager's access review carries it as the resource name, so RBAC resourceNames on operations can scope a manager to named Secrets."
           type: string
         namespace:
           description: Namespace of the Secret.
@@ -87,17 +136,6 @@ components:
         requestId:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
-        secret:
-          description: Name of the Secret. With verb create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; with verb update it names the existing Secret. The manager's access review carries this name, so RBAC resourceNames on operations can scope a manager to it.
-          type: string
-        state:
-          enum:
-            - pending
-            - saving
-            - complete
-            - cancelled
-            - uncertain
-          type: string
         verb:
           description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one.
           enum:
@@ -112,13 +150,12 @@ components:
         - version
         - manager
         - installation
-        - state
+        - conditions
         - expiresAt
         - confirmation
         - requestId
         - person
         - namespace
-        - secret
         - mode
         - verb
         - fields
@@ -176,8 +213,14 @@ components:
         fields:
           $ref: "#/components/schemas/Fields"
           description: The values to ask for.
+        generateName:
+          description: "Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete. The manager's access review carries the prefix as the resource name."
+          type: string
         mode:
           description: apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it.
+          type: string
+        name:
+          description: "Verb update only: the name of the existing Secret, as Kubernetes metadata.name. The manager's access review carries it as the resource name, so RBAC resourceNames on operations can scope a manager to named Secrets."
           type: string
         namespace:
           description: Namespace of the Secret.
@@ -195,9 +238,6 @@ components:
         requestId:
           description: The manager's ID for this request, at most 256 characters. Opening it again returns the same operation.
           type: string
-        secret:
-          description: Name of the Secret. With verb create it is a stem of at most 247 characters, followed by a dash and five random characters credential-api chooses, returned in the status once complete; with verb update it names the existing Secret. The manager's access review carries this name, so RBAC resourceNames on operations can scope a manager to it.
-          type: string
         verb:
           description: The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one.
           enum:
@@ -208,7 +248,6 @@ components:
         - requestId
         - person
         - namespace
-        - secret
         - mode
         - verb
         - fields
@@ -374,6 +413,13 @@ components:
     Status:
       additionalProperties: false
       properties:
+        conditions:
+          description: Empty while the operation is pending, as with Kubernetes CertificateSigningRequest conditions.
+          items:
+            $ref: "#/components/schemas/Condition"
+          type:
+            - array
+            - "null"
         expiresAt:
           description: When a pending operation expires.
           format: date-time
@@ -390,27 +436,18 @@ components:
             - apply
             - commit
           type: string
-        secret:
-          description: "A complete operation's Secret: a new credential's name with its random suffix."
-          type: string
-        state:
-          description: saving while the write is in progress; uncertain when it may or may not have happened, which is never retried unconditionally. A commit operation is never uncertain.
-          enum:
-            - pending
-            - saving
-            - complete
-            - cancelled
-            - uncertain
+        name:
+          description: A complete operation's Secret name; for verb create, the generated one.
           type: string
         url:
           description: The standalone page to give the person.
           type: string
       required:
         - id
-        - state
         - mode
         - expiresAt
         - url
+        - conditions
       type: object
   securitySchemes:
     browserSession:

@@ -26,7 +26,7 @@ func TestClientTypesMatchTheAPI(t *testing.T) {
 	limit := 1.0
 	request := client.Request{
 		RequestID: "request", Person: client.Person{Issuer: "https://issuer.example.test", Subject: "alice"}, Actor: &client.Actor{Issuer: "https://issuer.example.test", Subject: "agent"},
-		Namespace: "tenant", Secret: "tenant-credential-model-x", Mode: client.ModeCommit, Verb: client.VerbUpdate, Recipients: []string{"age1"},
+		Namespace: "tenant", Name: "tenant-credential-model-x", Mode: client.ModeCommit, Verb: client.VerbUpdate, Recipients: []string{"age1"},
 		Fields:    client.Fields{Type: "object", Properties: map[string]client.Field{"key": {Type: "number", Title: "t", Description: "d", WriteOnly: true, MinLength: 1, MaxLength: 2, Minimum: &limit, Maximum: &limit, Enum: []string{"a"}, ContentMediaType: client.MediaTypeJSON}}, Required: []string{"key"}},
 		Consumers: []client.Consumer{{Kind: "Model", Name: "x"}}, Description: "note",
 	}
@@ -38,14 +38,14 @@ func TestClientTypesMatchTheAPI(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(sent), string(received))
 
-	status, err := json.Marshal(Status{ID: "id", State: complete, Mode: modeCommit, ExpiresAt: time.Now().UTC(), URL: "https://credentials.example.test", Secret: "tenant-credential-model-x-b2c4d", File: "apiVersion: v1\nkind: Secret\n"})
+	status, err := json.Marshal(Status{ID: "id", Mode: modeCommit, ExpiresAt: time.Now().UTC(), URL: "https://credentials.example.test", Name: "tenant-credential-model-x-b2c4d", Conditions: []Condition{{Type: conditionComplete, Status: conditionTrue, Reason: reasonEncrypted, Message: "m", LastTransitionTime: time.Now().UTC()}}, File: "apiVersion: v1\nkind: Secret\n"})
 	require.NoError(t, err)
 	var read client.Status
 	strict(t, status, &read)
 	again, err := json.Marshal(read)
 	require.NoError(t, err)
 	require.JSONEq(t, string(status), string(again))
-	for _, constant := range [][2]string{{client.StateComplete, complete}, {client.StatePending, pending}, {client.StateSaving, saving}, {client.StateCancelled, cancelled}, {client.StateUncertain, uncertain}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}, {client.VerbCreate, verbCreate}, {client.VerbUpdate, verbUpdate}, {client.MediaTypeJSON, mediaTypeJSON}} {
+	for _, constant := range [][2]string{{client.ConditionApproved, conditionApproved}, {client.ConditionDenied, conditionDenied}, {client.ConditionComplete, conditionComplete}, {client.ConditionTrue, conditionTrue}, {client.ConditionUnknown, conditionUnknown}, {client.ReasonConfirmedByPerson, reasonConfirmed}, {client.ReasonCancelledByPerson, reasonByPerson}, {client.ReasonCancelledByManager, reasonByManager}, {client.ReasonSaved, reasonSaved}, {client.ReasonEncrypted, reasonEncrypted}, {client.ReasonOutcomeUncertain, reasonUncertain}, {client.ModeApply, modeApply}, {client.ModeCommit, modeCommit}, {client.VerbCreate, verbCreate}, {client.VerbUpdate, verbUpdate}, {client.MediaTypeJSON, mediaTypeJSON}} {
 		require.Equal(t, constant[1], constant[0])
 	}
 }

@@ -136,7 +136,7 @@ type cancelInput struct {
 
 type cancelOutput struct {
 	Body struct {
-		State string `json:"state" enum:"cancelled"`
+		Conditions []Condition `json:"conditions" doc:"The Denied condition of the cancelled operation."`
 	}
 }
 
@@ -401,7 +401,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		if err != nil {
 			return nil, b.browserError(call, err)
 		}
-		if status.State == complete {
+		if hasCondition(status.Conditions, conditionComplete, conditionTrue) {
 			call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
 		}
 		return &statusOutput{Body: status}, nil
@@ -413,12 +413,13 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, func(ctx context.Context, input *cancelInput) (*cancelOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		if err := b.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version); err != nil {
+		conditions, err := b.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version)
+		if err != nil {
 			return nil, b.browserError(call, err)
 		}
 		call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
 		output := &cancelOutput{}
-		output.Body.State = cancelled
+		output.Body.Conditions = conditions
 		return output, nil
 	})
 	return api

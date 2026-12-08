@@ -12,7 +12,7 @@ import (
 
 func commitOperation(t *testing.T, recipients ...string) *Operation {
 	t.Helper()
-	return &Operation{Create: Create{Namespace: "tenant", Secret: "tenant-credential-model-example", Mode: modeCommit, Recipients: recipients}}
+	return &Operation{Create: Create{Namespace: "tenant", Name: "tenant-credential-model-example", Mode: modeCommit, Recipients: recipients}}
 }
 
 func commitIdentity(t *testing.T) *age.X25519Identity {
@@ -40,11 +40,11 @@ func TestInspectRefusesAFileThatDoesNotMatchTheOperation(t *testing.T) {
 	other := commitIdentity(t)
 	operation := commitOperation(t, key.Recipient().String())
 	data := map[string][]byte{"client_id": []byte("synthetic-id")}
-	encrypted, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.Secret, Namespace: operation.Namespace, Data: data}, operation.Recipients)
+	encrypted, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.name(), Namespace: operation.Namespace, Data: data}, operation.Recipients)
 	require.NoError(t, err)
-	forOther, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.Secret, Namespace: operation.Namespace, Data: data}, []string{other.Recipient().String()})
+	forOther, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.name(), Namespace: operation.Namespace, Data: data}, []string{other.Recipient().String()})
 	require.NoError(t, err)
-	clearText := []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + operation.Secret + "\n  namespace: tenant\ntype: Opaque\ndata:\n  client_id: c3ludGhldGljLWlk\n")
+	clearText := []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + operation.name() + "\n  namespace: tenant\ntype: Opaque\ndata:\n  client_id: c3ludGhldGljLWlk\n")
 	for name, test := range map[string]struct {
 		file   []byte
 		data   map[string][]byte
