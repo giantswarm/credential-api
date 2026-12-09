@@ -20,10 +20,10 @@ require (
 	github.com/valkey-io/valkey-go v1.0.80
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/time v0.16.0
-	k8s.io/api v0.37.3
-	k8s.io/apimachinery v0.37.3
-	k8s.io/apiserver v0.37.3
-	k8s.io/client-go v0.37.3
+	k8s.io/api v0.37.4
+	k8s.io/apimachinery v0.37.4
+	k8s.io/apiserver v0.37.4
+	k8s.io/client-go v0.37.4
 	sigs.k8s.io/controller-runtime v0.25.3
 	sigs.k8s.io/yaml v1.6.0
 )
