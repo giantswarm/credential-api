@@ -39,7 +39,9 @@ const (
 )
 
 var (
-	errMalformedRequest      = errors.New("invalid credential request")
+	errMalformedRequest = errors.New("invalid credential request")
+	// errContentMismatch names no value: the check's own messages may quote the upload.
+	errContentMismatch       = errors.New("an uploaded file is not the document its field describes")
 	errDependencyUnavailable = errors.New("credential service unavailable")
 	errOperationGone         = errors.New("operation unavailable; restart from the original request")
 	// errNoSession answers a browser request without a valid session: none, an expired or
@@ -95,6 +97,10 @@ type Field struct {
 	// Content validation is an application check on uploads, separate from JSON Schema validation
 	// of the enclosing request, where these keywords are annotations.
 	ContentMediaType string `json:"contentMediaType,omitempty" enum:"application/json,text/plain" doc:"String fields only: the value is a document the person uploads as a file, of this media type; application/json requires it to be JSON."`
+	// ContentSchema is asserted on the decoded upload (JSON Schema 2020-12 validation, section 8.5),
+	// as an implementation may opt into. It is held to contentSchemaKeywords so that a check takes
+	// at most one pass over the upload for each subschema.
+	ContentSchema map[string]any `json:"contentSchema,omitempty" doc:"contentMediaType application/json only: the JSON Schema 2020-12 the uploaded document must match, at most 16 KiB, using only type, properties, required, additionalProperties, const, enum, pattern, minLength, maxLength, title and description."`
 }
 
 // Fields describes the external page's inputs as a flat JSON Schema 2020-12 object. A string

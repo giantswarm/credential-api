@@ -119,3 +119,77 @@ func TestBrowserRequiresSessionEncryption(t *testing.T) {
 	require.ErrorIs(t, err, errMalformedRequest)
 	require.Nil(t, browser)
 }
+
+// pemPrivateKey is split so that secret scanners do not take the tests for a key.
+const pemPrivateKey = "-----BEGIN " + "PRIVATE KEY-----"
+
+func TestContentSchemaKeepsToItsKeywordsAndSize(t *testing.T) {
+	field := func(schema map[string]any, mediaType string) Fields {
+		return Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaType, ContentSchema: schema}}}
+	}
+	accepted := map[string]any{
+		"type": "object", "title": "Key", "description": "A key file", "required": []any{"type"}, "additionalProperties": true,
+		"properties": map[string]any{
+			"type":  map[string]any{"const": "service_account"},
+			"kind":  map[string]any{"enum": []any{"a", "b"}},
+			"name":  map[string]any{"type": "string", "pattern": "^[a-z]+$", "minLength": 1, "maxLength": 8},
+			"$ref":  map[string]any{"type": "string"},
+			"inner": map[string]any{"type": "object", "additionalProperties": false},
+		},
+	}
+	require.NoError(t, validateFields(field(accepted, mediaTypeJSON)), "a property may be named like a keyword")
+	require.NoError(t, validateFields(field(map[string]any{}, mediaTypeJSON)))
+
+	require.ErrorIs(t, validateFields(field(accepted, mediaTypeText)), errMalformedRequest, "only a JSON upload has a schema")
+	require.ErrorIs(t, validateFields(field(accepted, "")), errMalformedRequest, "only an upload has a schema")
+	for name, schema := range map[string]map[string]any{
+		"a reference":          {"$ref": "https://example.test/schema.json"},
+		"definitions":          {"$defs": map[string]any{"a": true}},
+		"a combinator":         {"anyOf": []any{true, false}},
+		"a conditional":        {"if": true, "then": false},
+		"a nested reference":   {"properties": map[string]any{"a": map[string]any{"$ref": "#"}}},
+		"items":                {"items": true},
+		"a dialect":            {"$schema": "https://json-schema.org/draft/2020-12/schema"},
+		"an invalid pattern":   {"pattern": "("},
+		"an invalid type":      {"type": "file"},
+		"properties not a map": {"properties": []any{}},
+		"a larger schema":      {"description": strings.Repeat("x", contentSchemaLimit)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, validateFields(field(schema, mediaTypeJSON)), errMalformedRequest)
+		})
+	}
+}
+
+func TestContentSchemaChecksTheUploadWithoutQuotingIt(t *testing.T) {
+	fields := Fields{Type: "object", Properties: map[string]Field{"key": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON, ContentSchema: map[string]any{
+		"type": "object", "required": []any{"type", "private_key"},
+		"properties": map[string]any{"type": map[string]any{"const": "service_account"}, "private_key": map[string]any{"type": "string", "pattern": "^" + pemPrivateKey}},
+	}}}, Required: []string{"key"}}
+	require.NoError(t, validateFields(fields))
+	file := func(content string) map[string]json.RawMessage {
+		encoded, err := json.Marshal(content)
+		require.NoError(t, err)
+		return map[string]json.RawMessage{"key": encoded}
+	}
+	matching := ` {"type": "service_account", "private_key": "` + pemPrivateKey + `synthetic", "extra": 1} `
+	data, err := fieldValues(fields, file(matching))
+	require.NoError(t, err)
+	require.Equal(t, matching, string(data["key"]), "the upload is kept as given")
+
+	sentinel := "synthetic-SENTINEL-value"
+	for name, content := range map[string]string{
+		"another type":    `{"type": "authorized_user", "private_key": "` + pemPrivateKey + sentinel + `"}`,
+		"a missing key":   `{"type": "service_account", "client_email": "` + sentinel + `"}`,
+		"another pattern": `{"type": "service_account", "private_key": "` + sentinel + `"}`,
+		"not an object":   `"` + sentinel + `"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := fieldValues(fields, file(content))
+			require.ErrorIs(t, err, errContentMismatch)
+			require.NotContains(t, err.Error(), sentinel)
+		})
+	}
+	_, err = fieldValues(fields, file(`{`))
+	require.ErrorIs(t, err, errMalformedRequest, "the JSON syntax check comes first")
+}
