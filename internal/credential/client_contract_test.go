@@ -86,3 +86,40 @@ func TestUntypedProblemsKeepTheStatusTextAsTitle(t *testing.T) {
 	require.Contains(t, []string{"", "about:blank"}, body.Type)
 	require.Equal(t, http.StatusText(http.StatusConflict), body.Title)
 }
+
+func TestTheClientsGoogleServiceAccountKeyIsAcceptedAndChecked(t *testing.T) {
+	sent, err := json.Marshal(client.Fields{Type: "object", Properties: map[string]client.Field{"GOOGLE_APPLICATION_CREDENTIALS": client.GoogleServiceAccountKey()}, Required: []string{"GOOGLE_APPLICATION_CREDENTIALS"}})
+	require.NoError(t, err)
+	var fields Fields
+	strict(t, sent, &fields)
+	require.NoError(t, validateFields(fields))
+	file := func(document map[string]any) map[string]json.RawMessage {
+		content, err := json.Marshal(document)
+		require.NoError(t, err)
+		encoded, err := json.Marshal(string(content))
+		require.NoError(t, err)
+		return map[string]json.RawMessage{"GOOGLE_APPLICATION_CREDENTIALS": encoded}
+	}
+	key := map[string]any{
+		"type": "service_account", "project_id": "example-project", "private_key_id": "0123", "private_key": pemPrivateKey + "\nsynthetic\n",
+		"client_email": "agent@example-project.iam.gserviceaccount.com", "client_id": "1", "token_uri": "https://oauth2.googleapis.com/token",
+	}
+	_, err = fieldValues(fields, file(key))
+	require.NoError(t, err)
+	for name, change := range map[string]func(map[string]any){
+		"a user's credentials":  func(document map[string]any) { document["type"] = "authorized_user" },
+		"no private key":        func(document map[string]any) { delete(document, "private_key") },
+		"a key that is not PEM": func(document map[string]any) { document["private_key"] = "synthetic" },
+		"no token endpoint":     func(document map[string]any) { delete(document, "token_uri") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			document := map[string]any{}
+			for member, value := range key {
+				document[member] = value
+			}
+			change(document)
+			_, err := fieldValues(fields, file(document))
+			require.ErrorIs(t, err, errContentMismatch)
+		})
+	}
+}
