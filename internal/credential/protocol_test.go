@@ -487,7 +487,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		if module == "" {
 			t.Skip("set CREDENTIAL_API_PLAYWRIGHT to playwright-core/index.mjs")
 		}
-		for index, mode := range []string{"page", "popup", "update"} {
+		for index, mode := range []string{"page", "popup", "update", "commit"} {
 			creation := f.request(fmt.Sprintf("dom-%d", index), "alice")
 			switch mode {
 			case "popup":
@@ -497,12 +497,17 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 				saved, err := f.saveAs(t, "alice", f.open(t, creation).ID, map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)})
 				require.NoError(t, err)
 				creation = f.update(fmt.Sprintf("dom-%d-update", index), saved.Name, "alice")
+			case "commit":
+				creation.Mode, creation.Recipients = modeCommit, []string{f.commitKey.Recipient().String()}
+				creation.Consumers = append(creation.Consumers, Consumer{Kind: "ModelConfig", Name: "shared"}, Consumer{Kind: "EgressPolicy", Name: "shared"})
 			}
 			operation := f.open(t, creation)
 			f.idp.mu.Lock()
 			f.idp.subject = "alice"
 			f.idp.mu.Unlock()
-			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, f.standalone.URL, operation.ID, mode, creation.Consumers[0].Name)
+			consumers, err := json.Marshal(creation.Consumers)
+			require.NoError(t, err)
+			command := exec.CommandContext(t.Context(), "node", "testdata/browser.mjs", module, f.standalone.URL, operation.ID, mode, creation.Consumers[0].Name, f.service.configuration.Installation, string(consumers))
 			output, err := command.CombinedOutput()
 			require.NoError(t, err, string(output))
 			require.Contains(t, string(output), "isolation passed")

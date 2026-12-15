@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 
-const [modulePath, origin, operationId, mode, operationName] = process.argv.slice(2);
+const [modulePath, origin, operationId, mode, operationName, installation, consumersJSON] = process.argv.slice(2);
+const consumers = JSON.parse(consumersJSON).map(consumer => consumer.kind + ' ' + consumer.name);
 const { chromium } = await import(pathToFileURL(modulePath));
 const sentinel = 'synthetic-SENTINEL-39473-secret-value';
 const browser = await chromium.launch({headless:true});
@@ -33,8 +34,12 @@ try {
   const deadline = await page.locator('#deadline').textContent();
   const banner = await page.getByRole('status').textContent();
   const facts = await page.locator('#facts').textContent();
-  const expected = mode === 'update' ? {title: 'New value for Model ' + operationName, purpose: ' gets a new value, for Model ' + operationName + '.'} : {title: 'Credential for Model ' + operationName, purpose: 'Model ' + operationName + ' will use it.'};
-  if (title !== expected.title || await page.title() !== title || !purpose.includes(expected.purpose) || approve !== 1 || !facts.includes(' in namespace tenant') || facts.includes('provider.example.test') || !/^Save before .+ \(\d+ minutes? left\)\.$/.test(deadline) || banner !== '') throw new Error('Confirmation copy: ' + JSON.stringify({title, purpose, approve, facts, deadline, banner}));
+  const expected = mode === 'update' ? {title: 'New value for Model ' + operationName, purpose: ' gets a new value, for Model ' + operationName + '.'} :
+    mode === 'commit' ? {title: 'Credential for Model ' + operationName + ' and ' + (consumers.length - 1) + ' more', purpose: consumers.slice(0, -1).join(', ') + ' and ' + consumers[consumers.length - 1] + ' will use it. The change is put into a pull request'} :
+    {title: 'Credential for Model ' + operationName, purpose: 'Model ' + operationName + ' will use it.'};
+  const named = await page.locator('#facts dd').allTextContents();
+  const destination = named.includes(installation) && named.some(fact => fact.endsWith(' in namespace tenant')) && consumers.every(consumer => named.includes(consumer)) && await page.locator('#installation').textContent() === installation;
+  if (title !== expected.title || await page.title() !== title || !purpose.includes(expected.purpose) || approve !== 1 || !destination || facts.includes('provider.example.test') || !/^Save before .+ \(\d+ minutes? left\)\.$/.test(deadline) || banner !== '') throw new Error('Confirmation copy: ' + JSON.stringify({title, purpose, approve, facts, deadline, banner}));
   const session = (await context.cookies()).find(cookie => cookie.name.endsWith('credential-session'));
   const scoped = session?.name === '__Host-credential-session' && session?.path === '/';
   await page.locator('input[name="client_id"]').fill('synthetic-client');
@@ -45,13 +50,13 @@ try {
   await page.getByLabel(approval).check();
   const save = page.getByRole('button',{name:'Save credential',exact:true});
   await save.click();
-  await page.getByRole('status').filter({hasText:'Credential saved'}).waitFor();
+  await page.getByRole('status').filter({hasText: mode === 'commit' ? 'Credential encrypted' : 'Credential saved'}).waitFor();
   const stored = await page.evaluate(() => JSON.stringify({local:localStorage,session:sessionStorage}));
   const residual = await page.locator('#fields input, #fields select').evaluateAll(inputs => inputs.some(input => input.value !== ''));
   const ended = !(await context.cookies()).some(cookie => cookie.name.endsWith('credential-session'));
   if (stored.includes(sentinel) || residual || unsafeLog || unsafeRequest || valueRequests !== 1 || !session?.httpOnly || !session?.secure || !scoped || !ended) throw new Error('Browser credential isolation failed');
   if (mode === 'popup') await page.waitForEvent('close', {timeout: 10000});
-  console.log('Browser text, file, multiple fields, OAuth, cookies and value isolation passed');
+  console.log('Browser destination, text, file, multiple fields, OAuth, cookies and value isolation passed');
 } finally {
   await browser.close();
 }
