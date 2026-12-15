@@ -37,7 +37,7 @@ func TestRequestEncodesTheVerbAndTheContentVocabulary(t *testing.T) {
 		t.Fatalf("contentMediaType = %v", field["contentMediaType"])
 	}
 	if _, exists := field["contentSchema"]; exists {
-		t.Fatal("file fields do not accept validation schemas")
+		t.Fatal("a field without a contentSchema omits it")
 	}
 	var decoded Request
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
@@ -58,6 +58,18 @@ func TestAFieldWithoutContentVocabularyOmitsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(encoded) != `{"type":"string","writeOnly":true}` {
+		t.Fatalf("field = %s", encoded)
+	}
+}
+
+func TestAContentSchemaIsSentAsGiven(t *testing.T) {
+	encoded, err := json.Marshal(Field{Type: "string", WriteOnly: true, ContentMediaType: MediaTypeJSON, ContentSchema: map[string]any{
+		"type": "object", "required": []string{"type"}, "properties": map[string]any{"type": map[string]any{"const": "service_account"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"type":"string","writeOnly":true,"contentMediaType":"application/json","contentSchema":{"properties":{"type":{"const":"service_account"}},"required":["type"],"type":"object"}}` {
 		t.Fatalf("field = %s", encoded)
 	}
 }

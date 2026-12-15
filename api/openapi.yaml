@@ -314,6 +314,10 @@ components:
             - application/json
             - text/plain
           type: string
+        contentSchema:
+          additionalProperties: {}
+          description: "contentMediaType application/json only: the JSON Schema 2020-12 the uploaded document must match, at most 16 KiB, using only type, properties, required, additionalProperties, const, enum, pattern, minLength, maxLength, title and description."
+          type: object
         description:
           description: Help text shown on the form, at most 2048 characters.
           type: string
