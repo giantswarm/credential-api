@@ -169,7 +169,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 	})
 }
 
-func TestJSONFileSyntaxAndSchemaRejectionThroughTheProtocol(t *testing.T) {
+func TestJSONFileSyntaxAndContentSchemaThroughTheProtocol(t *testing.T) {
 	f := protocolSetup(t)
 	creation := f.request("json-key", "alice")
 	creation.Fields = Fields{Type: "object", Properties: map[string]Field{"key.json": {Type: fieldTypeString, WriteOnly: true, ContentMediaType: mediaTypeJSON}}, Required: []string{"key.json"}}
@@ -206,6 +206,23 @@ func TestJSONFileSyntaxAndSchemaRejectionThroughTheProtocol(t *testing.T) {
 	property := refused["fields"].(map[string]any)["properties"].(map[string]any)["key.json"].(map[string]any)
 	property["contentSchema"] = map[string]any{"$defs": definitions, "$ref": "#/$defs/level30"}
 	status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", refused, map[string]string{"Authorization": "Bearer " + f.managerToken})
-	require.Equal(t, http.StatusUnprocessableEntity, status, string(body))
-	require.Contains(t, string(body), "contentSchema")
+	require.Equal(t, http.StatusBadRequest, status, "references and combinators are outside contentSchemaKeywords: %s", body)
+
+	described := refused
+	described["requestId"] = "service-account-key"
+	property["contentSchema"] = map[string]any{
+		"type": "object", "required": []string{"type", "private_key", "client_email"},
+		"properties": map[string]any{"type": map[string]any{"const": "service_account"}, "private_key": map[string]any{"type": "string", "pattern": "^" + pemPrivateKey}},
+	}
+	status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", described, map[string]string{"Authorization": "Bearer " + f.managerToken})
+	require.Equal(t, http.StatusCreated, status, string(body))
+	var opened Status
+	require.NoError(t, json.Unmarshal(body, &opened))
+	sentinel := "synthetic-SENTINEL-content-schema"
+	_, err = f.saveAs(t, "alice", opened.ID, file(`{"type":"authorized_user","client_email":"a@example.test","private_key":"`+sentinel+`"}`))
+	require.ErrorIs(t, err, errContentMismatch)
+	require.NotContains(t, err.Error(), sentinel)
+	saved, err = f.saveAs(t, "alice", opened.ID, file(`{"type":"service_account","client_email":"a@example.test","private_key":"`+pemPrivateKey+`synthetic"}`))
+	require.NoError(t, err)
+	require.Equal(t, complete, phase(saved.Conditions))
 }

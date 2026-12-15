@@ -88,6 +88,7 @@ function failure(error, saving) {
     return {title: 'This request changed', text: 'Reload it and check it again before you enter the value.', reload: true, final: true};
   case 400:
     if (error.detail.startsWith('the encrypted values exceed')) return {title: 'Not saved', text: 'The values are too large for one Secret once encrypted. Enter smaller values, then save again.'};
+    if (error.detail.startsWith('an uploaded file is not the document')) return {title: 'Not saved', text: 'A file you chose is not the kind of file the request asks for. Check the file against the hint below its field, then save again.'};
     return {title: 'Not saved', text: 'A value does not match what the request asks for. Check the values, then save again.'};
   case 429: return {title: 'Too many requests', text: 'Wait a minute, then try again.'};
   default: return {title: 'The credential service is unavailable', text: 'Try again in a few minutes.'};

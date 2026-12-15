@@ -27,7 +27,10 @@ type Consumer struct {
 // A string Field with ContentMediaType (JSON Schema validation, section 8.4) is a document the
 // person uploads as a file, at most 64 KiB: MediaTypeJSON opts it into a JSON syntax check,
 // separate from validation of the enclosing request; MediaTypeText takes any UTF-8 text.
-// Provider-specific structure and credential validity are the consumer's responsibility.
+// ContentSchema, on a MediaTypeJSON Field only, is the JSON Schema 2020-12 the uploaded document
+// must match (validation, section 8.5): at most 16 KiB, using only type, properties, required,
+// additionalProperties, const, enum, pattern, minLength, maxLength, title and description.
+// Credential validity beyond that structure is the consumer's responsibility.
 type Field struct {
 	Type        string   `json:"type"`
 	Title       string   `json:"title,omitempty"`
@@ -39,7 +42,8 @@ type Field struct {
 	Maximum     *float64 `json:"maximum,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
 
-	ContentMediaType string `json:"contentMediaType,omitempty"`
+	ContentMediaType string         `json:"contentMediaType,omitempty"`
+	ContentSchema    map[string]any `json:"contentSchema,omitempty"`
 }
 
 // Media types of a string Field uploaded as a file.

@@ -40,7 +40,7 @@ func problem(err error) (int, string) {
 		return slices.ContainsFunc(targets, func(target error) bool { return errors.Is(err, target) })
 	}
 	switch {
-	case is(errMalformedRequest, errUnsupportedMode, errFileTooLarge):
+	case is(errMalformedRequest, errContentMismatch, errUnsupportedMode, errFileTooLarge):
 		status = http.StatusBadRequest
 	case is(errManagerUnauthenticated):
 		status = http.StatusUnauthorized
