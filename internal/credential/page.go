@@ -18,7 +18,7 @@ const page = `<!doctype html>
 <p class="eyebrow" id="installation">Giant Swarm</p>
 <h1 id="title">Enter a credential</h1>
 <div id="message" class="alert neutral" role="status" aria-live="polite" tabindex="-1"><strong>Loading the request…</strong></div>
-<section id="confirmation" aria-labelledby="confirmation-title" hidden><h2 id="confirmation-title">What you are about to save</h2><p id="purpose" class="purpose"></p><dl id="facts"></dl><details><summary>Technical details</summary><dl id="details"></dl></details></section>
+<section id="confirmation" aria-labelledby="confirmation-title" hidden><h2 id="confirmation-title">Review the credential</h2><p id="purpose" class="purpose"></p><dl id="facts"></dl><details><summary>Technical details</summary><dl id="details"></dl></details></section>
 <form id="form" hidden><fieldset id="fields" aria-describedby="fields-hint"><legend>Enter the value</legend><p class="hint" id="fields-hint">It is not shown again after you save.</p></fieldset>
 <label class="check"><input id="approve" type="checkbox" required> <span id="approve-text">I checked the Secret, its namespace and what uses it.</span></label>
 <div class="actions"><button id="save" class="primary" type="submit">Save credential</button><button id="cancel" type="button">Cancel request</button></div>
@@ -50,13 +50,15 @@ function show(tone, title, text) {
 }
 function idle() { message.className = ''; message.replaceChildren(); }
 function offer(button) { after.hidden = false; button.hidden = false; }
-function list(items) { return items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1]; }
 function remaining() {
   const left = new Date(operation.expiresAt) - Date.now();
-  if (left <= 0) { clearInterval(countdown); deadline.className = 'deadline warning'; deadline.textContent = 'This request has expired. ' + startAgain; save.disabled = true; return; }
+  if (left <= 0) {
+    clearInterval(countdown); clear(); form.hidden = true;
+    show('neutral', 'Credential request expired', startAgain); return;
+  }
   const minutes = Math.ceil(left / 60000);
   deadline.className = left <= 120000 ? 'deadline warning' : 'deadline';
-  deadline.textContent = 'Save before ' + new Date(operation.expiresAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) + ' (' + (minutes === 1 ? '1 minute' : minutes + ' minutes') + ' left).';
+  deadline.textContent = 'Request expires in ' + minutes + (minutes === 1 ? ' minute.' : ' minutes.');
 }
 function fact(list, label, values) {
   const term = document.createElement('dt'); term.textContent = label; list.append(term);
@@ -129,26 +131,36 @@ function input(name, field, required) {
 function properties() { return (operation.fields && operation.fields.properties) || {}; }
 function ready() { save.disabled = new Date(operation.expiresAt) <= Date.now(); }
 function holds(object, type, status) { return (object.conditions || []).some(c => c.type === type && c.status === status); }
+function credentialLabel() {
+  const keys = Object.keys(properties());
+  if (keys.length !== 1) return 'credential';
+  const [key] = keys;
+  return properties()[key].title || (key === 'apiKey' ? 'API key' : 'credential');
+}
+function saveLabel() { return operation.mode === 'commit' ? 'Encrypt credential' : 'Save credential'; }
+function commitSaved() {
+  saved();
+  show('success', 'Credential encrypted', 'Return to the app or terminal where you started this request to finish opening the pull request. The change takes effect after the pull request merges and Flux applies it.');
+}
 async function start() {
   if (document.body.hasAttribute('` + otherLoginMarker + `')) { otherLogin(); return; }
   const result = await request(endpoint, {credentials:'same-origin', cache:'no-store', headers:{'X-Credential-Request':'1'}});
   operation = result.operation; csrf = result.csrf;
   document.getElementById('installation').textContent = operation.installation;
-  const consumers = operation.consumers.map(consumer => consumer.kind + ' ' + consumer.name);
+  const consumers = operation.consumers.map(consumer => (consumer.kind === 'ModelConfig' ? 'Model' : consumer.kind) + ' ' + consumer.name);
   const update = operation.verb === 'update';
-  const title = (update ? 'New value for ' : 'Credential for ') + (consumers.length > 1 ? consumers[0] + ' and ' + (consumers.length - 1) + ' more' : consumers[0]);
+  const affected = operation.consumers[0].name + (consumers.length > 1 ? ' and ' + (consumers.length - 1) + ' more' : '');
+  const title = (update ? 'Replace ' : 'Add ') + credentialLabel() + ' for ' + affected;
   document.getElementById('title').textContent = title; document.title = title;
-  document.getElementById('purpose').textContent = (update ?
-      'The credential ' + operation.name + ' gets a new value, for ' + list(consumers) + '.' :
-      list(consumers) + ' will use it.') +
-    (operation.mode === 'commit' ? ' The change is put into a pull request and takes effect once that pull request is merged.' : ' It takes effect as soon as you save.');
+  document.getElementById('purpose').textContent = operation.mode === 'commit'
+    ? 'The value is encrypted for a pull request. The change takes effect after the pull request merges and Flux applies it.'
+    : 'The change takes effect as soon as you save.';
   fact(facts, 'Secret', [operation.name + ' in namespace ' + operation.namespace]);
   fact(facts, 'Used by', consumers);
   fact(facts, 'Requested by', [account(operation.manager)]);
   if (operation.actor) fact(facts, 'Started by', [operation.actor.subject + ' (' + operation.actor.issuer + ')']);
-  fact(facts, 'Installation', [operation.installation]);
-  if (update) fact(facts, 'Replaces', ['Every value the credential holds now.']);
-  if (operation.description) fact(facts, 'Note', [operation.description]);
+  if (update) fact(facts, 'Replaces', ['All existing values in this Secret.']);
+  if (operation.description) fact(details, 'Request description', [operation.description]);
   fact(details, 'Saved as', [operation.mode === 'commit' ? 'An encrypted file for a pull request' : 'A Secret written to the cluster with your sign-in']);
   fact(details, 'Request', [operation.id]);
   fact(details, 'Manager account', [operation.manager]);
@@ -156,7 +168,11 @@ async function start() {
   if (operation.actor) fact(details, 'Agent', [operation.actor.issuer + ' · ' + operation.actor.subject + ', verified by ' + account(operation.manager)]);
   fact(details, 'Expires', [new Date(operation.expiresAt).toLocaleString()]);
   confirmation.hidden = false;
-  if (holds(operation, 'Complete', 'True')) { saved(); show('success', 'This request is already saved', 'The value is not shown again. You can close this window.'); return; }
+  if (holds(operation, 'Complete', 'True')) {
+    if (operation.mode === 'commit') commitSaved();
+    else { saved(); show('success', 'This request is already saved', 'You can close this window.'); }
+    return;
+  }
   if (holds(operation, 'Denied', 'True')) { confirmation.hidden = true; show('neutral', 'This request was cancelled', 'Nothing was saved. ' + startAgain); return; }
   if ((operation.conditions || []).length) { show('danger', 'An earlier save of this request did not finish', startAgain); return; }
   const required = (operation.fields && operation.fields.required) || [];
@@ -165,7 +181,7 @@ async function start() {
     const box = document.createElement('div'); box.className = element.type === 'checkbox' ? 'field check' : 'field';
     element.id = 'field-' + Object.keys(operation.fields.properties).indexOf(name);
     const label = document.createElement('label'); label.htmlFor = element.id;
-    label.textContent = (field.title || name) + (required.includes(name) || field.type === 'boolean' ? '' : ' (optional)');
+    label.textContent = (field.title || (name === 'apiKey' ? 'API key' : name)) + (required.includes(name) || field.type === 'boolean' ? '' : ' (optional)');
     if (element.type === 'checkbox') box.append(element, label); else box.append(label, element);
     if (field.description) {
       const hint = document.createElement('p'); hint.className = 'hint'; hint.id = element.id + '-hint'; hint.textContent = field.description;
@@ -174,6 +190,7 @@ async function start() {
     fields.append(box);
   }
   idle();
+  save.textContent = saveLabel();
   form.hidden = false;
   ready();
   remaining(); countdown = setInterval(remaining, 15000);
@@ -192,14 +209,15 @@ form.addEventListener('submit', async event => {
       } else if (field.type === 'boolean') values[name] = element.checked;
       else if (element.value !== '') values[name] = element.value;
     }
-    fields.disabled = true; save.disabled = true; save.textContent = 'Saving…';
+    fields.disabled = true; save.disabled = true;
+    save.textContent = operation.mode === 'commit' ? 'Encrypting…' : 'Saving…';
     const result = await request(endpoint + '/save', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({version:operation.version, confirmation:operation.confirmation, values})});
     form.hidden = true;
-    if (holds(result, 'Complete', 'True') && operation.mode === 'commit') { saved(); show('success', 'Credential encrypted', 'It is put into a pull request and starts working once that pull request is merged. The value is not shown again. You can close this window.'); finish(); }
+    if (holds(result, 'Complete', 'True') && operation.mode === 'commit') { clearInterval(countdown); commitSaved(); message.focus(); }
     else if (holds(result, 'Complete', 'True')) { saved(); show('success', 'Credential saved', 'The value is saved and not shown again. You can close this window.'); finish(); }
     else show('danger', 'The save did not finish', startAgain);
   } catch (error) { report(error, true); }
-  finally { clear(); fields.disabled = false; save.textContent = 'Save credential'; ready(); for (const key of Object.keys(values)) delete values[key]; }
+  finally { clear(); fields.disabled = false; save.textContent = saveLabel(); ready(); for (const key of Object.keys(values)) delete values[key]; }
 });
 document.getElementById('cancel').addEventListener('click', async () => {
   clear();
