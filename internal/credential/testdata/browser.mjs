@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 
 const [modulePath, origin, operationId, mode, operationName, installation, consumersJSON] = process.argv.slice(2);
-const consumers = JSON.parse(consumersJSON).map(consumer => consumer.kind + ' ' + consumer.name);
+const consumers = JSON.parse(consumersJSON).map(consumer => (consumer.kind === 'ModelConfig' ? 'Model' : consumer.kind) + ' ' + consumer.name);
 const { chromium } = await import(pathToFileURL(modulePath));
 const sentinel = 'synthetic-SENTINEL-39473-secret-value';
 const browser = await chromium.launch({headless:true});
@@ -34,12 +34,12 @@ try {
   const deadline = await page.locator('#deadline').textContent();
   const banner = await page.getByRole('status').textContent();
   const facts = await page.locator('#facts').textContent();
-  const expected = mode === 'update' ? {title: 'New value for Model ' + operationName, purpose: ' gets a new value, for Model ' + operationName + '.'} :
-    mode === 'commit' ? {title: 'Credential for Model ' + operationName + ' and ' + (consumers.length - 1) + ' more', purpose: consumers.slice(0, -1).join(', ') + ' and ' + consumers[consumers.length - 1] + ' will use it. The change is put into a pull request'} :
-    {title: 'Credential for Model ' + operationName, purpose: 'Model ' + operationName + ' will use it.'};
+  const expectedTitle = (mode === 'update' ? 'Replace' : 'Add') + ' credential for ' + operationName +
+    (consumers.length > 1 ? ' and ' + (consumers.length - 1) + ' more' : '');
+  const expectedPurpose = mode === 'commit' ? 'after the pull request merges and Flux applies it.' : 'as soon as you save.';
   const named = await page.locator('#facts dd').allTextContents();
-  const destination = named.includes(installation) && named.some(fact => fact.endsWith(' in namespace tenant')) && consumers.every(consumer => named.includes(consumer)) && await page.locator('#installation').textContent() === installation;
-  if (title !== expected.title || await page.title() !== title || !purpose.includes(expected.purpose) || approve !== 1 || !destination || facts.includes('provider.example.test') || !/^Save before .+ \(\d+ minutes? left\)\.$/.test(deadline) || banner !== '') throw new Error('Confirmation copy: ' + JSON.stringify({title, purpose, approve, facts, deadline, banner}));
+  const destination = named.some(fact => fact.endsWith(' in namespace tenant')) && consumers.every(consumer => named.includes(consumer)) && await page.locator('#installation').textContent() === installation;
+  if (title !== expectedTitle || await page.title() !== title || !purpose.includes(expectedPurpose) || approve !== 1 || !destination || facts.includes('provider.example.test') || !/^Request expires in \d+ minutes?\.$/.test(deadline) || banner !== '') throw new Error('Confirmation copy: ' + JSON.stringify({title, purpose, approve, facts, deadline, banner}));
   const session = (await context.cookies()).find(cookie => cookie.name.endsWith('credential-session'));
   const scoped = session?.name === '__Host-credential-session' && session?.path === '/';
   await page.locator('input[name="client_id"]').fill('synthetic-client');
@@ -48,9 +48,10 @@ try {
   const region = page.locator('select[name="region"]');
   if (await region.count()) await region.selectOption('eu');
   await page.getByLabel(approval).check();
-  const save = page.getByRole('button',{name:'Save credential',exact:true});
+  const save = page.getByRole('button',{name:mode === 'commit' ? 'Encrypt credential' : 'Save credential',exact:true});
   await save.click();
   await page.getByRole('status').filter({hasText: mode === 'commit' ? 'Credential encrypted' : 'Credential saved'}).waitFor();
+  if (mode === 'commit' && !(await page.getByRole('status').textContent()).includes('finish opening the pull request')) throw new Error('Commit confirmation did not direct the person back to their client');
   const stored = await page.evaluate(() => JSON.stringify({local:localStorage,session:sessionStorage}));
   const residual = await page.locator('#fields input, #fields select').evaluateAll(inputs => inputs.some(input => input.value !== ''));
   const ended = !(await context.cookies()).some(cookie => cookie.name.endsWith('credential-session'));
