@@ -10,7 +10,7 @@ require (
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/getsops/sops/v3 v3.13.3
 	github.com/giantswarm/gitops-commit v0.19.0
-	github.com/giantswarm/mcp-oauth v1.40.0
+	github.com/giantswarm/mcp-oauth v1.40.2
 	github.com/giantswarm/mcp-toolkit v0.21.1
 	github.com/giantswarm/mcp-toolkit/k8s v0.2.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
@@ -170,7 +170,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
