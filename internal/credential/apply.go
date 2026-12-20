@@ -2,32 +2,47 @@ package credential
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/client-go/kubernetes"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
+
+	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
 )
 
-// secretWrite is the person's write of one operation's Secret in apply mode. Every call runs as
-// the person; errors come back classified, with errOutcomeUncertain only when the write may have
-// happened.
+// secretWrite is the person's write of one operation's Secret in apply mode. Every write
+// impersonates the person on credential-api's own credentials, so the API server applies the
+// person's RBAC and admission and its audit log names the person; errors come back classified,
+// with errOutcomeUncertain only when the write may have happened.
 type secretWrite struct {
 	operation *Operation
 	authz     authorizer.Authorizer
 	secrets   typedcore.SecretInterface
 }
 
-func (s *Service) secretWrite(token string, operation *Operation) (*secretWrite, error) {
-	caller, err := s.users.ForToken(token)
+func (s *Service) secretWrite(info user.Info, operation *Operation) (*secretWrite, error) {
+	if info == nil || info.GetName() == "" || strings.HasPrefix(info.GetName(), "system:") {
+		return nil, refused(errTokenRejected, "no Kubernetes user for the person's sign-in")
+	}
+	configuration, err := sharedk8s.ImpersonatedConfig(s.base, info)
 	if err != nil {
-		return nil, refused(errTokenRejected, "no Kubernetes client for the person's token")
+		return nil, refused(errTokenRejected, "no Kubernetes user for the person's sign-in")
+	}
+	configuration.UserAgent = fmt.Sprintf("credential-api (operation %s; manager %s)", operation.ID, operation.Manager)
+	clientset, err := kubernetes.NewForConfig(configuration)
+	if err != nil {
+		return nil, refused(errDependencyUnavailable, "no Kubernetes client for the person")
 	}
 	return &secretWrite{
 		operation: operation,
-		authz:     caller.Authorizer(),
-		secrets:   caller.Clientset.CoreV1().Secrets(operation.Namespace),
+		authz:     sharedk8s.SubjectAuthorizer(s.admin, info),
+		secrets:   clientset.CoreV1().Secrets(operation.Namespace),
 	}, nil
 }
 
@@ -55,16 +70,13 @@ func (w *secretWrite) prepareConfirmation(ctx context.Context) (bool, error) {
 // review checks that the person may write the Secret at all, with the attributes the API server
 // authorizes the write with: an update names the Secret, a create names none.
 func (w *secretWrite) review(ctx context.Context, verb string) error {
-	attributes := authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Namespace: w.operation.Namespace, ResourceRequest: true}
+	attributes := authorizer.AttributesRecord{Verb: verb, APIVersion: "v1", Resource: "secrets", Namespace: w.operation.Namespace, ResourceRequest: true}
 	if w.operation.replacesSecret() {
 		attributes.Name = w.operation.name()
 	}
 	decision, _, err := w.authz.Authorize(ctx, attributes)
 	if decision == authorizer.DecisionAllow {
 		return nil
-	}
-	if apierrors.IsUnauthorized(err) {
-		return refused(errTokenRejected, "access review: "+statusReason(err))
 	}
 	if err != nil {
 		return refused(errDependencyUnavailable, "access review failed: "+statusReason(err))

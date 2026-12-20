@@ -21,6 +21,36 @@
             "type": "object",
             "additionalProperties": true
         },
+        "claimMappings": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "groups": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "claim": {
+                            "type": "string"
+                        },
+                        "prefix": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "username": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "claim": {
+                            "type": "string"
+                        },
+                        "prefix": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "cleanupInterval": {
             "type": "string"
         },
@@ -183,9 +213,6 @@
                     "type": "string"
                 },
                 "issuer": {
-                    "type": "string"
-                },
-                "kubernetesAudience": {
                     "type": "string"
                 }
             }

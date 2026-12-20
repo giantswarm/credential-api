@@ -22,7 +22,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   config.json: |
-    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "commitRecipients" .Values.commit.recipients "capacity" .Values.operationCapacity) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "kubernetesAudience" .Values.oauth.kubernetesAudience "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "valkeyAddress" .Values.valkey.address "valkeyTls" .Values.valkey.tls "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
+    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "commitRecipients" .Values.commit.recipients "capacity" .Values.operationCapacity) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "claimMappings" .Values.claimMappings "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "valkeyAddress" .Values.valkey.address "valkeyTls" .Values.valkey.tls "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -70,6 +70,12 @@ rules:
 - apiGroups: [authorization.k8s.io]
   resources: [subjectaccessreviews]
   verbs: [create]
+# Constrained impersonation (ConstrainedImpersonation, on by default from Kubernetes 1.36): which
+# people credential-api may act as. What it may do as them is credential-api:writer, bound per
+# namespace; without that binding an impersonated request is refused.
+- apiGroups: [authentication.k8s.io]
+  resources: [users, groups]
+  verbs: ["impersonate:user-info"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -100,6 +106,22 @@ rules:
 - apiGroups: [credential.giantswarm.io]
   resources: [operations]
   verbs: [create]
+---
+# Bound to credential-api's ServiceAccount by whoever deploys a manager, with a RoleBinding in each
+# namespace credential-api writes a person's Secret in: the namespaces where credential-api:manager
+# is bound. It lets credential-api create and update Secrets there only while impersonating a
+# person, and the person's own RBAC and admission still decide; it grants no read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: credential-api:writer
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+    app.giantswarm.io/team: {{ index .Chart.Annotations "io.giantswarm.application.team" | quote }}
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: ["impersonate-on:user-info:create", "impersonate-on:user-info:update"]
 ---
 apiVersion: apps/v1
 kind: Deployment

@@ -33,9 +33,12 @@ Person-bound credential submission and write-only Secret provisioning
 | signIn.burst | int | `30` |  |
 | oauth.issuer | string | `""` |  |
 | oauth.clientId | string | `"credential-api"` |  |
-| oauth.kubernetesAudience | string | `"dex-k8s-authenticator"` |  |
 | oauth.caSecretName | string | `""` |  |
 | oauth.caSecretKey | string | `"ca.crt"` |  |
+| claimMappings.username.claim | string | `"email"` |  |
+| claimMappings.username.prefix | string | `""` |  |
+| claimMappings.groups.claim | string | `"groups"` |  |
+| claimMappings.groups.prefix | string | `""` |  |
 | valkey.address | string | `""` |  |
 | valkey.tls | bool | `false` |  |
 | valkey.caSecretName | string | `""` |  |

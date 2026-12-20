@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -26,21 +27,23 @@ import (
 	"golang.org/x/time/rate"
 	"k8s.io/client-go/rest"
 
+	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
+
 	"github.com/giantswarm/credential-api/internal/credential"
 )
 
 type configuration struct {
-	Service            credential.Config `json:"service"`
-	Issuer             string            `json:"issuer"`
-	ClientID           string            `json:"clientId"`
-	KubernetesAudience string            `json:"kubernetesAudience"`
-	CleanupInterval    string            `json:"cleanupInterval"`
-	IssuerCAFile       string            `json:"issuerCaFile"`
-	ValkeyCAFile       string            `json:"valkeyCaFile"`
-	ValkeyAddress      string            `json:"valkeyAddress"`
-	ValkeyTLS          bool              `json:"valkeyTls"`
-	SignInRate         float64           `json:"signInRate"`
-	SignInBurst        int               `json:"signInBurst"`
+	Service         credential.Config       `json:"service"`
+	Issuer          string                  `json:"issuer"`
+	ClientID        string                  `json:"clientId"`
+	ClaimMappings   sharedk8s.ClaimMappings `json:"claimMappings"`
+	CleanupInterval string                  `json:"cleanupInterval"`
+	IssuerCAFile    string                  `json:"issuerCaFile"`
+	ValkeyCAFile    string                  `json:"valkeyCaFile"`
+	ValkeyAddress   string                  `json:"valkeyAddress"`
+	ValkeyTLS       bool                    `json:"valkeyTls"`
+	SignInRate      float64                 `json:"signInRate"`
+	SignInBurst     int                     `json:"signInBurst"`
 }
 
 const (
@@ -92,8 +95,10 @@ func run(configurationFile, secretDirectory, address, metricsAddress string) err
 		return err
 	}
 	var configuration configuration
-	if err := json.Unmarshal(body, &configuration); err != nil {
-		return err
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&configuration); err != nil {
+		return fmt.Errorf("configuration: %w", err)
 	}
 	clientSecret, err := readRuntimeFile(filepath.Join(secretDirectory, "client-secret"))
 	if err != nil {
@@ -135,7 +140,7 @@ func run(configurationFile, secretDirectory, address, metricsAddress string) err
 	if err != nil {
 		return err
 	}
-	browser, err := credential.NewBrowser(service, credential.BrowserConfig{Issuer: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: strings.TrimSpace(string(clientSecret)), KubernetesAudience: configuration.KubernetesAudience, ValkeyAddress: configuration.ValkeyAddress, ValkeyCredentialsDirectory: secretDirectory, ValkeyTLS: configuration.ValkeyTLS, ValkeyURL: strings.TrimSpace(string(valkeyURL)), ValkeyURLFile: filepath.Join(secretDirectory, "valkey-url"), EncryptionKey: key, RootCAs: roots, ValkeyRootCAs: valkeyRoots, SignInRate: rate.Limit(configuration.SignInRate), SignInBurst: configuration.SignInBurst})
+	browser, err := credential.NewBrowser(service, credential.BrowserConfig{Issuer: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: strings.TrimSpace(string(clientSecret)), ClaimMappings: configuration.ClaimMappings, ValkeyAddress: configuration.ValkeyAddress, ValkeyCredentialsDirectory: secretDirectory, ValkeyTLS: configuration.ValkeyTLS, ValkeyURL: strings.TrimSpace(string(valkeyURL)), ValkeyURLFile: filepath.Join(secretDirectory, "valkey-url"), EncryptionKey: key, RootCAs: roots, ValkeyRootCAs: valkeyRoots, SignInRate: rate.Limit(configuration.SignInRate), SignInBurst: configuration.SignInBurst})
 	if err != nil {
 		return err
 	}
