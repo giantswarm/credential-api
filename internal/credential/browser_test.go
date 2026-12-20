@@ -27,14 +27,16 @@ import (
 
 func TestIDTokenClaimsFollowOIDCCore(t *testing.T) {
 	valid := func() *oidc.IDTokenClaims {
-		return &oidc.IDTokenClaims{Claims: josejwt.Claims{Subject: "alice", Audience: josejwt.Audience{"credential-api", "kubernetes"}}, AuthorizedParty: "credential-api", Nonce: "nonce"}
+		return &oidc.IDTokenClaims{Claims: josejwt.Claims{Subject: "alice", Audience: josejwt.Audience{"credential-api"}}, AuthorizedParty: "credential-api", Nonce: "nonce"}
 	}
-	require.True(t, validIDTokenClaims(valid(), "credential-api", "kubernetes", "nonce"))
+	require.True(t, validIDTokenClaims(valid(), "credential-api", "nonce"))
+	withoutAZP := valid()
+	withoutAZP.AuthorizedParty = ""
+	require.True(t, validIDTokenClaims(withoutAZP, "credential-api", "nonce"), "azp is optional with credential-api as the only audience")
 	for name, change := range map[string]func(*oidc.IDTokenClaims){
 		"client missing from aud while azp names it": func(claims *oidc.IDTokenClaims) { claims.Audience = josejwt.Audience{"kubernetes"} },
-		"Kubernetes audience missing":                func(claims *oidc.IDTokenClaims) { claims.Audience = josejwt.Audience{"credential-api"} },
-		"untrusted extra audience":                   func(claims *oidc.IDTokenClaims) { claims.Audience = append(claims.Audience, "other-client") },
-		"azp absent with several audiences":          func(claims *oidc.IDTokenClaims) { claims.AuthorizedParty = "" },
+		"Kubernetes audience beside the client":      func(claims *oidc.IDTokenClaims) { claims.Audience = append(claims.Audience, "kubernetes") },
+		"no audience":                                func(claims *oidc.IDTokenClaims) { claims.Audience = nil },
 		"azp names another client":                   func(claims *oidc.IDTokenClaims) { claims.AuthorizedParty = "kubernetes" },
 		"nonce mismatch":                             func(claims *oidc.IDTokenClaims) { claims.Nonce = "other" },
 		"nonce absent":                               func(claims *oidc.IDTokenClaims) { claims.Nonce = "" },
@@ -44,11 +46,11 @@ func TestIDTokenClaimsFollowOIDCCore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			claims := valid()
 			change(claims)
-			require.False(t, validIDTokenClaims(claims, "credential-api", "kubernetes", "nonce"))
+			require.False(t, validIDTokenClaims(claims, "credential-api", "nonce"))
 		})
 	}
-	require.False(t, validIDTokenClaims(valid(), "credential-api", "kubernetes", ""), "a flow without a nonce is refused")
-	require.False(t, validIDTokenClaims(nil, "credential-api", "kubernetes", "nonce"))
+	require.False(t, validIDTokenClaims(valid(), "credential-api", ""), "a flow without a nonce is refused")
+	require.False(t, validIDTokenClaims(nil, "credential-api", "nonce"))
 }
 
 func TestOperationIdentifiersNeedTheKey(t *testing.T) {

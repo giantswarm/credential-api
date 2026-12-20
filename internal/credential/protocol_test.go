@@ -43,10 +43,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
@@ -115,17 +117,25 @@ func newIdentityProvider(t *testing.T) *identityProvider {
 	return provider
 }
 
-func (p *identityProvider) token(t *testing.T, subject, nonce string) string {
+// token issues an ID token for credential-api; audiences replace that audience, as Dex adds
+// another client's only when a cross-client scope asks for it.
+func (p *identityProvider) token(t *testing.T, subject, nonce string, audiences ...string) string {
 	t.Helper()
-	encoded, err := josejwt.Signed(p.signer).Claims(map[string]any{"iss": p.server.URL, "sub": subject, "aud": []string{"credential-api", "kubernetes"}, "azp": "credential-api", "iat": time.Now().Unix(), "exp": time.Now().Add(10 * time.Minute).Unix(), "nonce": nonce}).Serialize()
+	audience := []string{"credential-api"}
+	if len(audiences) > 0 {
+		audience = audiences
+	}
+	encoded, err := josejwt.Signed(p.signer).Claims(map[string]any{"iss": p.server.URL, "sub": subject, "aud": audience, "azp": "credential-api", "iat": time.Now().Unix(), "exp": time.Now().Add(10 * time.Minute).Unix(), "nonce": nonce}).Serialize()
 	require.NoError(t, err)
 	return encoded
 }
 
 type protocolFixture struct {
-	service      *Service
-	browser      *Browser
-	admin        kubernetes.Interface
+	service *Service
+	browser *Browser
+	admin   kubernetes.Interface
+	// adminConfig is the API server's administrator; base is credential-api's ServiceAccount.
+	adminConfig  *rest.Config
 	base         *rest.Config
 	idp          *identityProvider
 	standalone   *httptest.Server
@@ -164,12 +174,15 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 			return next.RoundTrip(request)
 		})
 	}
+	f.adminConfig = base
 	f.admin, err = kubernetes.NewForConfig(base)
 	require.NoError(t, err)
 	for name, labels := range map[string]map[string]string{"agent-platform-credential-api": nil, "managers": nil} {
 		_, err := f.admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 	}
+	f.base.BearerToken = f.serviceAccount(t)
+	f.base.CertData, f.base.KeyData, f.base.CertFile, f.base.KeyFile = nil, nil, "", ""
 	_, err = f.admin.RbacV1().ClusterRoles().Create(t.Context(), &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: managerRole}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"credential.giantswarm.io"}, Resources: []string{"operations"}, Verbs: []string{"create"}}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	f.credentialNamespace(t, "tenant", "models", "connectors")
@@ -187,14 +200,12 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	}
 	f.service, err = New(configuration, f.base)
 	require.NoError(t, err)
-	f.service.users, err = sharedk8s.NewUserClients(f.base, f.base.WrapTransport)
-	require.NoError(t, err)
 	f.redis = miniredis.RunT(t)
 	key, err := security.GenerateKey()
 	require.NoError(t, err)
 	f.rootCAs = x509.NewCertPool()
 	f.rootCAs.AddCert(f.idp.server.Certificate())
-	f.browser, err = NewBrowser(f.service, BrowserConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", KubernetesAudience: "kubernetes", ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs, SignInRate: 1000, SignInBurst: 1000})
+	f.browser, err = NewBrowser(f.service, BrowserConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", ClaimMappings: testClaimMappings, ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs, SignInRate: 1000, SignInBurst: 1000})
 	require.NoError(t, err)
 	t.Cleanup(f.browser.Close)
 	watching, stopWatching := context.WithCancel(t.Context())
@@ -221,9 +232,50 @@ func (f *protocolFixture) credentialNamespace(t *testing.T, name string, manager
 	require.NoError(t, err)
 	_, err = f.admin.RbacV1().RoleBindings(name).Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "credential-writer"}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:alice"}, {Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:admin"}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
+	_, err = f.admin.RbacV1().RoleBindings(name).Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: writerRole}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: writerRole}, Subjects: []rbacv1.Subject{serviceSubject}}, metav1.CreateOptions{})
+	require.NoError(t, err)
 	if len(managers) > 0 {
 		f.bindManagers(t, name, managers...)
 	}
+}
+
+const writerRole = "credential-api:writer"
+
+var (
+	serviceSubject    = rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "credential-api", Namespace: "agent-platform-credential-api"}
+	testClaimMappings = sharedk8s.ClaimMappings{Username: sharedk8s.PrefixedClaim{Claim: "sub", Prefix: new("oidc:")}}
+)
+
+// as is the Kubernetes user the API server maps subject's ID token to under testClaimMappings.
+func as(subject string) user.Info {
+	return &user.DefaultInfo{Name: "oidc:" + subject, Groups: []string{user.AllAuthenticated}}
+}
+
+// serviceAccount gives credential-api's ServiceAccount the chart's RBAC (templates/resources.yaml)
+// and returns a token for it, so the service writes only through constrained impersonation.
+func (f *protocolFixture) serviceAccount(t *testing.T) string {
+	t.Helper()
+	ctx, admin := t.Context(), f.admin.RbacV1()
+	_, err := f.admin.CoreV1().ServiceAccounts(serviceSubject.Namespace).Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: serviceSubject.Name}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = admin.Roles(serviceSubject.Namespace).Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "credential-api"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "list", "watch", "create", "update", "delete"}}}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = admin.RoleBindings(serviceSubject.Namespace).Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "credential-api"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "credential-api"}, Subjects: []rbacv1.Subject{serviceSubject}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = admin.ClusterRoles().Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "credential-api"}, Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"subjectaccessreviews"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"users", "groups"}, Verbs: []string{"impersonate:user-info"}},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = admin.ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "credential-api"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "credential-api"}, Subjects: []rbacv1.Subject{serviceSubject}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = admin.ClusterRoles().Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: writerRole}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"impersonate-on:user-info:create", "impersonate-on:user-info:update"}}}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	expires := int64(3600)
+	token, err := f.admin.CoreV1().ServiceAccounts(serviceSubject.Namespace).CreateToken(ctx, serviceSubject.Name, &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: []string{"kubernetes"}, ExpirationSeconds: &expires}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	return token.Status.Token
 }
 
 // bindManagers lets the managers' ServiceAccounts open operations in namespace.
@@ -309,7 +361,7 @@ func (f *protocolFixture) update(requestID, secret, subject string) Create {
 // saveAs reads the confirmation as subject and saves the values, as the page does.
 func (f *protocolFixture) saveAs(t *testing.T, subject, id string, values map[string]json.RawMessage) (*Status, error) {
 	t.Helper()
-	person, token := Person{Issuer: f.idp.server.URL, Subject: subject}, f.idp.token(t, subject, "")
+	person, token := Person{Issuer: f.idp.server.URL, Subject: subject}, as(subject)
 	confirmation, err := f.service.Confirmation(t.Context(), person, token, id)
 	if err != nil {
 		return nil, err
@@ -475,7 +527,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, map[string]string{operationAnnotation: operation.ID}, written.Annotations, "the operation's ID correlates the Secret with the service log")
 		status, _, _ = protocolRequest(t, client, http.MethodPost, origin+browserAPI+"/"+operation.ID+"/save", input, map[string]string{"Origin": origin, "X-CSRF-Token": csrf})
 		require.Equal(t, http.StatusForbidden, status, "the session ends with the saved operation")
-		again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID, input)
+		again, err := f.service.Save(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, as("alice"), operation.ID, input)
 		require.NoError(t, err)
 		require.Equal(t, complete, phase(again.Conditions))
 	})
@@ -533,17 +585,19 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		confirmation := Confirmation{Version: stored.Version, Confirmation: stored.Confirmation}
 		input := Save{Version: confirmation.Version, Confirmation: confirmation.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}}
-		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "editor", ""), operation.ID, input)
+		_, err = f.service.Save(t.Context(), stored.Person, as("editor"), operation.ID, input)
 		require.ErrorIs(t, err, errSecretWriteDenied)
 		require.Equal(t, "Secret write: Forbidden (403)", logged(operation.ID, "refused")[1]["reason"])
 		for _, person := range []Person{{Issuer: f.idp.server.URL, Subject: "admin"}, {Issuer: f.idp.server.URL + "/other", Subject: "editor"}} {
-			_, err := f.service.Confirmation(t.Context(), person, "", operation.ID)
+			_, err := f.service.Confirmation(t.Context(), person, nil, operation.ID)
 			require.ErrorIs(t, err, errSignInMismatch)
 		}
 		require.Len(t, logged(operation.ID, "refused-owner"), 2)
-		_, err = f.service.Confirmation(t.Context(), stored.Person, "not-a-token", operation.ID)
-		require.ErrorIs(t, err, errTokenRejected, "a token the API server rejects asks for a new sign-in, not an admin")
-		require.Equal(t, "access review: Unauthorized (401)", logged(operation.ID, "refused")[2]["reason"])
+		_, err = f.service.Confirmation(t.Context(), stored.Person, &user.DefaultInfo{}, operation.ID)
+		require.ErrorIs(t, err, errTokenRejected, "a session without a Kubernetes user asks for a new sign-in, not an admin")
+		require.Equal(t, "no Kubernetes user for the person's sign-in", logged(operation.ID, "refused")[2]["reason"])
+		_, err = f.service.Confirmation(t.Context(), stored.Person, &user.DefaultInfo{Name: "system:admin"}, operation.ID)
+		require.ErrorIs(t, err, errTokenRejected, "credential-api never impersonates a Kubernetes identity")
 
 		mallory := f.client(t)
 		own := f.open(t, f.request("mallory", "mallory"))
@@ -555,15 +609,28 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		status, body, _ = protocolRequest(t, mallory, http.MethodGet, f.standalone.URL+browserAPI+"/"+own.ID, nil, readHeaders)
 		require.Equal(t, http.StatusForbidden, status)
 		require.Contains(t, string(body), errNoSession.Error())
-		users, err := sharedk8s.NewUserClients(f.base, nil)
+		service, err := kubernetes.NewForConfig(f.base)
 		require.NoError(t, err)
-		caller, err := users.ForToken(f.idp.token(t, "alice", ""))
-		require.NoError(t, err)
+		alice := sharedk8s.SubjectAuthorizer(service, as("alice"))
 		for _, verb := range []string{"get", "list", "watch", "patch"} {
-			decision, _, err := caller.Authorizer().Authorize(t.Context(), authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Namespace: "tenant", ResourceRequest: true})
+			decision, _, err := alice.Authorize(t.Context(), authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Namespace: "tenant", ResourceRequest: true})
 			require.NoError(t, err)
 			require.NotEqual(t, authorizer.DecisionAllow, decision)
 		}
+		_, err = f.admin.RbacV1().Roles("tenant").Create(t.Context(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "admin-reader"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		_, err = f.admin.RbacV1().RoleBindings("tenant").Create(t.Context(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "admin-reader"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "admin-reader"}, Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "oidc:admin"}}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			decision, _, err := sharedk8s.SubjectAuthorizer(service, as("admin")).Authorize(t.Context(), authorizer.AttributesRecord{Verb: "get", Resource: "secrets", Namespace: "tenant", Name: "any", ResourceRequest: true})
+			return err == nil && decision == authorizer.DecisionAllow
+		}, 10*time.Second, 50*time.Millisecond)
+		impersonating, err := sharedk8s.ImpersonatedConfig(f.base, as("admin"))
+		require.NoError(t, err)
+		asAdmin, err := kubernetes.NewForConfig(impersonating)
+		require.NoError(t, err)
+		_, err = asAdmin.CoreV1().Secrets("tenant").Get(t.Context(), "any", metav1.GetOptions{})
+		require.True(t, apierrors.IsForbidden(err), "credential-api reads no Secret, even as a person who may: %v", err)
 	})
 	t.Run("browser host and OAuth state rejection", func(t *testing.T) {
 		operation := f.open(t, f.request("oauth-state", "alice"))
@@ -574,6 +641,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		location, err := url.Parse(headers.Get("Location"))
 		require.NoError(t, err)
 		require.Equal(t, "S256", location.Query().Get("code_challenge_method"))
+		require.Equal(t, "openid profile email groups", location.Query().Get("scope"), "no cross-client scope: the ID token is for credential-api alone")
 		require.NotEmpty(t, location.Query().Get("state"))
 		status, body, _ := protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/callback?state=wrong&code=synthetic", nil, nil)
 		require.Equal(t, http.StatusForbidden, status)
@@ -619,14 +687,14 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, cancelled, phase(conditions))
 		require.Equal(t, reasonByPerson, conditions[0].Reason)
-		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation})
+		_, err = f.service.Save(t.Context(), stored.Person, as("alice"), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation})
 		require.ErrorIs(t, err, errOperationChanged)
 		operation = f.open(t, f.request("expiry", "alice"))
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		stored.ExpiresAt = time.Now().Add(-time.Second)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
-		_, err = f.service.Confirmation(t.Context(), stored.Person, "", stored.ID)
+		_, err = f.service.Confirmation(t.Context(), stored.Person, nil, stored.ID)
 		require.ErrorIs(t, err, errOperationGone)
 	})
 	t.Run("concurrent saves and interrupted receipt", func(t *testing.T) {
@@ -634,7 +702,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
 		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"file"`)}}
-		token := f.idp.token(t, "alice", "")
+		token := as("alice")
 		start := make(chan struct{})
 		results := make(chan error, 2)
 		for range 2 {
@@ -654,10 +722,8 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation = f.open(t, creation)
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		interrupted, err := New(f.service.configuration, f.base)
-		require.NoError(t, err)
 		var writes atomic.Int32
-		interrupted.users, err = sharedk8s.NewUserClients(f.base, func(next http.RoundTripper) http.RoundTripper {
+		interrupted, err := New(f.service.configuration, wrapped(f.base, func(next http.RoundTripper) http.RoundTripper {
 			return transportFunc(func(request *http.Request) (*http.Response, error) {
 				response, err := next.RoundTrip(request)
 				if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/secrets") && request.URL.Query().Get("dryRun") == "" {
@@ -669,7 +735,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 				}
 				return response, err
 			})
-		})
+		}))
 		require.NoError(t, err)
 		input.Version = stored.Version
 		input.Confirmation = stored.Confirmation
@@ -689,7 +755,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation := f.open(t, creation)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		token := f.idp.token(t, "alice", "")
+		token := as("alice")
 		values := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"original"`), "file": json.RawMessage(`"file"`)}
 		_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: values})
 		require.NoError(t, err)
@@ -733,7 +799,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation := f.open(t, creation)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		token := f.idp.token(t, "alice", "")
+		token := as("alice")
 		values := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"original"`), "file": json.RawMessage(`"file"`)}
 		_, err = f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: values})
 		require.NoError(t, err)
@@ -794,19 +860,17 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 				return next.RoundTrip(request)
 			})
 		}
-		interrupted, err := New(f.service.configuration, base)
-		require.NoError(t, err)
-		interrupted.users, err = sharedk8s.NewUserClients(base, func(next http.RoundTripper) http.RoundTripper {
+		interrupted, err := New(f.service.configuration, wrapped(base, func(next http.RoundTripper) http.RoundTripper {
 			return transportFunc(func(request *http.Request) (*http.Response, error) {
 				if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/secrets") && request.URL.Query().Get("dryRun") == "" {
 					writes.Add(1)
 				}
 				return next.RoundTrip(request)
 			})
-		})
+		}))
 		require.NoError(t, err)
 		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"file"`)}}
-		token := f.idp.token(t, "admin", "")
+		token := as("admin")
 		_, err = interrupted.Save(t.Context(), stored.Person, token, stored.ID, input)
 		require.ErrorIs(t, err, errOutcomeUncertain)
 		require.EqualValues(t, 1, writes.Load())
@@ -826,9 +890,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		configuration := f.service.configuration
 		configuration.Namespace = "quota-test"
 		configuration.Capacity = 2
-		first, err := New(configuration, f.base)
+		first, err := New(configuration, f.adminConfig)
 		require.NoError(t, err)
-		second, err := New(configuration, f.base)
+		second, err := New(configuration, f.adminConfig)
 		require.NoError(t, err)
 		results := make(chan error, 3)
 		start := make(chan struct{})
@@ -861,7 +925,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Contains(t, string(body), `"type":"Denied","status":"True","reason":"CancelledByManager"`)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
+		_, err = f.service.Save(t.Context(), stored.Person, as("alice"), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
 		require.ErrorIs(t, err, errOperationChanged)
 		stored.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
@@ -875,7 +939,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		operation = f.open(t, creation)
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
-		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
+		_, err = f.service.Save(t.Context(), stored.Person, as("alice"), stored.ID, Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}})
 		require.NoError(t, err)
 		stored, err = f.service.store.read(t.Context(), operation.ID)
 		require.NoError(t, err)
@@ -897,11 +961,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.NoError(t, err)
 		stranger := Person{Issuer: f.idp.server.URL, Subject: "mallory"}
 		for range 10 {
-			_, err := f.service.Save(t.Context(), stranger, f.idp.token(t, "mallory", ""), stored.ID, Save{Version: stored.Version})
+			_, err := f.service.Save(t.Context(), stranger, as("mallory"), stored.ID, Save{Version: stored.Version})
 			require.ErrorIs(t, err, errSignInMismatch)
 		}
 		valid := map[string]json.RawMessage{"client_id": json.RawMessage(`"id"`), "client_secret": json.RawMessage(`"secret"`), "file": json.RawMessage(`"file"`)}
-		token := f.idp.token(t, "alice", "")
+		token := as("alice")
 		for range 10 {
 			_, err := f.service.Save(t.Context(), stored.Person, token, stored.ID, Save{Version: "stale", Confirmation: stored.Confirmation, Values: valid})
 			require.ErrorIs(t, err, errOperationChanged)
@@ -1034,7 +1098,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		rendered, err := command.CombinedOutput()
 		require.NoError(t, err, string(rendered))
 		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
-		client, err := dynamic.NewForConfig(f.base)
+		client, err := dynamic.NewForConfig(f.adminConfig)
 		require.NoError(t, err)
 		count := 0
 		for {
@@ -1049,6 +1113,10 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			}
 			resource, _ := meta.UnsafeGuessKindToResource(object.GroupVersionKind())
 			_, err = client.Resource(resource).Namespace(object.GetNamespace()).Create(t.Context(), &object, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+			if apierrors.IsAlreadyExists(err) {
+				// The fixture created credential-api's ServiceAccount and writer role as the chart does.
+				err = nil
+			}
 			require.NoError(t, err, object.GetKind())
 			count++
 		}
@@ -1143,7 +1211,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored, err := f.service.store.read(t.Context(), editor.ID)
 		require.NoError(t, err)
 		input := Save{Version: stored.Version, Confirmation: stored.Confirmation, Values: map[string]json.RawMessage{"client_id": json.RawMessage(`"` + sentinel + `"`), "client_secret": json.RawMessage(`"` + sentinel + `"`), "file": json.RawMessage(`"` + sentinel + `"`)}}
-		_, err = f.service.Save(t.Context(), stored.Person, f.idp.token(t, "editor", ""), editor.ID, input)
+		_, err = f.service.Save(t.Context(), stored.Person, as("editor"), editor.ID, input)
 		require.ErrorIs(t, err, errSecretWriteDenied)
 		requireAudit(t, logged(editor.ID, "refused"), "save", "editor")
 
@@ -1181,3 +1249,10 @@ func requireAudit(t *testing.T, entries []map[string]any, step, subject string) 
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// wrapped is base with wrap around its transport, after the fixture's own wrapper.
+func wrapped(base *rest.Config, wrap transport.WrapperFunc) *rest.Config {
+	config := rest.CopyConfig(base)
+	config.WrapTransport = transport.Wrappers(base.WrapTransport, wrap)
+	return config
+}

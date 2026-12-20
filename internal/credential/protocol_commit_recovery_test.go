@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
@@ -68,7 +67,7 @@ func (f *protocolFixture) commitRecovery(t *testing.T) {
 
 	t.Run("slow preparation leaves time to record a successful commit", func(t *testing.T) {
 		operation := f.open(t, f.commitRequest("commit-slow-preparation", "alice"))
-		person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
+		person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, as("alice")
 		confirmation, err := f.service.Confirmation(t.Context(), person, token, operation.ID)
 		require.NoError(t, err)
 		delayed := false
@@ -99,8 +98,6 @@ func (f *protocolFixture) withTransport(t *testing.T, unavailable func(*http.Req
 		})
 	}
 	service, err := New(f.service.configuration, base)
-	require.NoError(t, err)
-	service.users, err = sharedk8s.NewUserClients(base, base.WrapTransport)
 	require.NoError(t, err)
 	return service
 }
