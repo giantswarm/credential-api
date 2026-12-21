@@ -283,6 +283,12 @@
                 }
             }
         },
+        "secretNamePrefix": {
+            "type": "string",
+            "maxLength": 58,
+            "minLength": 1,
+            "pattern": "^[a-z0-9]([-a-z0-9.]*[-a-z0-9])?$"
+        },
         "serviceAccount": {
             "type": "object",
             "additionalProperties": false,

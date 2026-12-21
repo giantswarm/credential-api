@@ -57,15 +57,16 @@ var (
 	errOperationChanged = errors.New("operation changed; refresh the confirmation")
 	// errManagerUnauthenticated answers a manager call without a bearer token TokenReview accepts
 	// as a ServiceAccount's, for the service's audience, lasting at most an hour.
-	errManagerUnauthenticated = errors.New("manager token missing or not accepted")
-	errManagerRefused         = errors.New("manager refused: its ServiceAccount may not do this here")
-	errSecretWriteDenied      = errors.New("person may not write the Secret")
-	errOutcomeUncertain       = errors.New("save outcome is uncertain; no unconditional retry is permitted")
-	errUnsupportedMode        = errors.New("unsupported mode: apply, or commit where the installation allows it")
-	errSecretMissing          = errors.New("the Secret to update no longer exists; start the request again to create it")
-	errSecretExists           = errors.New("the Secret already exists in the cluster and the request does not update it; start the request again as an update")
-	errFileTooLarge           = errors.New("the encrypted values exceed the 1 MiB limit; enter smaller values")
-	errRateLimited            = errors.New("too many requests; try again shortly")
+	errManagerUnauthenticated  = errors.New("manager token missing or not accepted")
+	errManagerRefused          = errors.New("manager refused: its ServiceAccount may not do this here")
+	errSecretWriteDenied       = errors.New("person may not write the Secret")
+	errOutcomeUncertain        = errors.New("save outcome is uncertain; no unconditional retry is permitted")
+	errUnsupportedMode         = errors.New("unsupported mode: apply, or commit where the installation allows it")
+	errSecretMissing           = errors.New("the Secret to update no longer exists; start the request again to create it")
+	errSecretExists            = errors.New("the Secret already exists in the cluster and the request does not update it; start the request again as an update")
+	errSecretNameOutsidePrefix = errors.New("the Secret's name does not start with the installation's Secret name prefix")
+	errFileTooLarge            = errors.New("the encrypted values exceed the 1 MiB limit; enter smaller values")
+	errRateLimited             = errors.New("too many requests; try again shortly")
 )
 
 type Person struct {
@@ -117,8 +118,8 @@ type Create struct {
 	Person       Person     `json:"person" doc:"The person who must sign in and enter the values, from the manager's validated caller."`
 	Actor        *Actor     `json:"actor,omitempty" doc:"The agent acting for the person, as verified by the manager."`
 	Namespace    string     `json:"namespace" doc:"Namespace of the Secret."`
-	Name         string     `json:"name,omitempty" doc:"Verb update only: the name of the existing Secret, as Kubernetes metadata.name."`
-	GenerateName string     `json:"generateName,omitempty" doc:"Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters; the name is in the status once complete."`
+	Name         string     `json:"name,omitempty" doc:"Verb update only: the name of the existing Secret, as Kubernetes metadata.name. It starts with the installation's Secret name prefix."`
+	GenerateName string     `json:"generateName,omitempty" doc:"Verb create only: the prefix of the new Secret's name, as Kubernetes metadata.generateName. Like the API server, credential-api cuts it to 58 characters and appends five random characters. It starts with the installation's Secret name prefix. The name is in the status once complete."`
 	Mode         string     `json:"mode" doc:"apply writes the Secret as the person; commit encrypts it for a pull request the manager opens, where the installation allows it."`
 	Verb         string     `json:"verb" enum:"create,update" doc:"The Kubernetes verb the person needs on the Secret. create writes a new Secret; update writes new values over an existing one."`
 	Fields       Fields     `json:"fields" doc:"The values to ask for."`

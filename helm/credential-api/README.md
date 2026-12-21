@@ -27,6 +27,7 @@ Person-bound credential submission and write-only Secret provisioning
 | credentialOrigin | string | `""` |  |
 | audience | string | `"credential-api"` |  |
 | operationCapacity | int | `256` |  |
+| secretNamePrefix | string | `"tenant-credential-"` |  |
 | commit.recipients | list | `[]` |  |
 | cleanupInterval | string | `"1m"` |  |
 | signIn.rate | int | `5` |  |

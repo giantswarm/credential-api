@@ -11,6 +11,11 @@ installation: ""
 credentialOrigin: ""
 audience: credential-api
 operationCapacity: 256
+# Every Secret credential-api writes has a name starting with this prefix: an operation for a Secret
+# of another name is refused when it opens, so a manager bound in a namespace cannot have another
+# Secret there, a platform one for example, written through the page. A Kubernetes generateName of
+# at most 58 characters, normally ending with a separator.
+secretNamePrefix: tenant-credential-  # @schema minLength: 1; maxLength: 58; pattern: ^[a-z0-9]([-a-z0-9.]*[-a-z0-9])?$
 # Commit mode encrypts a secret for a pull request the manager opens. recipients are the age public
 # keys it may encrypt for, today the installation's SOPS key, two during a rotation. Empty refuses
 # commit mode.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -204,5 +205,20 @@ func TestChartShipsTheManagerRoleAndNoPlatformKnowledge(t *testing.T) {
 	require.False(t, found)
 	for _, platform := range []string{"agent-platform.giantswarm.io", "muster.giantswarm.io", "kagent", "organization"} {
 		require.NotContains(t, output, platform)
+	}
+}
+
+func TestChartConfiguresTheSecretNamePrefix(t *testing.T) {
+	objects, output, err := renderChart(t)
+	require.NoError(t, err, output)
+	require.Equal(t, chartSecretNamePrefix, chartService(t, objects)["service"].(map[string]any)["secretNamePrefix"])
+	objects, output, err = renderChart(t, "--set", "secretNamePrefix=acme-")
+	require.NoError(t, err, output)
+	require.Equal(t, "acme-", chartService(t, objects)["service"].(map[string]any)["secretNamePrefix"])
+	for name, prefix := range map[string]string{"empty": "", "uppercase": "Tenant-credential-", "ending with a dot": "tenant.", "longer than a generateName keeps": strings.Repeat("a", 59)} {
+		t.Run(name, func(t *testing.T) {
+			_, output, err := renderChart(t, "--set", "secretNamePrefix="+prefix)
+			require.Error(t, err, output)
+		})
 	}
 }

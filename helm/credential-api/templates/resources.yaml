@@ -22,7 +22,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   config.json: |
-    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "commitRecipients" .Values.commit.recipients "capacity" .Values.operationCapacity) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "claimMappings" .Values.claimMappings "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "valkeyAddress" .Values.valkey.address "valkeyTls" .Values.valkey.tls "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
+    {{ dict "service" (dict "installation" .Values.installation "origin" .Values.credentialOrigin "namespace" .Release.Namespace "audience" .Values.audience "commitRecipients" .Values.commit.recipients "capacity" .Values.operationCapacity "secretNamePrefix" .Values.secretNamePrefix) "issuer" .Values.oauth.issuer "clientId" .Values.oauth.clientId "claimMappings" .Values.claimMappings "cleanupInterval" .Values.cleanupInterval "issuerCaFile" $issuerCAFile "valkeyCaFile" $valkeyCAFile "valkeyAddress" .Values.valkey.address "valkeyTls" .Values.valkey.tls "signInRate" .Values.signIn.rate "signInBurst" .Values.signIn.burst | toJson }}
 ---
 apiVersion: v1
 kind: ResourceQuota

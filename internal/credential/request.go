@@ -53,6 +53,12 @@ func secretName(request Create) string {
 	return base + randomSuffix()
 }
 
+// validSecretNamePrefix accepts a non-empty generateName short enough that the API server's cut
+// to names.MaxGeneratedNameLength leaves it whole.
+func validSecretNamePrefix(prefix string) bool {
+	return prefix != "" && len(prefix) <= names.MaxGeneratedNameLength && len(apivalidation.NameIsDNSSubdomain(prefix, true)) == 0
+}
+
 // randomSuffix draws each character uniformly from crypto/rand, unlike the API server's math/rand
 // generator, so the name cannot be predicted: bytes at or above the largest multiple of the
 // alphabet's length are drawn again.

@@ -138,7 +138,7 @@ func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
 	key := commitIdentity(t)
 	hybridKey, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
-	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", Capacity: 1, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", Capacity: 1, IdentifierKey: []byte(strings.Repeat("k", 32)), SecretNamePrefix: chartSecretNamePrefix}
 	for name, test := range map[string]struct {
 		recipients []string
 		valid      bool
@@ -153,6 +153,35 @@ func TestNewRefusesCommitRecipientsThatAreNotAgeKeys(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			configuration.CommitRecipients = test.recipients
+			_, err := New(configuration, &rest.Config{Host: "https://kubernetes.example.test"})
+			if test.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errMalformedRequest)
+			}
+		})
+	}
+}
+
+func TestNewTakesASecretNamePrefixAGenerateNameKeepsWhole(t *testing.T) {
+	configuration := Config{Installation: "test", Origin: "https://credentials.example.test", Namespace: "credentials", Audience: "credential-api", Capacity: 1, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	for name, test := range map[string]struct {
+		prefix string
+		valid  bool
+	}{
+		"the chart's default":           {prefix: chartSecretNamePrefix, valid: true},
+		"a custom prefix":               {prefix: "acme-", valid: true},
+		"without a separator":           {prefix: "credential", valid: true},
+		"ending with a dot":             {prefix: "tenant.credential."},
+		"58 characters":                 {prefix: strings.Repeat("a", 57) + "-", valid: true},
+		"empty":                         {},
+		"longer than the cut":           {prefix: strings.Repeat("a", 58) + "-"},
+		"uppercase":                     {prefix: "Tenant-credential-"},
+		"starting with a separator":     {prefix: "-credential-"},
+		"a character no name may carry": {prefix: "tenant_credential-"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configuration.SecretNamePrefix = test.prefix
 			_, err := New(configuration, &rest.Config{Host: "https://kubernetes.example.test"})
 			if test.valid {
 				require.NoError(t, err)

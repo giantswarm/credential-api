@@ -194,7 +194,7 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	t.Cleanup(f.standalone.Close)
 	f.commitKey = commitIdentity(t)
 	f.foreignKey = commitIdentity(t)
-	configuration := Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Capacity: 256, IdentifierKey: []byte(strings.Repeat("k", 32))}
+	configuration := Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Capacity: 256, IdentifierKey: []byte(strings.Repeat("k", 32)), SecretNamePrefix: chartSecretNamePrefix}
 	for _, change := range configure {
 		change(&configuration)
 	}
@@ -486,6 +486,16 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", withField, map[string]string{"Authorization": "Bearer " + f.managerToken})
 			require.Equal(t, http.StatusUnprocessableEntity, status, "%s is not part of the request: %s", field, body)
 		}
+		outside := f.request("outside-prefix", "alice")
+		outside.GenerateName = "credential-api-"
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", outside, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusBadRequest, status, "a Secret outside the installation's prefix: %s", body)
+		require.Contains(t, string(body), errSecretNameOutsidePrefix.Error())
+		outsidePrefix := logged("", "refused-manager")
+		require.Equal(t, errSecretNameOutsidePrefix.Error(), outsidePrefix[len(outsidePrefix)-1]["reason"])
+		require.Equal(t, "credential-api-", outsidePrefix[len(outsidePrefix)-1]["secret"])
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", f.update("outside-prefix-update", "credential-api-config", "alice"), map[string]string{"Authorization": "Bearer " + f.managerToken})
+		require.Equal(t, http.StatusBadRequest, status, "an update of a Secret outside the installation's prefix: %s", body)
 		withoutFields := f.update("update-without-fields", "tenant-credential-model-existing", "alice")
 		withoutFields.Fields = Fields{}
 		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", withoutFields, map[string]string{"Authorization": "Bearer " + f.managerToken})

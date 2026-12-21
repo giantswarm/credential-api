@@ -88,7 +88,9 @@ const (
 // Name and GenerateName follow Kubernetes metadata. VerbUpdate names the existing Secret in Name.
 // VerbCreate sets GenerateName, the new Secret's name prefix including its trailing separator:
 // like the API server, credential-api cuts it to 58 characters and appends five random
-// characters, and returns the name in Status.Name once the operation is complete.
+// characters, and returns the name in Status.Name once the operation is complete. Both start
+// with the installation's Secret name prefix (by default tenant-credential-); Open answers any
+// other name with a 400 Error.
 type Request struct {
 	RequestID    string     `json:"requestId"`
 	Person       Person     `json:"person"`

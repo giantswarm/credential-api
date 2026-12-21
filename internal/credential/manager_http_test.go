@@ -64,10 +64,20 @@ func TestManagerHTTPAuthorizationRequiresOneBearerCredential(t *testing.T) {
 	}
 }
 
-// managerHTTP serves the manager API of a service on client.
+// chartSecretNamePrefix is the chart's default secretNamePrefix.
+const chartSecretNamePrefix = "tenant-credential-"
+
+// managerHTTP serves the manager API of a service on client, with the chart's Secret name prefix.
 func managerHTTP(t *testing.T, client *fake.Clientset) *http.ServeMux {
 	t.Helper()
-	service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials", IdentifierKey: []byte(strings.Repeat("k", 32))}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
+	return managerHTTPWithPrefix(t, client, chartSecretNamePrefix)
+}
+
+// managerHTTPWithPrefix serves the manager API of a service on client writing only Secrets whose
+// name starts with prefix.
+func managerHTTPWithPrefix(t *testing.T, client *fake.Clientset, prefix string) *http.ServeMux {
+	t.Helper()
+	service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials", IdentifierKey: []byte(strings.Repeat("k", 32)), SecretNamePrefix: prefix}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
 	mux := http.NewServeMux()
 	(&Browser{service: service}).API(mux)
 	return mux
@@ -160,4 +170,46 @@ func TestOpenAnswersCreatedThenTheExistingOperation(t *testing.T) {
 	conflict, _ := openOverHTTP(t, mux, token, changed)
 	require.Equal(t, http.StatusConflict, conflict.Code, "other metadata under the same request is refused")
 	require.Empty(t, conflict.Header().Get("Location"))
+}
+
+func TestManagerHTTPOpensOnlySecretsWithTheInstallationPrefix(t *testing.T) {
+	authenticated := authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: []string{"credential-api"}, User: testManagerUser}
+	allowed := authorizationv1.SubjectAccessReviewStatus{Allowed: true}
+	create := func(generateName string) Create {
+		request := validRequest()
+		request.GenerateName = generateName
+		return request
+	}
+	update := func(name string) Create {
+		request := asVerb(validRequest(), verbUpdate)
+		request.Name = name
+		return request
+	}
+	for name, test := range map[string]struct {
+		prefix  string
+		request Create
+		status  int
+	}{
+		"default prefix, create":                    {prefix: chartSecretNamePrefix, request: create("tenant-credential-model-sonnet-"), status: http.StatusCreated},
+		"default prefix, update":                    {prefix: chartSecretNamePrefix, request: update("tenant-credential-model-sonnet"), status: http.StatusCreated},
+		"default prefix, create of another name":    {prefix: chartSecretNamePrefix, request: create("platform-model-"), status: http.StatusBadRequest},
+		"default prefix, update of another name":    {prefix: chartSecretNamePrefix, request: update("credential-api"), status: http.StatusBadRequest},
+		"default prefix, the prefix inside":         {prefix: chartSecretNamePrefix, request: update("platform-tenant-credential-model"), status: http.StatusBadRequest},
+		"default prefix, without its separator":     {prefix: chartSecretNamePrefix, request: update("tenant-credentialmodel"), status: http.StatusBadRequest},
+		"custom prefix, create":                     {prefix: "acme-", request: create("acme-model-"), status: http.StatusCreated},
+		"custom prefix, update":                     {prefix: "acme-", request: update("acme-model"), status: http.StatusCreated},
+		"custom prefix, the default prefix refused": {prefix: "acme-", request: create("tenant-credential-model-"), status: http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := managerClient(t, authenticated, nil, allowed)
+			response, body := openOverHTTP(t, managerHTTPWithPrefix(t, client, test.prefix), managerToken(t, 10*time.Minute), test.request)
+			require.Equal(t, test.status, response.Code, body)
+			if test.status == http.StatusBadRequest {
+				require.Equal(t, errSecretNameOutsidePrefix.Error(), body["detail"])
+				for _, action := range client.Actions() {
+					require.Equal(t, "tokenreviews", action.GetResource().Resource, "refused after authentication, before the access review or any record")
+				}
+			}
+		})
+	}
 }

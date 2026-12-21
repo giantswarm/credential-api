@@ -36,6 +36,11 @@ type Config struct {
 	// CommitRecipients are the age public keys commit mode may encrypt for; empty refuses commit
 	// mode.
 	CommitRecipients []string `json:"commitRecipients"`
+	// SecretNamePrefix starts the name of every Secret credential-api writes, so a manager bound in
+	// a namespace cannot have a Secret of another name there written through the page. It is a
+	// valid generateName of at most names.MaxGeneratedNameLength characters, so cutting a
+	// generateName that starts with it keeps it whole.
+	SecretNamePrefix string `json:"secretNamePrefix"`
 }
 
 const (
@@ -99,7 +104,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if base == nil || base.Host == "" {
 		return nil, errMalformedRequest
 	}
-	if !validOrigin(configuration.Origin) || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || len(configuration.IdentifierKey) < 32 || configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps {
+	if !validOrigin(configuration.Origin) || configuration.Installation == "" || configuration.Audience == "" || len(validation.IsDNS1123Label(configuration.Namespace)) > 0 || configuration.Capacity < 1 || configuration.Capacity > 256 || len(configuration.IdentifierKey) < 32 || configuration.Capacity*(1+retainedPerCapacity)+16 > quotaConfigMaps || !validSecretNamePrefix(configuration.SecretNamePrefix) {
 		return nil, errMalformedRequest
 	}
 	for _, recipient := range configuration.CommitRecipients {
@@ -206,6 +211,9 @@ func (s *Service) open(ctx context.Context, manager Manager, request Create) (*S
 	}
 	if err := validateCreate(request); err != nil {
 		return nil, err
+	}
+	if !strings.HasPrefix(request.requestedName(), s.configuration.SecretNamePrefix) {
+		return nil, errSecretNameOutsidePrefix
 	}
 	if err := s.authorizeManager(ctx, manager, request.Namespace); err != nil {
 		return nil, err
