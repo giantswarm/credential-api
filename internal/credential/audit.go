@@ -2,6 +2,8 @@ package credential
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -46,6 +48,10 @@ type audit struct {
 	Verb       string
 	Mode       string
 	Outcome    outcome
+	// Consumers are the objects the page showed as using the Secret.
+	Consumers []Consumer
+	// Note is the manager's description shown on the page. Only its hash is logged.
+	Note string
 	// Step names the browser step a refusal answered; events of a claimed write have none.
 	Step string
 }
@@ -80,7 +86,7 @@ func statusReason(err error) string {
 }
 
 func eventFor(operation *Operation, person Person, outcome outcome) audit {
-	return audit{Operation: operation.ID, Person: person, Actor: operation.Actor, Manager: operation.Manager, ManagerUID: operation.ManagerUID, Namespace: operation.Namespace, Name: operation.name(), Verb: operation.Verb, Mode: operation.Mode, Outcome: outcome}
+	return audit{Operation: operation.ID, Person: person, Actor: operation.Actor, Manager: operation.Manager, ManagerUID: operation.ManagerUID, Namespace: operation.Namespace, Name: operation.name(), Verb: operation.Verb, Mode: operation.Mode, Consumers: operation.Consumers, Note: operation.Description, Outcome: outcome}
 }
 
 func logEvent(operation *Operation, person Person, outcome outcome) {
@@ -93,6 +99,7 @@ func refuseManager(manager Manager, request *Create, err error) {
 	entry := audit{Manager: manager.Username, ManagerUID: manager.UID, Outcome: outcomeRefusedManager}
 	if request != nil {
 		entry.Person, entry.Actor, entry.Namespace, entry.Name, entry.Verb, entry.Mode = request.Person, request.Actor, request.Namespace, request.requestedName(), request.Verb, request.Mode
+		entry.Consumers, entry.Note = request.Consumers, request.Description
 	}
 	logAudit(entry, reasonOf(err))
 }
@@ -119,6 +126,17 @@ func logAudit(entry audit, reason string) {
 	attributes := []any{"operation", entry.Operation, "outcome", string(entry.Outcome), "person_issuer", entry.Person.Issuer, "person_subject", entry.Person.Subject, "manager", entry.Manager, "manager_uid", entry.ManagerUID, "namespace", entry.Namespace, "secret", entry.Name, "verb", entry.Verb, "mode", entry.Mode}
 	if entry.Actor != nil {
 		attributes = append(attributes, "actor_issuer", entry.Actor.Issuer, "actor_subject", entry.Actor.Subject)
+	}
+	if len(entry.Consumers) > 0 {
+		consumers := make([]string, 0, len(entry.Consumers))
+		for _, consumer := range entry.Consumers {
+			consumers = append(consumers, consumer.Kind+"/"+consumer.Name)
+		}
+		attributes = append(attributes, "consumers", consumers)
+	}
+	if entry.Note != "" {
+		sum := sha256.Sum256([]byte(entry.Note))
+		attributes = append(attributes, "note_sha256", hex.EncodeToString(sum[:]))
 	}
 	if entry.Step != "" {
 		attributes = append(attributes, "step", entry.Step)
