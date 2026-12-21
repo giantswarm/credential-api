@@ -36,7 +36,7 @@ func (f *protocolFixture) commitRequest(name, subject string) Create {
 
 func (f *protocolFixture) commitSave(t *testing.T, service *Service, subject, id string, values map[string]json.RawMessage) (*Status, error) {
 	t.Helper()
-	person, token := Person{Issuer: f.idp.server.URL, Subject: subject}, f.idp.token(t, subject, "")
+	person, token := Person{Issuer: f.idp.server.URL, Subject: subject}, as(subject)
 	confirmation, err := service.Confirmation(t.Context(), person, token, id)
 	if err != nil {
 		return nil, err
@@ -72,7 +72,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 	t.Run("an editor without Secret rights is refused before any file exists", func(t *testing.T) {
 		logged := auditLog(t)
 		operation := f.open(t, f.commitRequest("commit-editor", "editor"))
-		editor, token := Person{Issuer: f.idp.server.URL, Subject: "editor"}, f.idp.token(t, "editor", "")
+		editor, token := Person{Issuer: f.idp.server.URL, Subject: "editor"}, as("editor")
 		_, err := f.service.Confirmation(t.Context(), editor, token, operation.ID)
 		require.ErrorIs(t, err, errSecretWriteDenied)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
@@ -230,7 +230,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 			require.Len(t, records, 1, outcome)
 			require.Equal(t, modeCommit, records[0]["mode"])
 		}
-		again, err := f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), operation.ID, Save{})
+		again, err := f.service.Save(t.Context(), stored.Person, as("alice"), operation.ID, Save{})
 		require.NoError(t, err)
 		require.Equal(t, complete, phase(again.Conditions))
 		require.Empty(t, again.File)
@@ -297,7 +297,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, saving, phase(status.Conditions), "a commit operation is never uncertain")
 		require.Empty(t, status.File)
-		saved, err := f.service.Save(t.Context(), stored.Person, f.idp.token(t, "alice", ""), operation.ID, Save{})
+		saved, err := f.service.Save(t.Context(), stored.Person, as("alice"), operation.ID, Save{})
 		require.NoError(t, err, "a retried save finishes from the receipt")
 		require.Equal(t, complete, phase(saved.Conditions))
 		status, err = f.service.ManagerStatus(t.Context(), f.modelManager, operation.ID)

@@ -382,7 +382,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*confirmationOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		confirmation, err := b.service.Confirmation(ctx, call.session.Person, call.session.Token, input.ID)
+		confirmation, err := b.service.Confirmation(ctx, call.session.Person, call.session.user(), input.ID)
 		if err != nil {
 			return nil, b.browserError(call, err)
 		}
@@ -397,7 +397,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *saveInput) (*statusOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		status, err := b.service.Save(ctx, call.session.Person, call.session.Token, input.ID, input.Body)
+		status, err := b.service.Save(ctx, call.session.Person, call.session.user(), input.ID, input.Body)
 		if err != nil {
 			return nil, b.browserError(call, err)
 		}

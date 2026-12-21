@@ -115,7 +115,7 @@ func TestOriginAndSchemaBoundaries(t *testing.T) {
 }
 
 func TestBrowserRequiresSessionEncryption(t *testing.T) {
-	browser, err := NewBrowser(&Service{}, BrowserConfig{ClientID: "credential-api", ClientSecret: "synthetic", KubernetesAudience: "kubernetes", ValkeyURL: "redis://127.0.0.1:1"})
+	browser, err := NewBrowser(&Service{}, BrowserConfig{ClientID: "credential-api", ClientSecret: "synthetic", ClaimMappings: testClaimMappings, ValkeyURL: "redis://127.0.0.1:1"})
 	require.ErrorIs(t, err, errMalformedRequest)
 	require.Nil(t, browser)
 }

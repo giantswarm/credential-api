@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apiserver/pkg/authentication/user"
+
 	"filippo.io/age"
 
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
@@ -55,8 +57,9 @@ type Manager struct {
 type Service struct {
 	configuration Config
 	admin         kubernetes.Interface
-	users         *sharedk8s.UserClients
-	store         *Store
+	// base is credential-api's own client configuration; a person's write impersonates them on it.
+	base  *rest.Config
+	store *Store
 }
 
 // Run keeps the names of stored operations in memory, so sign-in can refuse an unknown operation
@@ -118,10 +121,6 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if err != nil {
 		return nil, errDependencyUnavailable
 	}
-	users, err := sharedk8s.NewUserClients(base, nil)
-	if err != nil {
-		return nil, errDependencyUnavailable
-	}
 	names, err := metadata.NewForConfig(base)
 	if err != nil {
 		return nil, errDependencyUnavailable
@@ -130,7 +129,7 @@ func New(configuration Config, base *rest.Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{configuration: configuration, admin: admin, users: users, store: store}, nil
+	return &Service{configuration: configuration, admin: admin, base: base, store: store}, nil
 }
 
 func (s *Service) AuthenticateManager(ctx context.Context, token string) (Manager, error) {
@@ -155,9 +154,9 @@ func (s *Service) authenticateManager(ctx context.Context, token string) (Manage
 	if !review.Status.Authenticated || review.Status.Error != "" || !slices.Contains(review.Status.Audiences, s.configuration.Audience) {
 		return Manager{}, refused(errManagerUnauthenticated, "token not authenticated for the audience")
 	}
-	user := review.Status.User
-	manager := Manager{Username: user.Username, UID: user.UID, Groups: user.Groups, Extra: make(map[string]authorizationv1.ExtraValue, len(user.Extra))}
-	for key, values := range user.Extra {
+	reviewed := review.Status.User
+	manager := Manager{Username: reviewed.Username, UID: reviewed.UID, Groups: reviewed.Groups, Extra: make(map[string]authorizationv1.ExtraValue, len(reviewed.Extra))}
+	for key, values := range reviewed.Extra {
 		manager.Extra[key] = authorizationv1.ExtraValue(values)
 	}
 	if _, _, err := serviceaccount.SplitUsername(manager.Username); err != nil || manager.UID == "" {
@@ -344,11 +343,11 @@ func (s *Service) owned(ctx context.Context, person Person, id string) (*Operati
 	return operation, nil
 }
 
-func (s *Service) Confirmation(ctx context.Context, person Person, token, id string) (*Confirmation, error) {
+func (s *Service) Confirmation(ctx context.Context, person Person, info user.Info, id string) (*Confirmation, error) {
 	operation, err := s.owned(ctx, person, id)
 	var confirmation *Confirmation
 	if err == nil {
-		confirmation, err = s.prepareConfirmation(ctx, token, operation)
+		confirmation, err = s.prepareConfirmation(ctx, info, operation)
 	}
 	if operation != nil && operation.Mode == modeCommit && errors.Is(err, errOutcomeUncertain) {
 		err = refused(errDependencyUnavailable, reasonOf(err))
@@ -360,9 +359,9 @@ func (s *Service) Confirmation(ctx context.Context, person Person, token, id str
 	return confirmation, nil
 }
 
-func (s *Service) prepareConfirmation(ctx context.Context, token string, operation *Operation) (*Confirmation, error) {
+func (s *Service) prepareConfirmation(ctx context.Context, info user.Info, operation *Operation) (*Confirmation, error) {
 	if operation.State == pending {
-		write, err := s.writer(token, operation)
+		write, err := s.writer(info, operation)
 		if err != nil {
 			return nil, err
 		}
@@ -412,13 +411,13 @@ type Save struct {
 	Values       map[string]json.RawMessage `json:"values" doc:"One entry per field: strings and files as strings, booleans as booleans, numbers as a number or a string holding one. The Secret keeps the exact text."`
 }
 
-func (s *Service) Save(ctx context.Context, person Person, token, id string, request Save) (*Status, error) {
+func (s *Service) Save(ctx context.Context, person Person, info user.Info, id string, request Save) (*Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, saveBudget)
 	defer cancel()
 	operation, err := s.owned(ctx, person, id)
 	var status *Status
 	if err == nil {
-		status, err = s.save(ctx, person, token, operation, request)
+		status, err = s.save(ctx, person, info, operation, request)
 	}
 	if operation != nil && operation.Mode == modeCommit && errors.Is(err, errOutcomeUncertain) {
 		err = refused(errDependencyUnavailable, reasonOf(err))
@@ -431,7 +430,7 @@ func (s *Service) Save(ctx context.Context, person Person, token, id string, req
 
 // save writes at most once per claim: the attempt follows the version-checked claim, so
 // concurrent or repeated saves cannot write again, and the completion is logged once it is stored.
-func (s *Service) save(ctx context.Context, person Person, token string, operation *Operation, request Save) (*Status, error) {
+func (s *Service) save(ctx context.Context, person Person, info user.Info, operation *Operation, request Save) (*Status, error) {
 	switch {
 	case operation.State == complete:
 		return s.status(operation), nil
@@ -453,7 +452,7 @@ func (s *Service) save(ctx context.Context, person Person, token string, operati
 	if err != nil {
 		return nil, err
 	}
-	write, err := s.writer(token, operation)
+	write, err := s.writer(info, operation)
 	if err != nil {
 		return nil, err
 	}
