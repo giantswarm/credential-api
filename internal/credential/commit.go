@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 
+	"k8s.io/apiserver/pkg/authentication/user"
+
 	"github.com/giantswarm/gitops-commit/sopsenc"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,8 +21,8 @@ type writer interface {
 	write(ctx context.Context, data map[string][]byte) (string, error)
 }
 
-func (s *Service) writer(token string, operation *Operation) (writer, error) {
-	apply, err := s.secretWrite(token, operation)
+func (s *Service) writer(info user.Info, operation *Operation) (writer, error) {
+	apply, err := s.secretWrite(info, operation)
 	switch {
 	case err != nil:
 		return nil, err

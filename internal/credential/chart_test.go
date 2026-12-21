@@ -159,12 +159,16 @@ func TestChartServesWhereManagersAreBoundAndKeepsNoAuditRecords(t *testing.T) {
 	strict(t, encoded, &configuration)
 	rules, _, err := unstructured.NestedSlice(objects["ClusterRole/agent-platform-credential-api-credential-api"].Object, "rules")
 	require.NoError(t, err)
-	var resources []string
-	for _, rule := range rules {
-		names, _, _ := unstructured.NestedStringSlice(rule.(map[string]any), "resources")
-		resources = append(resources, names...)
-	}
-	require.ElementsMatch(t, []string{"tokenreviews", "subjectaccessreviews"}, resources, "credential-api reads nothing in the namespaces it writes credentials in")
+	require.Equal(t, []any{
+		map[string]any{"apiGroups": []any{"authentication.k8s.io"}, "resources": []any{"tokenreviews"}, "verbs": []any{"create"}},
+		map[string]any{"apiGroups": []any{"authorization.k8s.io"}, "resources": []any{"subjectaccessreviews"}, "verbs": []any{"create"}},
+		map[string]any{"apiGroups": []any{"authentication.k8s.io"}, "resources": []any{"users", "groups"}, "verbs": []any{"impersonate:user-info"}},
+	}, rules, "credential-api reads nothing in the namespaces it writes credentials in, and acts there only as a person")
+	writer, found := objects["ClusterRole/credential-api:writer"]
+	require.True(t, found)
+	rules, _, err = unstructured.NestedSlice(writer.Object, "rules")
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"impersonate-on:user-info:create", "impersonate-on:user-info:update"}}}, rules, "only Secret writes, only as a person, only where it is bound")
 
 	for name, arguments := range map[string][]string{
 		"a namespace selector": {"--set-json", `namespaceSelector={"matchLabels":{"served.example.test/credentials":"true"}}`},

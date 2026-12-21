@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -25,9 +24,12 @@ import (
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 	"github.com/giantswarm/mcp-oauth/security"
 	"github.com/giantswarm/mcp-toolkit/health"
+	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/valkey-io/valkey-go"
 	"golang.org/x/oauth2"
 	"golang.org/x/time/rate"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
 )
 
 const browserPrefix = "/credentials"
@@ -38,10 +40,12 @@ const flowCookie = "credential-flow"
 const requestHeader = "X-Credential-Request"
 
 type BrowserConfig struct {
-	Issuer             string
-	ClientID           string
-	ClientSecret       string
-	KubernetesAudience string
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	// ClaimMappings maps the person's ID token to the Kubernetes user their writes impersonate, as
+	// the API server's OIDC authenticator maps it.
+	ClaimMappings sharedk8s.ClaimMappings
 	// ValkeyAddress is the host:port of Valkey. When set, the user name and password are read
 	// from the files valkey-username and valkey-password in ValkeyCredentialsDirectory on every
 	// new connection, and ValkeyURL is not used.
@@ -91,15 +95,20 @@ type sealedRecord struct {
 }
 
 type browserSession struct {
-	Origin  string    `json:"origin"`
-	Person  Person    `json:"person"`
-	Token   string    `json:"token"`
-	CSRF    string    `json:"csrf"`
-	Expires time.Time `json:"expires"`
+	Origin  string                    `json:"origin"`
+	Person  Person                    `json:"person"`
+	User    authenticationv1.UserInfo `json:"user"`
+	CSRF    string                    `json:"csrf"`
+	Expires time.Time                 `json:"expires"`
+}
+
+// user is the Kubernetes user the session's person writes as.
+func (s browserSession) user() user.Info {
+	return &user.DefaultInfo{Name: s.User.Username, Groups: s.User.Groups}
 }
 
 func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error) {
-	if configuration.ClientID == "" || configuration.ClientSecret == "" || configuration.KubernetesAudience == "" {
+	if configuration.ClientID == "" || configuration.ClientSecret == "" || sharedk8s.ValidateClaimMappings(configuration.ClaimMappings) != nil {
 		return nil, errMalformedRequest
 	}
 	sealer, err := security.NewEncryptor(configuration.EncryptionKey)
@@ -119,7 +128,7 @@ func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error)
 	}
 	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
 	for _, origin := range []string{service.configuration.Origin} {
-		provider, err := dex.NewProvider(&dex.Config{IssuerURL: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: configuration.ClientSecret, RedirectURL: origin + browserPrefix + "/callback", Scopes: []string{"openid", "profile", "email", "groups", "audience:server:client_id:" + configuration.KubernetesAudience}, RootCAs: configuration.RootCAs})
+		provider, err := dex.NewProvider(&dex.Config{IssuerURL: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: configuration.ClientSecret, RedirectURL: origin + browserPrefix + "/callback", Scopes: []string{"openid", "profile", "email", "groups"}, RootCAs: configuration.RootCAs})
 		if err != nil {
 			cache.Close()
 			return nil, fmt.Errorf("initialize browser identity provider: %w", err)
@@ -250,22 +259,17 @@ func (b *Browser) readCookie(request *http.Request, origin, name string) (string
 }
 
 // validIDTokenClaims applies OIDC Core 3.1.3.7 steps 3 to 5 and 11 on a token whose signature,
-// issuer and expiry the caller verified: credential-api's client ID and the Kubernetes audience
-// are both required, no other audience is trusted, and azp must name credential-api.
-func validIDTokenClaims(claims *oidc.IDTokenClaims, clientID, kubernetesAudience, nonce string) bool {
+// issuer and expiry the caller verified: credential-api's client ID is the only audience, so the
+// token is for credential-api alone and no API server that trusts another client accepts it, and
+// an azp, when present, names credential-api.
+func validIDTokenClaims(claims *oidc.IDTokenClaims, clientID, nonce string) bool {
 	if claims == nil || claims.Subject == "" || claims.Act != nil || nonce == "" || oidc.ValidateNonceClaim(claims.Nonce, nonce) != nil {
 		return false
 	}
-	audience := []string(claims.Audience)
-	if !slices.Contains(audience, clientID) || !slices.Contains(audience, kubernetesAudience) {
+	if len(claims.Audience) != 1 || claims.Audience[0] != clientID {
 		return false
 	}
-	for _, value := range audience {
-		if value != clientID && value != kubernetesAudience {
-			return false
-		}
-	}
-	return claims.AuthorizedParty == clientID
+	return claims.AuthorizedParty == "" || claims.AuthorizedParty == clientID
 }
 
 func (b *Browser) endSession(ctx context.Context, request *http.Request, origin string) *http.Cookie {
@@ -334,7 +338,7 @@ func (b *Browser) session(request *http.Request, origin string) (*browserSession
 	if err := b.load(request.Context(), cacheKey("session", origin, value), &session, false); err != nil {
 		return nil, err
 	}
-	if session.Origin != origin || session.Person.Issuer != b.configuration.Issuer || !time.Now().Before(session.Expires) || session.Token == "" {
+	if session.Origin != origin || session.Person.Issuer != b.configuration.Issuer || !time.Now().Before(session.Expires) || session.User.Username == "" {
 		return nil, errNoSession
 	}
 	return &session, nil
@@ -419,8 +423,8 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		retry(errNoSession)
 		return
 	}
-	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID, b.configuration.KubernetesAudience})
-	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, b.configuration.KubernetesAudience, flow.Nonce) {
+	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID})
+	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, flow.Nonce) {
 		signIns.WithLabelValues("refused").Inc()
 		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, stepSignIn, refused(errNoSession, "ID token failed validation"))
 		retry(errNoSession)
@@ -434,7 +438,19 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		retry(errNoSession)
 		return
 	}
-	session := browserSession{Origin: origin, Person: Person{Issuer: claims.Issuer, Subject: claims.Subject}, Token: idToken, CSRF: randomToken(), Expires: expires}
+	person := Person{Issuer: claims.Issuer, Subject: claims.Subject}
+	raw, err := oidc.ParseUnverifiedClaims(idToken)
+	var info user.Info
+	if err == nil {
+		info, err = sharedk8s.UserFromClaims(b.configuration.ClaimMappings, raw)
+	}
+	if err != nil {
+		signIns.WithLabelValues("refused").Inc()
+		b.service.refuse(request.Context(), nil, flow.Operation, person, stepSignIn, refused(errTokenRejected, "sign-in maps to no Kubernetes user: "+err.Error()))
+		retry(errTokenRejected)
+		return
+	}
+	session := browserSession{Origin: origin, Person: person, User: authenticationv1.UserInfo{Username: info.GetName(), Groups: info.GetGroups()}, CSRF: randomToken(), Expires: expires}
 	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
 		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, stepSignIn, err)
 		if errors.Is(err, errSignInMismatch) {

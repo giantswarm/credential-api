@@ -24,9 +24,22 @@ signIn:
 oauth:
   issuer: ""
   clientId: credential-api
-  kubernetesAudience: dex-k8s-authenticator
   caSecretName: ""
   caSecretKey: ca.crt
+# How the API server maps a person's ID token to a Kubernetes user, written as in a structured
+# authentication issuer's claimMappings (apiserver.config.k8s.io/v1): the claim and prefix of the
+# username and of the groups; the legacy flags are oidc-username-claim, oidc-username-prefix,
+# oidc-groups-claim and oidc-groups-prefix. credential-api writes a person's Secret by
+# impersonating that user, so this must match the API server. The defaults are Giant Swarm
+# installations'.
+claimMappings:
+  username:
+    claim: email
+    prefix: ""
+  # An empty claim: the API server reads no groups from the token, and none is impersonated.
+  groups:
+    claim: groups
+    prefix: ""
 valkey:
   # host:port of Valkey, passed by the deployer that names the Valkey Service. When set, the
   # user name and password come from existingSecret's valkey-username and valkey-password, or

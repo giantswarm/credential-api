@@ -22,7 +22,7 @@ func TestManagerAuthenticationRejectsAHumanTokenForItsAudience(t *testing.T) {
 	configuration.Audience = "kubernetes"
 	service, err := New(configuration, f.base)
 	require.NoError(t, err)
-	token := f.idp.token(t, "alice", "")
+	token := f.idp.token(t, "alice", "", "credential-api", "kubernetes")
 	review, err := f.admin.AuthenticationV1().TokenReviews().Create(t.Context(), &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{configuration.Audience}}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	require.True(t, review.Status.Authenticated, "the cluster accepts the human token for this audience")
@@ -138,7 +138,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 			var problem *client.Error
 			return errors.As(err, &problem) && problem.Status == http.StatusForbidden
 		}, 5*time.Second, 50*time.Millisecond)
-		person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", "")
+		person, token := Person{Issuer: f.idp.server.URL, Subject: "alice"}, as("alice")
 		_, err = f.service.Confirmation(t.Context(), person, token, opened.ID)
 		require.ErrorIs(t, err, errOperationGone, "the person's link no longer saves for a revoked manager")
 	})
@@ -179,7 +179,7 @@ func TestJSONFileSyntaxAndContentSchemaThroughTheProtocol(t *testing.T) {
 		require.NoError(t, err)
 		return map[string]json.RawMessage{"key.json": encoded}
 	}
-	confirmation, err := f.service.Confirmation(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, f.idp.token(t, "alice", ""), operation.ID)
+	confirmation, err := f.service.Confirmation(t.Context(), Person{Issuer: f.idp.server.URL, Subject: "alice"}, as("alice"), operation.ID)
 	require.NoError(t, err)
 	require.Equal(t, mediaTypeJSON, confirmation.Fields.Properties["key.json"].ContentMediaType)
 	for _, invalid := range []string{`not JSON`, `{`, `{} {}`} {
