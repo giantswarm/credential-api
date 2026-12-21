@@ -206,3 +206,33 @@ func TestChartShipsTheManagerRoleAndNoPlatformKnowledge(t *testing.T) {
 		require.NotContains(t, output, platform)
 	}
 }
+
+func TestChartOpensTheManagerPortOnlyToManagerNamespaces(t *testing.T) {
+	pagePorts := map[string]any{"ports": []any{map[string]any{"port": int64(8080), "protocol": "TCP"}, map[string]any{"port": int64(9090), "protocol": "TCP"}}}
+	for name, test := range map[string]struct {
+		arguments []string
+		ingress   []any
+	}{
+		"no manager namespace opens the manager port to no one": {ingress: []any{pagePorts}},
+		"manager namespaces": {
+			arguments: []string{"--set-json", `networkPolicy.managerNamespaces=["agent-platform-model-manager","agent-platform-connector-manager"]`},
+			ingress: []any{pagePorts, map[string]any{
+				"from":  []any{map[string]any{"namespaceSelector": map[string]any{"matchExpressions": []any{map[string]any{"key": "kubernetes.io/metadata.name", "operator": "In", "values": []any{"agent-platform-model-manager", "agent-platform-connector-manager"}}}}}},
+				"ports": []any{map[string]any{"port": int64(8081), "protocol": "TCP"}},
+			}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objects, output, err := renderChart(t, test.arguments...)
+			require.NoError(t, err, output)
+			ingress, _, err := unstructured.NestedSlice(objects["NetworkPolicy/credential-api"].Object, "spec", "ingress")
+			require.NoError(t, err)
+			require.Equal(t, test.ingress, ingress)
+			ports, _, err := unstructured.NestedSlice(objects["Service/credential-api"].Object, "spec", "ports")
+			require.NoError(t, err)
+			require.Contains(t, ports, map[string]any{"name": "manager", "port": int64(8081), "targetPort": "manager"})
+		})
+	}
+	_, output, err := renderChart(t, "--set-json", `networkPolicy.managerNamespaces=["a","a"]`)
+	require.Error(t, err, output)
+}

@@ -331,7 +331,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, complete, clientPhase(reopened))
 		require.Empty(t, reopened.File, "only the status call carries the file")
-		withdrawn, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+managerAPI+"/"+opened.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		withdrawn, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+managerAPI+"/"+opened.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusOK, withdrawn)
 		require.NotContains(t, string(body), `"file"`, "only the status call carries the file")
 
@@ -384,7 +384,7 @@ func (f *protocolFixture) commitMode(t *testing.T) {
 
 func (f *protocolFixture) managerClient(t *testing.T, token string) *client.Client {
 	t.Helper()
-	manager, err := client.New(f.standalone.URL, func(context.Context) (string, error) { return token, nil }, f.standalone.Client())
+	manager, err := client.New(f.managers.URL, func(context.Context) (string, error) { return token, nil }, f.managers.Client())
 	require.NoError(t, err)
 	return manager
 }

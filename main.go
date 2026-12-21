@@ -54,10 +54,11 @@ const (
 func main() {
 	configurationFile := flag.String("config", "/etc/credential-api/config.json", "Service configuration file")
 	secretDirectory := flag.String("secret-directory", "/etc/credential-api/secrets", "OAuth and session secret directory")
-	address := flag.String("listen", ":8080", "HTTP listen address")
+	address := flag.String("listen", ":8080", "Listen address of the page, its API and the probes")
+	managerAddress := flag.String("manager-listen", ":8081", "Listen address of the manager API")
 	metricsAddress := flag.String("metrics-listen", ":9090", "Metrics listen address")
 	flag.Parse()
-	if err := run(*configurationFile, *secretDirectory, *address, *metricsAddress); err != nil {
+	if err := run(*configurationFile, *secretDirectory, *address, *managerAddress, *metricsAddress); err != nil {
 		slog.Error("credential service stopped", "error", err)
 		os.Exit(1)
 	}
@@ -89,7 +90,7 @@ func derive(key []byte, purpose string) []byte {
 	return mac.Sum(nil)
 }
 
-func run(configurationFile, secretDirectory, address, metricsAddress string) error {
+func run(configurationFile, secretDirectory, address, managerAddress, metricsAddress string) error {
 	body, err := readRuntimeFile(configurationFile)
 	if err != nil {
 		return err
@@ -154,8 +155,9 @@ func run(configurationFile, secretDirectory, address, metricsAddress string) err
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go service.Run(ctx, interval)
-	server := &http.Server{Addr: address, Handler: browser.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
-	// Readiness fails first so endpoints stop routing here, then both listeners drain.
+	server := &http.Server{Addr: address, Handler: browser.BrowserHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
+	managerServer := &http.Server{Addr: managerAddress, Handler: browser.ManagerHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
+	// Readiness fails first so endpoints stop routing here, then every listener drains.
 	serving, stopServing := context.WithCancel(context.Background())
 	defer stopServing()
 	go func() {
@@ -169,8 +171,26 @@ func run(configurationFile, secretDirectory, address, metricsAddress string) err
 			slog.Error("metrics server stopped", "error", err)
 		}
 	}()
-	slog.Info("credential service listening", "address", address, "metrics", metricsAddress)
-	return httpx.Run(serving, server, shutdownTimeout)
+	slog.Info("credential service listening", "address", address, "manager", managerAddress, "metrics", metricsAddress)
+	return serveAll(serving, stopServing, server, managerServer)
+}
+
+// serveAll serves every server until serving ends and returns their errors. A server that stops
+// on its own stops the others, so the process never runs with one of them missing.
+func serveAll(serving context.Context, stopServing context.CancelFunc, servers ...*http.Server) error {
+	stopped := make(chan error, len(servers))
+	for _, server := range servers {
+		go func() {
+			err := httpx.Run(serving, server, shutdownTimeout)
+			stopServing()
+			stopped <- err
+		}()
+	}
+	var errs []error
+	for range servers {
+		errs = append(errs, <-stopped)
+	}
+	return errors.Join(errs...)
 }
 
 func readRuntimeFile(name string) ([]byte, error) {

@@ -139,6 +139,7 @@ type protocolFixture struct {
 	base         *rest.Config
 	idp          *identityProvider
 	standalone   *httptest.Server
+	managers     *httptest.Server
 	managerToken string
 	modelManager Manager
 	commitKey    *age.X25519Identity
@@ -189,9 +190,13 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	f.managerToken = f.manager(t, "models", "credential-api")
 	f.otherToken = f.manager(t, "connectors", "credential-api")
 	f.standalone = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		f.browser.Handler().ServeHTTP(writer, request)
+		f.browser.BrowserHandler().ServeHTTP(writer, request)
 	}))
 	t.Cleanup(f.standalone.Close)
+	f.managers = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		f.browser.ManagerHandler().ServeHTTP(writer, request)
+	}))
+	t.Cleanup(f.managers.Close)
 	f.commitKey = commitIdentity(t)
 	f.foreignKey = commitIdentity(t)
 	configuration := Config{CommitRecipients: []string{f.commitKey.Recipient().String()}, Installation: "protocol-test", Origin: f.standalone.URL, Namespace: "agent-platform-credential-api", Audience: "credential-api", Capacity: 256, IdentifierKey: []byte(strings.Repeat("k", 32))}
@@ -382,7 +387,7 @@ func (f *protocolFixture) reopen(t *testing.T, creation Create) Status {
 
 func (f *protocolFixture) openAnswered(t *testing.T, creation Create, answer int) Status {
 	t.Helper()
-	status, body, headers := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+	status, body, headers := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 	require.Equal(t, answer, status, string(body))
 	var operation Status
 	require.NoError(t, json.Unmarshal(body, &operation))
@@ -425,13 +430,13 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 	f := protocolSetup(t)
 	t.Run("manager boundaries", func(t *testing.T) {
 		logged := auditLog(t)
-		status, _, headers := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", f.request("manager-check", "alice"), map[string]string{"Authorization": "Bearer " + f.manager(t, "unlisted", "credential-api")})
+		status, _, headers := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", f.request("manager-check", "alice"), map[string]string{"Authorization": "Bearer " + f.manager(t, "unlisted", "credential-api")})
 		require.Equal(t, http.StatusForbidden, status, "an authenticated manager RBAC does not allow")
 		require.Empty(t, headers.Get("WWW-Authenticate"))
-		status, _, headers = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", f.request("manager-check", "alice"), map[string]string{"Authorization": "Bearer " + f.manager(t, "models", "wrong-audience")})
+		status, _, headers = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", f.request("manager-check", "alice"), map[string]string{"Authorization": "Bearer " + f.manager(t, "models", "wrong-audience")})
 		require.Equal(t, http.StatusUnauthorized, status, "a token for another audience")
 		require.Equal(t, `Bearer realm="credential-api", error="invalid_token"`, headers.Get("WWW-Authenticate"))
-		status, _, headers = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", f.request("manager-check", "alice"), nil)
+		status, _, headers = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", f.request("manager-check", "alice"), nil)
 		require.Equal(t, http.StatusUnauthorized, status, "no token")
 		require.Equal(t, `Bearer realm="credential-api"`, headers.Get("WWW-Authenticate"))
 		reasons := logged("", "refused-manager")
@@ -440,11 +445,11 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, "token not authenticated for the audience", reasons[1]["reason"])
 		creation := f.request("commit-without-recipients", "alice")
 		creation.Mode = "commit"
-		status, _, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, _, _ = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusBadRequest, status)
 		creation = f.request("commit-foreign-key", "alice")
 		creation.Mode, creation.Recipients = "commit", []string{f.commitKey.Recipient().String(), f.foreignKey.Recipient().String()}
-		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", creation, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusForbidden, status)
 		require.NotContains(t, string(body), f.foreignKey.Recipient().String())
 		require.NotContains(t, string(body), "Ask an admin")
@@ -467,7 +472,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			var withField map[string]any
 			require.NoError(t, json.Unmarshal(raw, &withField))
 			withField[field] = true
-			status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", withField, map[string]string{"Authorization": "Bearer " + f.managerToken})
+			status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", withField, map[string]string{"Authorization": "Bearer " + f.managerToken})
 			require.Equal(t, http.StatusUnprocessableEntity, status, "%s is not part of the request: %s", field, body)
 		}
 		raw, err := json.Marshal(f.request("consumer-destinations", "alice"))
@@ -475,7 +480,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		var withConsumerDestinations map[string]any
 		require.NoError(t, json.Unmarshal(raw, &withConsumerDestinations))
 		withConsumerDestinations["consumers"].([]any)[0].(map[string]any)["destinations"] = []string{"https://provider.example.test"}
-		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", withConsumerDestinations, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", withConsumerDestinations, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusUnprocessableEntity, status, "a consumer is shown as text and carries no destinations: %s", body)
 		for _, field := range []string{"destinations", "destinationsInUse"} {
 			raw, err := json.Marshal(f.request("with-"+strings.ToLower(field), "alice"))
@@ -483,12 +488,12 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 			var withField map[string]any
 			require.NoError(t, json.Unmarshal(raw, &withField))
 			withField[field] = []string{"https://provider.example.test"}
-			status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", withField, map[string]string{"Authorization": "Bearer " + f.managerToken})
+			status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", withField, map[string]string{"Authorization": "Bearer " + f.managerToken})
 			require.Equal(t, http.StatusUnprocessableEntity, status, "%s is not part of the request: %s", field, body)
 		}
 		withoutFields := f.update("update-without-fields", "tenant-credential-model-existing", "alice")
 		withoutFields.Fields = Fields{}
-		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", withoutFields, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", withoutFields, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Contains(t, []int{http.StatusBadRequest, http.StatusUnprocessableEntity}, status, "an update needs the value: %s", body)
 	})
 	t.Run("browser apply", func(t *testing.T) {
@@ -517,7 +522,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, "DENY", headers.Get("X-Frame-Options"))
 		require.Equal(t, "same-origin", headers.Get("Cross-Origin-Opener-Policy"), "the window that opened the popup has no handle on it")
 		require.NotContains(t, string(body), `"file"`, "the browser never gets a file")
-		status, body, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodGet, f.managers.URL+"/v1/operations/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusOK, status)
 		require.NotContains(t, string(body), sentinel)
 		require.NotContains(t, string(body), `"file"`, "an apply operation has no file")
@@ -918,9 +923,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 	t.Run("manager withdraws and outcomes outlive expiry", func(t *testing.T) {
 		creation := f.request("withdrawn", "alice")
 		operation := f.open(t, creation)
-		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
+		status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
 		require.Equal(t, http.StatusNotFound, status, string(body))
-		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Contains(t, string(body), `"type":"Denied","status":"True","reason":"CancelledByManager"`)
 		stored, err := f.service.store.read(t.Context(), operation.ID)
@@ -946,7 +951,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		stored.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.service.store.put(t.Context(), stored))
 		require.Equal(t, complete, phase(f.reopen(t, creation).Conditions))
-		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations/"+operation.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Contains(t, string(body), `"type":"Complete","status":"True"`)
 		stored.ExpiresAt = time.Now().Add(-retention - time.Minute)
@@ -1008,7 +1013,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		status, _, _ := protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+unknown, nil, nil)
 		require.Equal(t, http.StatusNotFound, status)
 		require.Len(t, f.redis.Keys(), before, "an unknown operation allocates no sign-in state")
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.standalone.URL+"/v1/operations/"+operation.ID, nil)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.managers.URL+"/v1/operations/"+operation.ID, nil)
 		require.NoError(t, err)
 		request.Host = "credential-api.agent-platform-credential-api.svc"
 		request.Header.Set("Authorization", "Bearer "+f.managerToken)
@@ -1090,7 +1095,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, status, "the person is told the service is unavailable, not that their sign-in is wrong")
 		status, _, _ = protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+"/readyz", nil, nil)
 		require.Equal(t, http.StatusOK, status, "a shared Valkey outage does not withdraw the replica")
-		status, body, _ := protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+managerAPI+"/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
+		status, body, _ := protocolRequest(t, f.client(t), http.MethodGet, f.managers.URL+managerAPI+"/"+operation.ID, nil, map[string]string{"Authorization": "Bearer " + f.managerToken})
 		require.Equal(t, http.StatusOK, status, string(body))
 	})
 	t.Run("rendered chart server dry run", func(t *testing.T) {

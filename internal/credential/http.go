@@ -178,6 +178,13 @@ func raw(handle func(http.ResponseWriter, *http.Request)) *huma.StreamResponse {
 
 // API registers every operation on mux and returns the API that describes them.
 func (b *Browser) API(mux *http.ServeMux) huma.API {
+	api := newAPI(mux)
+	b.registerManager(api)
+	b.registerBrowser(api)
+	return api
+}
+
+func newAPI(mux *http.ServeMux) huma.API {
 	api := openapi.New(mux, "credential-api", APIVersion)
 	document := api.OpenAPI()
 	document.Info.Description = description
@@ -185,12 +192,19 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		"managerToken":   {Type: "http", Scheme: "bearer", Description: "ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. Kubernetes RBAC must allow the account create on credential.giantswarm.io operations in the operation's namespace."},
 		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."},
 	}
-	refuse := func(ctx huma.Context, err error) {
-		status, title, detail := details(err)
-		ctx.SetHeader("Content-Type", "application/problem+json")
-		ctx.SetStatus(status)
-		_ = json.NewEncoder(ctx.BodyWriter()).Encode(&huma.ErrorModel{Title: title, Status: status, Detail: detail})
-	}
+	return api
+}
+
+func refuse(ctx huma.Context, err error) {
+	status, title, detail := details(err)
+	ctx.SetHeader("Content-Type", "application/problem+json")
+	ctx.SetStatus(status)
+	_ = json.NewEncoder(ctx.BodyWriter()).Encode(&huma.ErrorModel{Title: title, Status: status, Detail: detail})
+}
+
+// registerManager registers the operations managers call with their ServiceAccount token.
+func (b *Browser) registerManager(api huma.API) {
+	document := api.OpenAPI()
 	manager := func(ctx huma.Context, next func(huma.Context)) {
 		request, _ := humago.Unwrap(ctx)
 		scheme, credentials, _ := strings.Cut(ctx.Header("Authorization"), " ")
@@ -210,25 +224,6 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			return
 		}
 		next(huma.WithValue(ctx, managerKey, manager))
-	}
-	browser := func(write bool) func(huma.Context, func(huma.Context)) {
-		return func(ctx huma.Context, next func(huma.Context)) {
-			request, _ := humago.Unwrap(ctx)
-			origin, _ := b.origin(request)
-			if !write && !validRead(request) {
-				refuse(ctx, errCrossSiteRequest)
-				return
-			}
-			session, err := b.session(request, origin)
-			if err == nil && write && !validWrite(request, session, origin) {
-				err = errCrossSiteRequest
-			}
-			if err != nil {
-				refuse(ctx, err)
-				return
-			}
-			next(huma.WithValue(ctx, browserKey, &browserCall{origin: origin, request: request, session: session, huma: ctx}))
-		}
 	}
 
 	huma.Register(api, huma.Operation{
@@ -281,7 +276,29 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		}
 		return &statusOutput{Body: status}, nil
 	})
+}
 
+// registerBrowser registers the operations of the page and the person's browser session.
+func (b *Browser) registerBrowser(api huma.API) {
+	browser := func(write bool) func(huma.Context, func(huma.Context)) {
+		return func(ctx huma.Context, next func(huma.Context)) {
+			request, _ := humago.Unwrap(ctx)
+			origin, _ := b.origin(request)
+			if !write && !validRead(request) {
+				refuse(ctx, errCrossSiteRequest)
+				return
+			}
+			session, err := b.session(request, origin)
+			if err == nil && write && !validWrite(request, session, origin) {
+				err = errCrossSiteRequest
+			}
+			if err != nil {
+				refuse(ctx, err)
+				return
+			}
+			next(huma.WithValue(ctx, browserKey, &browserCall{origin: origin, request: request, session: session, huma: ctx}))
+		}
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "signIn", Method: http.MethodGet, Path: browserPrefix + "/signin", Tags: browserTags,
 		Summary: "Start sign-in for an operation (authorization code with S256 PKCE).",
@@ -422,13 +439,34 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		output.Body.Conditions = conditions
 		return output, nil
 	})
-	return api
 }
 
-func (b *Browser) Handler() http.Handler {
+// BrowserHandler serves the page, its API and the probes. Paths under /credentials answer only
+// on the configured credential origin's host; the manager API is not served here.
+func (b *Browser) BrowserHandler() http.Handler {
 	mux := http.NewServeMux()
 	b.health.Mount(mux)
-	b.API(mux)
+	b.registerBrowser(newAPI(mux))
+	return secured(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if browserPath(request.URL.Path) {
+			if _, ok := b.origin(request); !ok {
+				respondError(writer, errMalformedRequest)
+				return
+			}
+		}
+		mux.ServeHTTP(writer, request)
+	}))
+}
+
+// ManagerHandler serves the manager API alone, on the listener the NetworkPolicy opens only to
+// the managers' namespaces.
+func (b *Browser) ManagerHandler() http.Handler {
+	mux := http.NewServeMux()
+	b.registerManager(newAPI(mux))
+	return secured(mux)
+}
+
+func secured(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store, max-age=0")
 		writer.Header().Set("Pragma", "no-cache")
@@ -437,26 +475,18 @@ func (b *Browser) Handler() http.Handler {
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
 		writer.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		if !internalPath(request.URL.Path) {
-			if _, ok := b.origin(request); !ok {
-				respondError(writer, errMalformedRequest)
-				return
-			}
-		}
-		mux.ServeHTTP(writer, request)
+		next.ServeHTTP(writer, request)
 	})
 }
 
-// internalPath reports the paths served to the cluster rather than to browsers: probes and the
-// manager API, which managers reach through the Service and authenticate with their token.
-func internalPath(path string) bool {
-	return path == "/healthz" || path == "/readyz" || path == managerAPI || strings.HasPrefix(path, managerAPI+"/")
+func browserPath(path string) bool {
+	return path == browserPrefix || strings.HasPrefix(path, browserPrefix+"/")
 }
 
 const description = `Write-only credential entry into Kubernetes Secrets.
 
 A manager opens an operation for a person; the person signs in on the page credential-api serves, confirms the Secret and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts the Secret for the installation's SOPS key and hands the encrypted file to the manager, in the operation's status, for a pull request. Managers and whatever they serve only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
-Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
+Managers call /v1/operations on the in-cluster Service's manager port with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
 
 Errors are RFC 9457 problem details.`
