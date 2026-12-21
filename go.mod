@@ -11,7 +11,7 @@ require (
 	github.com/getsops/sops/v3 v3.13.3
 	github.com/giantswarm/credential-api/client v0.8.0
 	github.com/giantswarm/gitops-commit v0.24.0
-	github.com/giantswarm/mcp-oauth v1.42.0
+	github.com/giantswarm/mcp-oauth v1.44.0
 	github.com/giantswarm/mcp-toolkit v0.23.6
 	github.com/giantswarm/mcp-toolkit/k8s v0.7.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
