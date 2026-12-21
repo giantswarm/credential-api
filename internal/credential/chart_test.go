@@ -183,6 +183,37 @@ func TestChartServesWhereManagersAreBoundAndKeepsNoAuditRecords(t *testing.T) {
 	}
 }
 
+// The platform's admission holds a Secret write by impersonation to credential Secrets unless
+// the request carries authentication.kubernetes.io/credential-id, which the API server sets on
+// everyone who signs in. credential-api must not be able to assert it: no role it ships
+// impersonates userextras, and none holds the legacy impersonate verb, which the API server
+// falls back to when a constrained check fails.
+func TestChartRolesCannotAssertASignIn(t *testing.T) {
+	objects, output, err := renderChart(t)
+	require.NoError(t, err, output)
+	roles := 0
+	for key, object := range objects {
+		if kind := object.GetKind(); kind != "ClusterRole" && kind != "Role" {
+			continue
+		}
+		roles++
+		rules, _, err := unstructured.NestedSlice(object.Object, "rules")
+		require.NoError(t, err)
+		for _, rule := range rules {
+			fields := rule.(map[string]any)
+			verbs, _, _ := unstructured.NestedStringSlice(fields, "verbs")
+			resources, _, _ := unstructured.NestedStringSlice(fields, "resources")
+			for _, verb := range verbs {
+				require.NotContains(t, []string{"impersonate", "*"}, verb, "%s: the legacy impersonate verb", key)
+			}
+			for _, resource := range resources {
+				require.NotContains(t, []string{"userextras", "*"}, resource, "%s: impersonating userextras asserts a sign-in", key)
+			}
+		}
+	}
+	require.NotZero(t, roles)
+}
+
 func TestChartShipsTheManagerRoleAndNoPlatformKnowledge(t *testing.T) {
 	objects, output, err := renderChart(t)
 	require.NoError(t, err, output)
