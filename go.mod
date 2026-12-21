@@ -9,9 +9,9 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/getsops/sops/v3 v3.13.3
-	github.com/giantswarm/gitops-commit v0.24.0
+	github.com/giantswarm/gitops-commit v0.25.1
 	github.com/giantswarm/mcp-oauth v1.44.0
-	github.com/giantswarm/mcp-toolkit v0.23.6
+	github.com/giantswarm/mcp-toolkit v0.26.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.7.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/go-jose/go-jose/v4 v4.1.9
@@ -29,7 +29,14 @@ require (
 	sigs.k8s.io/yaml v1.6.0
 )
 
-require github.com/pandatix/go-abnf v0.5.5 // indirect
+require (
+	github.com/fluxcd/kustomize-controller/api v1.9.6 // indirect
+	github.com/fluxcd/pkg/apis/acl v0.10.0 // indirect
+	github.com/fluxcd/pkg/apis/kustomize v1.19.2 // indirect
+	github.com/fluxcd/pkg/apis/meta v1.30.2 // indirect
+	github.com/fluxcd/source-controller/api v1.9.6 // indirect
+	github.com/pandatix/go-abnf v0.5.5 // indirect
+)
 
 require (
 	cel.dev/expr v0.25.3 // indirect
