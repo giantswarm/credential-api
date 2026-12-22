@@ -1,5 +1,9 @@
 # Upgrading the API and chart
 
+## From 0.10: one name prefix for the Secrets it writes
+
+**Breaking** for managers that ask for other names: `POST /v1/operations` answers 400 when `name` or `generateName` does not start with the chart's `secretNamePrefix`, `tenant-credential-` by default. An existing Secret of another name can no longer be updated through the page. Set `secretNamePrefix` to the prefix your managers use; it is one value for the installation.
+
 ## From `client/v0.5.0`: value entry only
 
 **Breaking**: the manager request and status, the client module and the Helm values change together. credential-api carries no destinations: where a key may be sent is decided by Kubernetes RBAC on the objects that name it, so the `credential-destinations` lists and their policies go too. Upgrade the service, chart and manager clients as one change.
