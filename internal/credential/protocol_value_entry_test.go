@@ -41,7 +41,7 @@ func TestNoListListingOrFileRouteIsLeft(t *testing.T) {
 	require.Contains(t, string(body), "This link does not work")
 	status, _, _ = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?namespace=tenant", nil, nil)
 	require.Equal(t, http.StatusBadRequest, status, "a sign-in names an operation")
-	document, err := json.Marshal(f.browser.API(http.NewServeMux()).OpenAPI())
+	document, err := json.Marshal(f.server.API(http.NewServeMux()).OpenAPI())
 	require.NoError(t, err)
 	for _, removed := range []string{"/file", "/namespaces/", "listing", "acknowledge"} {
 		require.NotContains(t, strings.ToLower(string(document)), removed)

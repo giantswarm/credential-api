@@ -132,7 +132,7 @@ func (p *identityProvider) token(t *testing.T, subject, nonce string, audiences 
 
 type protocolFixture struct {
 	service *Service
-	browser *Browser
+	server  *Server
 	admin   kubernetes.Interface
 	// adminConfig is the API server's administrator; base is credential-api's ServiceAccount.
 	adminConfig  *rest.Config
@@ -190,11 +190,11 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	f.managerToken = f.manager(t, "models", "credential-api")
 	f.otherToken = f.manager(t, "connectors", "credential-api")
 	f.standalone = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		f.browser.BrowserHandler().ServeHTTP(writer, request)
+		f.server.BrowserHandler().ServeHTTP(writer, request)
 	}))
 	t.Cleanup(f.standalone.Close)
 	f.managers = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		f.browser.ManagerHandler().ServeHTTP(writer, request)
+		f.server.ManagerHandler().ServeHTTP(writer, request)
 	}))
 	t.Cleanup(f.managers.Close)
 	f.commitKey = commitIdentity(t)
@@ -210,9 +210,9 @@ func protocolSetup(t *testing.T, configure ...func(*Config)) *protocolFixture {
 	require.NoError(t, err)
 	f.rootCAs = x509.NewCertPool()
 	f.rootCAs.AddCert(f.idp.server.Certificate())
-	f.browser, err = NewBrowser(f.service, BrowserConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", ClaimMappings: testClaimMappings, ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs, SignInRate: 1000, SignInBurst: 1000})
+	f.server, err = NewServer(f.service, ServerConfig{Issuer: f.idp.server.URL, ClientID: "credential-api", ClientSecret: "synthetic-client-secret", ClaimMappings: testClaimMappings, ValkeyURL: "redis://" + f.redis.Addr(), EncryptionKey: key, RootCAs: f.rootCAs, SignInRate: 1000, SignInBurst: 1000})
 	require.NoError(t, err)
-	t.Cleanup(f.browser.Close)
+	t.Cleanup(f.server.Close)
 	watching, stopWatching := context.WithCancel(t.Context())
 	t.Cleanup(stopWatching)
 	go f.service.Run(watching, time.Hour)
@@ -1023,9 +1023,9 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.StatusCode, "managers reach the API through the in-cluster Service")
 	})
 	t.Run("unknown operations never spend the shared sign-in bucket", func(t *testing.T) {
-		signIns := f.browser.signIns
-		t.Cleanup(func() { f.browser.signIns = signIns })
-		f.browser.signIns = rate.NewLimiter(rate.Limit(0), 1)
+		signIns := f.server.signIns
+		t.Cleanup(func() { f.server.signIns = signIns })
+		f.server.signIns = rate.NewLimiter(rate.Limit(0), 1)
 		known := f.open(t, f.request("bucket", "alice"))
 		unknown := strings.Repeat("ab", 24)
 		f.requestsMu.Lock()
@@ -1038,7 +1038,7 @@ func TestRealAuthenticatedProtocol(t *testing.T) {
 		f.requestsMu.Lock()
 		require.NotContains(t, f.requests, "GET /api/v1/namespaces/agent-platform-credential-api/configmaps/credential-"+unknown, "the watch answers for unknown operations")
 		f.requestsMu.Unlock()
-		require.True(t, f.browser.signIns.Allow(), "the bucket is untouched")
+		require.True(t, f.server.signIns.Allow(), "the bucket is untouched")
 		status, _, _ := protocolRequest(t, f.client(t), http.MethodGet, f.standalone.URL+browserPrefix+"/signin?operation="+known.ID, nil, nil)
 		require.Equal(t, http.StatusTooManyRequests, status, "a known operation still spends the bucket")
 	})

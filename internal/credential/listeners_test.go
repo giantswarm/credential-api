@@ -16,13 +16,13 @@ const (
 	serviceHost = "credential-api.agent-platform-credential-api.svc"
 )
 
-func listenersBrowser(t *testing.T) *Browser {
+func readyServer(t *testing.T) *Server {
 	t.Helper()
 	client := fake.NewClientset()
 	service := &Service{admin: client, configuration: Config{Audience: "credential-api"}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials")}}
-	browser := &Browser{service: service, health: health.New(), providers: map[string]providers.JWKSProvider{"https://" + pageHost: nil}}
-	browser.health.SetReady(true)
-	return browser
+	server := &Server{service: service, health: health.New(), providers: map[string]providers.JWKSProvider{"https://" + pageHost: nil}}
+	server.health.SetReady(true)
+	return server
 }
 
 func serve(handler http.Handler, method, host, path string) int {
@@ -40,7 +40,7 @@ var managerRoutes = []struct{ method, path string }{
 }
 
 func TestBrowserListenerDoesNotServeTheManagerAPI(t *testing.T) {
-	handler := listenersBrowser(t).BrowserHandler()
+	handler := readyServer(t).BrowserHandler()
 	for _, route := range managerRoutes {
 		for _, host := range []string{pageHost, serviceHost} {
 			require.Equal(t, http.StatusNotFound, serve(handler, route.method, host, route.path), "%s %s on %s", route.method, route.path, host)
@@ -54,7 +54,7 @@ func TestBrowserListenerDoesNotServeTheManagerAPI(t *testing.T) {
 }
 
 func TestManagerListenerServesOnlyTheManagerAPI(t *testing.T) {
-	handler := listenersBrowser(t).ManagerHandler()
+	handler := readyServer(t).ManagerHandler()
 	for _, route := range managerRoutes {
 		require.Equal(t, http.StatusUnauthorized, serve(handler, route.method, serviceHost, route.path), "%s %s reaches the manager's authentication", route.method, route.path)
 	}
