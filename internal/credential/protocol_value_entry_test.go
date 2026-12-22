@@ -1,6 +1,8 @@
 package credential
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -56,6 +58,7 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 	var operations []string
 	for _, creation := range []Create{f.request("logged-apply", "alice"), f.commitRequest("logged-commit", "alice")} {
 		creation.Actor = &Actor{Issuer: f.idp.server.URL, Subject: "agent-builder"}
+		creation.Description = "Key for the " + creation.RequestID + " model"
 		operation := f.open(t, creation)
 		saved, err := f.saveAs(t, "alice", operation.ID, values)
 		require.NoError(t, err)
@@ -82,6 +85,8 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 		return entries
 	}
 	for index, operation := range operations {
+		requestID := []string{"logged-apply", "logged-commit"}[index]
+		descriptionHash := sha256.Sum256([]byte("Key for the " + requestID + " model"))
 		completed := read(operation, string(outcomeComplete))
 		require.Len(t, completed, 1, "one event per outcome")
 		entry := completed[0]
@@ -91,6 +96,7 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 			"actor_issuer": f.idp.server.URL, "actor_subject": "agent-builder",
 			"manager": managerIdentity, "manager_uid": f.modelManager.UID,
 			"namespace": "tenant", "secret": f.name(t, operation), "verb": verbCreate, "mode": []string{modeApply, modeCommit}[index],
+			"consumers": []any{"Model/" + requestID}, "description_sha256": hex.EncodeToString(descriptionHash[:]),
 		}, without(entry, "time", "level", "msg"))
 	}
 	require.Positive(t, strings.Count(logged, `"outcome":"refused"`), "a refused save is logged too")
