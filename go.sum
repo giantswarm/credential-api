@@ -194,8 +194,8 @@ github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e h1:y/1nzrdF+RPds
 github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e/go.mod h1:awFzISqLJoZLm+i9QQ4SgMNHDqljH6jWV0B36V5MrUM=
 github.com/getsops/sops/v3 v3.13.3 h1:saYczbT88kD1saNChe1cAbFQe5mrRhTIfEw3TaEcmK0=
 github.com/getsops/sops/v3 v3.13.3/go.mod h1:3mUuUtKnJ63IzIvU4LQoDXdp0ZvorY5s2hEc7UVNfx8=
-github.com/giantswarm/gitops-commit v0.25.4 h1:xBs6p2syUdZP4dWInxeJS24N9oBFnJdqJWh3N2P3fHo=
-github.com/giantswarm/gitops-commit v0.25.4/go.mod h1:f1418f31Y1fl3y64UeoxS02IH6sGbOKjDmLeG6I2KGY=
+github.com/giantswarm/gitops-commit v0.25.5 h1:y+jXqgMMBjvTfRn8n1wYI0N8SAILxJb3rcSn9g0hJmk=
+github.com/giantswarm/gitops-commit v0.25.5/go.mod h1:wcXsrfVDTlPRfdzksaTbC3HPgqWgcWnIwJvg9yKZJ/M=
 github.com/giantswarm/mcp-oauth v1.44.0 h1:FvUGq+9c9XVuBWsnq0IM0UT4WFRwjt4uR+WFNvWZTow=
 github.com/giantswarm/mcp-oauth v1.44.0/go.mod h1:I2qgiUO2TM6otSIDR+0P5rnXlOhZ2ef9IlUH82C6eFY=
 github.com/giantswarm/mcp-toolkit v0.28.0 h1:AFtUH5Paabdg7GH5FAoPv92GIxOOeVxWEAGYcmv/SbI=
