@@ -1,5 +1,14 @@
 # Upgrading the API and chart
 
+## From 0.10: the manager API on its own port
+
+**Breaking** for deployers: the manager API (`/v1/operations`) moves from port 8080 to a listener of its own on port 8081, the Service port `manager`. Port 8080 keeps the page, `/credentials` and the probes, and answers 404 to the manager API; port 8081 answers 404 to everything else. The request, the status and the client module do not change.
+
+The chart's NetworkPolicy admits the manager port only from the namespaces in `networkPolicy.managerNamespaces`, empty by default, so no manager reaches credential-api until the deployer lists them.
+
+1. Set `networkPolicy.managerNamespaces` to the namespaces of the managers bound with `credential-api:manager`, and let those managers' egress policies reach port 8081.
+2. Point each manager's credential-api URL at the manager port, for example `http://credential-api.<namespace>.svc:8081`, in the same change as the upgrade: an old manager calling port 8080 gets 404.
+
 ## From `client/v0.5.0`: value entry only
 
 **Breaking**: the manager request and status, the client module and the Helm values change together. credential-api carries no destinations: where a key may be sent is decided by Kubernetes RBAC on the objects that name it, so the `credential-destinations` lists and their policies go too. Upgrade the service, chart and manager clients as one change.

@@ -469,7 +469,7 @@ info:
 
     A manager opens an operation for a person; the person signs in on the page credential-api serves, confirms the Secret and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts the Secret for the installation's SOPS key and hands the encrypted file to the manager, in the operation's status, for a pull request. Managers and whatever they serve only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
-    Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
+    Managers call /v1/operations on the in-cluster Service's manager port with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
 
     Errors are RFC 9457 problem details.
   title: credential-api

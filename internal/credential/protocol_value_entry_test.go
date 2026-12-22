@@ -23,15 +23,15 @@ func TestNoListListingOrFileRouteIsLeft(t *testing.T) {
 	client := f.client(t)
 	f.login(t, client, f.standalone.URL, f.open(t, f.request("routes-session", "alice")).ID, "alice")
 	for _, route := range []struct {
-		method, path string
-		headers      map[string]string
+		method, base, path string
+		headers            map[string]string
 	}{
-		{http.MethodGet, managerAPI + "/" + operation.ID + "/file", manager},
-		{http.MethodDelete, managerAPI + "/" + operation.ID + "/file", manager},
-		{http.MethodGet, browserPrefix + "/api/v1/namespaces/tenant/credentials", readHeaders},
-		{http.MethodGet, browserPrefix + "/namespaces/tenant", nil},
+		{http.MethodGet, f.managers.URL, managerAPI + "/" + operation.ID + "/file", manager},
+		{http.MethodDelete, f.managers.URL, managerAPI + "/" + operation.ID + "/file", manager},
+		{http.MethodGet, f.standalone.URL, browserPrefix + "/api/v1/namespaces/tenant/credentials", readHeaders},
+		{http.MethodGet, f.standalone.URL, browserPrefix + "/namespaces/tenant", nil},
 	} {
-		status, body, _ := protocolRequest(t, client, route.method, f.standalone.URL+route.path, nil, route.headers)
+		status, body, _ := protocolRequest(t, client, route.method, route.base+route.path, nil, route.headers)
 		require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, "%s %s: %s", route.method, route.path, body)
 		require.NotContains(t, string(body), "ENC[", "%s %s", route.method, route.path)
 	}
