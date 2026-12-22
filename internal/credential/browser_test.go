@@ -124,7 +124,7 @@ func TestRetainedOutcomesStayWithinCapacity(t *testing.T) {
 }
 
 func TestOpenAPIDocumentIsCurrent(t *testing.T) {
-	openapitest.AssertDocument(t, (&Browser{}).API(http.NewServeMux()), "../../api/openapi.yaml")
+	openapitest.AssertDocument(t, (&Server{}).API(http.NewServeMux()), "../../api/openapi.yaml")
 }
 
 func TestValkeyPasswordRotationNeedsNoRestart(t *testing.T) {
@@ -161,11 +161,11 @@ func TestValkeyPasswordRotationNeedsNoRestart(t *testing.T) {
 }
 
 func TestSignInLimitAsksToRetry(t *testing.T) {
-	browser := &Browser{service: &Service{store: &Store{}}, signIns: rate.NewLimiter(rate.Limit(1), 1)}
-	require.True(t, browser.signIns.Allow())
+	server := &Server{service: &Service{store: &Store{}}, signIns: rate.NewLimiter(rate.Limit(1), 1)}
+	require.True(t, server.signIns.Allow())
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?operation="+strings.Repeat("0", 48), nil)
-	browser.signIn(recorder, request, "https://credentials.example.test")
+	server.signIn(recorder, request, "https://credentials.example.test")
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
 	require.Equal(t, "1", recorder.Header().Get("Retry-After"))
 }
@@ -178,10 +178,10 @@ func TestSignInRequiresOneOperation(t *testing.T) {
 		"",
 	} {
 		t.Run(query, func(t *testing.T) {
-			browser := &Browser{}
+			server := &Server{}
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, browserPrefix+"/signin?"+query, nil)
-			browser.signIn(recorder, request, "https://credentials.example.test")
+			server.signIn(recorder, request, "https://credentials.example.test")
 			require.Equal(t, http.StatusBadRequest, recorder.Code)
 			require.Empty(t, recorder.Result().Cookies())
 		})
@@ -197,7 +197,7 @@ func TestValkeyAddressReadsRotatedCredentialsFromTheirFiles(t *testing.T) {
 	}
 	write(valkeyUsernameFile, "credential-api")
 	write(valkeyPasswordFile, "first")
-	options, err := valkeyOptions(BrowserConfig{ValkeyAddress: server.Addr(), ValkeyCredentialsDirectory: directory})
+	options, err := valkeyOptions(ServerConfig{ValkeyAddress: server.Addr(), ValkeyCredentialsDirectory: directory})
 	require.NoError(t, err)
 	require.Nil(t, options.TLSConfig, "plain TCP unless ValkeyTLS is set")
 	client, err := valkey.NewClient(options)
@@ -217,13 +217,13 @@ func TestValkeyAddressReadsRotatedCredentialsFromTheirFiles(t *testing.T) {
 }
 
 func TestValkeyOptionsRefuseAnIncompleteConnection(t *testing.T) {
-	_, err := valkeyOptions(BrowserConfig{ValkeyAddress: "valkey:6379"})
+	_, err := valkeyOptions(ServerConfig{ValkeyAddress: "valkey:6379"})
 	require.ErrorIs(t, err, errMalformedRequest, "an address without its credentials directory")
-	_, err = valkeyOptions(BrowserConfig{})
+	_, err = valkeyOptions(ServerConfig{})
 	require.ErrorIs(t, err, errMalformedRequest, "neither an address nor a URL")
-	_, err = valkeyOptions(BrowserConfig{ValkeyAddress: "valkey:6379", ValkeyCredentialsDirectory: t.TempDir(), ValkeyRootCAs: x509.NewCertPool()})
+	_, err = valkeyOptions(ServerConfig{ValkeyAddress: "valkey:6379", ValkeyCredentialsDirectory: t.TempDir(), ValkeyRootCAs: x509.NewCertPool()})
 	require.ErrorIs(t, err, errMalformedRequest, "a Valkey CA without TLS")
-	options, err := valkeyOptions(BrowserConfig{ValkeyAddress: "valkey:6379", ValkeyCredentialsDirectory: t.TempDir(), ValkeyTLS: true, ValkeyRootCAs: x509.NewCertPool()})
+	options, err := valkeyOptions(ServerConfig{ValkeyAddress: "valkey:6379", ValkeyCredentialsDirectory: t.TempDir(), ValkeyTLS: true, ValkeyRootCAs: x509.NewCertPool()})
 	require.NoError(t, err)
 	require.NotNil(t, options.TLSConfig.RootCAs)
 	require.Equal(t, "valkey", options.TLSConfig.ServerName)
@@ -235,7 +235,7 @@ func TestValkeyAddressFallsBackToTheURLCredentials(t *testing.T) {
 	server.RequireUserAuth("credential-api", "from-url")
 	directory := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "valkey-url"), []byte("redis://credential-api:from-url@muster-valkey.agent-platform.svc:6379\n"), 0o600))
-	options, err := valkeyOptions(BrowserConfig{ValkeyAddress: server.Addr(), ValkeyCredentialsDirectory: directory})
+	options, err := valkeyOptions(ServerConfig{ValkeyAddress: server.Addr(), ValkeyCredentialsDirectory: directory})
 	require.NoError(t, err)
 	client, err := valkey.NewClient(options)
 	require.NoError(t, err, "the address is dialled, and the URL gives only the user name and password")

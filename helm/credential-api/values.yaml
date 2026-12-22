@@ -77,8 +77,12 @@ gatewayAPI:
     unit: Minutes  # @schema enum: [Seconds, Minutes, Hours]
     burst: 10  # @schema minimum: 0
     key: source.address  # @schema minLength: 1
+# The page's port (8080) and metrics (9090) are open to any source. The manager API's port (8081)
+# is open only to pods in managerNamespaces, the namespaces of the managers bound with
+# credential-api:manager; empty opens it to no one.
 networkPolicy:
   enabled: true
+  managerNamespaces: []  # @schema item: string; uniqueItems: true
 podDisruptionBudget:
   minAvailable: 1
 resources:

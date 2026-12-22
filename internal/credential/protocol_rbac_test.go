@@ -114,7 +114,7 @@ func TestManagersAreAuthorizedByRBACInTheTargetNamespace(t *testing.T) {
 		require.NoError(t, err)
 		_, err = connectors.Status(t.Context(), opened.ID)
 		require.ErrorIs(t, err, client.ErrNotFound, "another manager bound in the same namespace")
-		cancelled, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+managerAPI+"/"+opened.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
+		cancelled, _, _ := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+managerAPI+"/"+opened.ID+"/cancel", nil, map[string]string{"Authorization": "Bearer " + f.otherToken})
 		require.Equal(t, http.StatusNotFound, cancelled)
 		_, err = f.commitSave(t, f.service, "alice", opened.ID, values)
 		require.NoError(t, err)
@@ -205,7 +205,7 @@ func TestJSONFileSyntaxAndContentSchemaThroughTheProtocol(t *testing.T) {
 	refused["requestId"] = "schema-with-repeated-references"
 	property := refused["fields"].(map[string]any)["properties"].(map[string]any)["key.json"].(map[string]any)
 	property["contentSchema"] = map[string]any{"$defs": definitions, "$ref": "#/$defs/level30"}
-	status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", refused, map[string]string{"Authorization": "Bearer " + f.managerToken})
+	status, body, _ := protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", refused, map[string]string{"Authorization": "Bearer " + f.managerToken})
 	require.Equal(t, http.StatusBadRequest, status, "references and combinators are outside contentSchemaKeywords: %s", body)
 
 	described := refused
@@ -214,7 +214,7 @@ func TestJSONFileSyntaxAndContentSchemaThroughTheProtocol(t *testing.T) {
 		"type": "object", "required": []string{"type", "private_key", "client_email"},
 		"properties": map[string]any{"type": map[string]any{"const": "service_account"}, "private_key": map[string]any{"type": "string", "pattern": "^" + pemPrivateKey}},
 	}
-	status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.standalone.URL+"/v1/operations", described, map[string]string{"Authorization": "Bearer " + f.managerToken})
+	status, body, _ = protocolRequest(t, f.client(t), http.MethodPost, f.managers.URL+"/v1/operations", described, map[string]string{"Authorization": "Bearer " + f.managerToken})
 	require.Equal(t, http.StatusCreated, status, string(body))
 	var opened Status
 	require.NoError(t, json.Unmarshal(body, &opened))

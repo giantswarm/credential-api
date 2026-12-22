@@ -1,6 +1,8 @@
 package credential
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -21,15 +23,15 @@ func TestNoListListingOrFileRouteIsLeft(t *testing.T) {
 	client := f.client(t)
 	f.login(t, client, f.standalone.URL, f.open(t, f.request("routes-session", "alice")).ID, "alice")
 	for _, route := range []struct {
-		method, path string
-		headers      map[string]string
+		method, base, path string
+		headers            map[string]string
 	}{
-		{http.MethodGet, managerAPI + "/" + operation.ID + "/file", manager},
-		{http.MethodDelete, managerAPI + "/" + operation.ID + "/file", manager},
-		{http.MethodGet, browserPrefix + "/api/v1/namespaces/tenant/credentials", readHeaders},
-		{http.MethodGet, browserPrefix + "/namespaces/tenant", nil},
+		{http.MethodGet, f.managers.URL, managerAPI + "/" + operation.ID + "/file", manager},
+		{http.MethodDelete, f.managers.URL, managerAPI + "/" + operation.ID + "/file", manager},
+		{http.MethodGet, f.standalone.URL, browserPrefix + "/api/v1/namespaces/tenant/credentials", readHeaders},
+		{http.MethodGet, f.standalone.URL, browserPrefix + "/namespaces/tenant", nil},
 	} {
-		status, body, _ := protocolRequest(t, client, route.method, f.standalone.URL+route.path, nil, route.headers)
+		status, body, _ := protocolRequest(t, client, route.method, route.base+route.path, nil, route.headers)
 		require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, "%s %s: %s", route.method, route.path, body)
 		require.NotContains(t, string(body), "ENC[", "%s %s", route.method, route.path)
 	}
@@ -39,7 +41,7 @@ func TestNoListListingOrFileRouteIsLeft(t *testing.T) {
 	require.Contains(t, string(body), "This link does not work")
 	status, _, _ = protocolRequest(t, client, http.MethodGet, f.standalone.URL+browserPrefix+"/signin?namespace=tenant", nil, nil)
 	require.Equal(t, http.StatusBadRequest, status, "a sign-in names an operation")
-	document, err := json.Marshal(f.browser.API(http.NewServeMux()).OpenAPI())
+	document, err := json.Marshal(f.server.API(http.NewServeMux()).OpenAPI())
 	require.NoError(t, err)
 	for _, removed := range []string{"/file", "/namespaces/", "listing", "acknowledge"} {
 		require.NotContains(t, strings.ToLower(string(document)), removed)
@@ -56,6 +58,7 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 	var operations []string
 	for _, creation := range []Create{f.request("logged-apply", "alice"), f.commitRequest("logged-commit", "alice")} {
 		creation.Actor = &Actor{Issuer: f.idp.server.URL, Subject: "agent-builder"}
+		creation.Description = "Key for the " + creation.RequestID + " model"
 		operation := f.open(t, creation)
 		saved, err := f.saveAs(t, "alice", operation.ID, values)
 		require.NoError(t, err)
@@ -82,6 +85,8 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 		return entries
 	}
 	for index, operation := range operations {
+		requestID := []string{"logged-apply", "logged-commit"}[index]
+		descriptionHash := sha256.Sum256([]byte("Key for the " + requestID + " model"))
 		completed := read(operation, string(outcomeComplete))
 		require.Len(t, completed, 1, "one event per outcome")
 		entry := completed[0]
@@ -91,6 +96,7 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 			"actor_issuer": f.idp.server.URL, "actor_subject": "agent-builder",
 			"manager": managerIdentity, "manager_uid": f.modelManager.UID,
 			"namespace": "tenant", "secret": f.name(t, operation), "verb": verbCreate, "mode": []string{modeApply, modeCommit}[index],
+			"consumers": []any{"Model/" + requestID}, "description_sha256": hex.EncodeToString(descriptionHash[:]),
 		}, without(entry, "time", "level", "msg"))
 	}
 	require.Positive(t, strings.Count(logged, `"outcome":"refused"`), "a refused save is logged too")

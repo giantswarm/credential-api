@@ -90,9 +90,9 @@ func bearerChallenge(token string) string {
 
 // browserError ends the session when signing in again is the way forward, so a reload offers
 // the sign-in instead of repeating the refusal until the session expires.
-func (b *Browser) browserError(call *browserCall, err error) error {
+func (s *Server) browserError(call *browserCall, err error) error {
 	if errors.Is(err, errSignInMismatch) || errors.Is(err, errTokenRejected) {
-		call.huma.AppendHeader("Set-Cookie", b.endSession(call.request.Context(), call.request, call.origin).String())
+		call.huma.AppendHeader("Set-Cookie", s.endSession(call.request.Context(), call.request, call.origin).String())
 	}
 	return apiError(err)
 }
@@ -177,7 +177,14 @@ func raw(handle func(http.ResponseWriter, *http.Request)) *huma.StreamResponse {
 }
 
 // API registers every operation on mux and returns the API that describes them.
-func (b *Browser) API(mux *http.ServeMux) huma.API {
+func (s *Server) API(mux *http.ServeMux) huma.API {
+	api := newAPI(mux)
+	s.registerManager(api)
+	s.registerBrowser(api)
+	return api
+}
+
+func newAPI(mux *http.ServeMux) huma.API {
 	api := openapi.New(mux, "credential-api", APIVersion)
 	document := api.OpenAPI()
 	document.Info.Description = description
@@ -185,12 +192,19 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		"managerToken":   {Type: "http", Scheme: "bearer", Description: "ServiceAccount token from a TokenRequest for the service's audience, lasting at most one hour. Kubernetes RBAC must allow the account create on credential.giantswarm.io operations in the operation's namespace."},
 		"browserSession": {Type: "apiKey", In: "cookie", Name: "__Host-" + sessionCookie, Description: "The service's own sign-in session: a Secure, HttpOnly, host-only cookie with Path=/ on the credential service's host."},
 	}
-	refuse := func(ctx huma.Context, err error) {
-		status, title, detail := details(err)
-		ctx.SetHeader("Content-Type", "application/problem+json")
-		ctx.SetStatus(status)
-		_ = json.NewEncoder(ctx.BodyWriter()).Encode(&huma.ErrorModel{Title: title, Status: status, Detail: detail})
-	}
+	return api
+}
+
+func refuse(ctx huma.Context, err error) {
+	status, title, detail := details(err)
+	ctx.SetHeader("Content-Type", "application/problem+json")
+	ctx.SetStatus(status)
+	_ = json.NewEncoder(ctx.BodyWriter()).Encode(&huma.ErrorModel{Title: title, Status: status, Detail: detail})
+}
+
+// registerManager registers the operations managers call with their ServiceAccount token.
+func (s *Server) registerManager(api huma.API) {
+	document := api.OpenAPI()
 	manager := func(ctx huma.Context, next func(huma.Context)) {
 		request, _ := humago.Unwrap(ctx)
 		scheme, credentials, _ := strings.Cut(ctx.Header("Authorization"), " ")
@@ -201,7 +215,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 				token = ""
 			}
 		}
-		manager, err := b.service.AuthenticateManager(ctx.Context(), token)
+		manager, err := s.service.AuthenticateManager(ctx.Context(), token)
 		if err != nil {
 			if errors.Is(err, errManagerUnauthenticated) {
 				ctx.SetHeader("WWW-Authenticate", bearerChallenge(token))
@@ -210,25 +224,6 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 			return
 		}
 		next(huma.WithValue(ctx, managerKey, manager))
-	}
-	browser := func(write bool) func(huma.Context, func(huma.Context)) {
-		return func(ctx huma.Context, next func(huma.Context)) {
-			request, _ := humago.Unwrap(ctx)
-			origin, _ := b.origin(request)
-			if !write && !validRead(request) {
-				refuse(ctx, errCrossSiteRequest)
-				return
-			}
-			session, err := b.session(request, origin)
-			if err == nil && write && !validWrite(request, session, origin) {
-				err = errCrossSiteRequest
-			}
-			if err != nil {
-				refuse(ctx, err)
-				return
-			}
-			next(huma.WithValue(ctx, browserKey, &browserCall{origin: origin, request: request, session: session, huma: ctx}))
-		}
 	}
 
 	huma.Register(api, huma.Operation{
@@ -245,7 +240,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *openInput) (*openOutput, error) {
-		status, err := b.service.Open(ctx, ctx.Value(managerKey).(Manager), input.Body)
+		status, err := s.service.Open(ctx, ctx.Value(managerKey).(Manager), input.Body)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -262,7 +257,7 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
-		status, err := b.service.ManagerStatus(ctx, ctx.Value(managerKey).(Manager), input.ID)
+		status, err := s.service.ManagerStatus(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -275,13 +270,35 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
-		status, err := b.service.Withdraw(ctx, ctx.Value(managerKey).(Manager), input.ID)
+		status, err := s.service.Withdraw(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
 			return nil, apiError(err)
 		}
 		return &statusOutput{Body: status}, nil
 	})
+}
 
+// registerBrowser registers the operations of the page and the person's browser session.
+func (s *Server) registerBrowser(api huma.API) {
+	browser := func(write bool) func(huma.Context, func(huma.Context)) {
+		return func(ctx huma.Context, next func(huma.Context)) {
+			request, _ := humago.Unwrap(ctx)
+			origin, _ := s.origin(request)
+			if !write && !validRead(request) {
+				refuse(ctx, errCrossSiteRequest)
+				return
+			}
+			session, err := s.session(request, origin)
+			if err == nil && write && !validWrite(request, session, origin) {
+				err = errCrossSiteRequest
+			}
+			if err != nil {
+				refuse(ctx, err)
+				return
+			}
+			next(huma.WithValue(ctx, browserKey, &browserCall{origin: origin, request: request, session: session, huma: ctx}))
+		}
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "signIn", Method: http.MethodGet, Path: browserPrefix + "/signin", Tags: browserTags,
 		Summary: "Start sign-in for an operation (authorization code with S256 PKCE).",
@@ -291,8 +308,8 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Responses: map[string]*huma.Response{"302": redirect("Redirect to the identity provider."), "400": {Description: "Invalid operation or return path."}, "404": {Description: "Unknown operation."}, "429": {Description: "Too many sign-ins."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
-			b.signIn(writer, request, origin)
+			origin, _ := s.origin(request)
+			s.signIn(writer, request, origin)
 		}), nil
 	})
 	huma.Register(api, huma.Operation{
@@ -301,8 +318,8 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Responses: map[string]*huma.Response{"303": redirect("Redirect to the page."), "403": {Description: "Sign-in refused."}, "404": {Description: "Unknown operation."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
-			b.callback(writer, request, origin)
+			origin, _ := s.origin(request)
+			s.callback(writer, request, origin)
 		}), nil
 	})
 	huma.Register(api, huma.Operation{
@@ -327,12 +344,12 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Responses:   map[string]*huma.Response{"204": {Description: "Session ended."}, "403": {Description: "Not the page's own request."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
+			origin, _ := s.origin(request)
 			if request.Header.Get("Origin") != origin || !validRead(request) {
 				respondError(writer, errCrossSiteRequest)
 				return
 			}
-			http.SetCookie(writer, b.endSession(request.Context(), request, origin))
+			http.SetCookie(writer, s.endSession(request.Context(), request, origin))
 			writer.WriteHeader(http.StatusNoContent)
 		}), nil
 	})
@@ -349,22 +366,22 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
+			origin, _ := s.origin(request)
 			id := request.PathValue("id")
 			if !validOperationID(id) {
 				writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
 				return
 			}
-			session, err := b.session(request, origin)
+			session, err := s.session(request, origin)
 			if err != nil {
 				http.Redirect(writer, request, operationSignInPath(id), http.StatusSeeOther)
 				return
 			}
 			body, status := page, http.StatusOK
-			_, err = b.service.owned(request.Context(), session.Person, id)
+			_, err = s.service.owned(request.Context(), session.Person, id)
 			switch {
 			case errors.Is(err, errSignInMismatch):
-				b.service.refuse(request.Context(), nil, id, session.Person, stepPage, err)
+				s.service.refuse(request.Context(), nil, id, session.Person, stepPage, err)
 				body, status = strings.Replace(page, "<body>", "<body "+otherLoginMarker+">", 1), http.StatusForbidden
 			case errors.Is(err, errOperationGone):
 				writeNotice(writer, err, noticeFor(err))
@@ -382,9 +399,9 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*confirmationOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		confirmation, err := b.service.Confirmation(ctx, call.session.Person, call.session.user(), input.ID)
+		confirmation, err := s.service.Confirmation(ctx, call.session.Person, call.session.user(), input.ID)
 		if err != nil {
-			return nil, b.browserError(call, err)
+			return nil, s.browserError(call, err)
 		}
 		output := &confirmationOutput{}
 		output.Body.Operation, output.Body.CSRF = confirmation, call.session.CSRF
@@ -397,12 +414,12 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *saveInput) (*statusOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		status, err := b.service.Save(ctx, call.session.Person, call.session.user(), input.ID, input.Body)
+		status, err := s.service.Save(ctx, call.session.Person, call.session.user(), input.ID, input.Body)
 		if err != nil {
-			return nil, b.browserError(call, err)
+			return nil, s.browserError(call, err)
 		}
 		if hasCondition(status.Conditions, conditionComplete, conditionTrue) {
-			call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
+			call.huma.AppendHeader("Set-Cookie", s.endSession(ctx, call.request, call.origin).String())
 		}
 		return &statusOutput{Body: status}, nil
 	})
@@ -413,22 +430,43 @@ func (b *Browser) API(mux *http.ServeMux) huma.API {
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, func(ctx context.Context, input *cancelInput) (*cancelOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		conditions, err := b.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version)
+		conditions, err := s.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version)
 		if err != nil {
-			return nil, b.browserError(call, err)
+			return nil, s.browserError(call, err)
 		}
-		call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
+		call.huma.AppendHeader("Set-Cookie", s.endSession(ctx, call.request, call.origin).String())
 		output := &cancelOutput{}
 		output.Body.Conditions = conditions
 		return output, nil
 	})
-	return api
 }
 
-func (b *Browser) Handler() http.Handler {
+// BrowserHandler serves the page, its API and the probes. Paths under /credentials answer only
+// on the configured credential origin's host; the manager API is not served here.
+func (s *Server) BrowserHandler() http.Handler {
 	mux := http.NewServeMux()
-	b.health.Mount(mux)
-	b.API(mux)
+	s.health.Mount(mux)
+	s.registerBrowser(newAPI(mux))
+	return withSecurityHeaders(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if browserPath(request.URL.Path) {
+			if _, ok := s.origin(request); !ok {
+				respondError(writer, errMalformedRequest)
+				return
+			}
+		}
+		mux.ServeHTTP(writer, request)
+	}))
+}
+
+// ManagerHandler serves the manager API alone, on the listener the NetworkPolicy opens only to
+// the managers' namespaces.
+func (s *Server) ManagerHandler() http.Handler {
+	mux := http.NewServeMux()
+	s.registerManager(newAPI(mux))
+	return withSecurityHeaders(mux)
+}
+
+func withSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store, max-age=0")
 		writer.Header().Set("Pragma", "no-cache")
@@ -437,26 +475,18 @@ func (b *Browser) Handler() http.Handler {
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
 		writer.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		if !internalPath(request.URL.Path) {
-			if _, ok := b.origin(request); !ok {
-				respondError(writer, errMalformedRequest)
-				return
-			}
-		}
-		mux.ServeHTTP(writer, request)
+		next.ServeHTTP(writer, request)
 	})
 }
 
-// internalPath reports the paths served to the cluster rather than to browsers: probes and the
-// manager API, which managers reach through the Service and authenticate with their token.
-func internalPath(path string) bool {
-	return path == "/healthz" || path == "/readyz" || path == managerAPI || strings.HasPrefix(path, managerAPI+"/")
+func browserPath(path string) bool {
+	return path == browserPrefix || strings.HasPrefix(path, browserPrefix+"/")
 }
 
 const description = `Write-only credential entry into Kubernetes Secrets.
 
 A manager opens an operation for a person; the person signs in on the page credential-api serves, confirms the Secret and enters the values. In apply mode credential-api writes them to a Kubernetes Secret as that person; in commit mode it encrypts the Secret for the installation's SOPS key and hands the encrypted file to the manager, in the operation's status, for a pull request. Managers and whatever they serve only ever see the operation's status and that encrypted file. No endpoint returns a credential value.
 
-Managers call /v1/operations through the in-cluster Service with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
+Managers call /v1/operations on the in-cluster Service's manager port with a ServiceAccount token issued for the service's audience; Kubernetes RBAC decides in which namespaces they may open operations. People use /credentials on credential-api's own host, with the service's own sign-in session, opened in a popup, through URL elicitation or from a command line. Another login or bearer token is not accepted.
 
 Errors are RFC 9457 problem details.`
