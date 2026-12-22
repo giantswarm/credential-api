@@ -142,11 +142,11 @@ func run(configurationFile, secretDirectory, address, managerAddress, metricsAdd
 	if err != nil {
 		return err
 	}
-	browser, err := credential.NewBrowser(service, credential.BrowserConfig{Issuer: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: strings.TrimSpace(string(clientSecret)), ClaimMappings: configuration.ClaimMappings, ValkeyAddress: configuration.ValkeyAddress, ValkeyCredentialsDirectory: secretDirectory, ValkeyTLS: configuration.ValkeyTLS, ValkeyURL: strings.TrimSpace(string(valkeyURL)), ValkeyURLFile: filepath.Join(secretDirectory, "valkey-url"), EncryptionKey: key, RootCAs: roots, ValkeyRootCAs: valkeyRoots, SignInRate: rate.Limit(configuration.SignInRate), SignInBurst: configuration.SignInBurst})
+	server, err := credential.NewServer(service, credential.ServerConfig{Issuer: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: strings.TrimSpace(string(clientSecret)), ClaimMappings: configuration.ClaimMappings, ValkeyAddress: configuration.ValkeyAddress, ValkeyCredentialsDirectory: secretDirectory, ValkeyTLS: configuration.ValkeyTLS, ValkeyURL: strings.TrimSpace(string(valkeyURL)), ValkeyURLFile: filepath.Join(secretDirectory, "valkey-url"), EncryptionKey: key, RootCAs: roots, ValkeyRootCAs: valkeyRoots, SignInRate: rate.Limit(configuration.SignInRate), SignInBurst: configuration.SignInBurst})
 	if err != nil {
 		return err
 	}
-	defer browser.Close()
+	defer server.Close()
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	registry.MustRegister(credential.Collectors()...)
@@ -156,14 +156,14 @@ func run(configurationFile, secretDirectory, address, managerAddress, metricsAdd
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go service.Run(ctx, interval)
-	server := apiServer(address, browser.BrowserHandler())
-	managerServer := apiServer(managerAddress, browser.ManagerHandler())
+	pageServer := newHTTPServer(address, server.BrowserHandler())
+	managerServer := newHTTPServer(managerAddress, server.ManagerHandler())
 	// Readiness fails first so endpoints stop routing here, then every listener drains.
 	serving, stopServing := context.WithCancel(context.Background())
 	defer stopServing()
 	go func() {
 		<-ctx.Done()
-		browser.Drain()
+		server.Drain()
 		time.Sleep(drainDelay)
 		stopServing()
 	}()
@@ -175,12 +175,12 @@ func run(configurationFile, secretDirectory, address, managerAddress, metricsAdd
 	slog.Info("credential service listening", "address", address, "manager", managerAddress, "metrics", metricsAddress)
 	// A listener that fails cancels the group, so the process never runs with only one of them.
 	group, running := errgroup.WithContext(serving)
-	group.Go(func() error { return httpx.Run(running, server, shutdownTimeout) })
+	group.Go(func() error { return httpx.Run(running, pageServer, shutdownTimeout) })
 	group.Go(func() error { return httpx.Run(running, managerServer, shutdownTimeout) })
 	return group.Wait()
 }
 
-func apiServer(address string, handler http.Handler) *http.Server {
+func newHTTPServer(address string, handler http.Handler) *http.Server {
 	return &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
 }
 

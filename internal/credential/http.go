@@ -90,9 +90,9 @@ func bearerChallenge(token string) string {
 
 // browserError ends the session when signing in again is the way forward, so a reload offers
 // the sign-in instead of repeating the refusal until the session expires.
-func (b *Browser) browserError(call *browserCall, err error) error {
+func (s *Server) browserError(call *browserCall, err error) error {
 	if errors.Is(err, errSignInMismatch) || errors.Is(err, errTokenRejected) {
-		call.huma.AppendHeader("Set-Cookie", b.endSession(call.request.Context(), call.request, call.origin).String())
+		call.huma.AppendHeader("Set-Cookie", s.endSession(call.request.Context(), call.request, call.origin).String())
 	}
 	return apiError(err)
 }
@@ -177,10 +177,10 @@ func raw(handle func(http.ResponseWriter, *http.Request)) *huma.StreamResponse {
 }
 
 // API registers every operation on mux and returns the API that describes them.
-func (b *Browser) API(mux *http.ServeMux) huma.API {
+func (s *Server) API(mux *http.ServeMux) huma.API {
 	api := newAPI(mux)
-	b.registerManager(api)
-	b.registerBrowser(api)
+	s.registerManager(api)
+	s.registerBrowser(api)
 	return api
 }
 
@@ -203,7 +203,7 @@ func refuse(ctx huma.Context, err error) {
 }
 
 // registerManager registers the operations managers call with their ServiceAccount token.
-func (b *Browser) registerManager(api huma.API) {
+func (s *Server) registerManager(api huma.API) {
 	document := api.OpenAPI()
 	manager := func(ctx huma.Context, next func(huma.Context)) {
 		request, _ := humago.Unwrap(ctx)
@@ -215,7 +215,7 @@ func (b *Browser) registerManager(api huma.API) {
 				token = ""
 			}
 		}
-		manager, err := b.service.AuthenticateManager(ctx.Context(), token)
+		manager, err := s.service.AuthenticateManager(ctx.Context(), token)
 		if err != nil {
 			if errors.Is(err, errManagerUnauthenticated) {
 				ctx.SetHeader("WWW-Authenticate", bearerChallenge(token))
@@ -240,7 +240,7 @@ func (b *Browser) registerManager(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *openInput) (*openOutput, error) {
-		status, err := b.service.Open(ctx, ctx.Value(managerKey).(Manager), input.Body)
+		status, err := s.service.Open(ctx, ctx.Value(managerKey).(Manager), input.Body)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -257,7 +257,7 @@ func (b *Browser) registerManager(api huma.API) {
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
-		status, err := b.service.ManagerStatus(ctx, ctx.Value(managerKey).(Manager), input.ID)
+		status, err := s.service.ManagerStatus(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -270,7 +270,7 @@ func (b *Browser) registerManager(api huma.API) {
 		Security:    managerSecurity, Middlewares: huma.Middlewares{manager},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*statusOutput, error) {
-		status, err := b.service.Withdraw(ctx, ctx.Value(managerKey).(Manager), input.ID)
+		status, err := s.service.Withdraw(ctx, ctx.Value(managerKey).(Manager), input.ID)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -279,16 +279,16 @@ func (b *Browser) registerManager(api huma.API) {
 }
 
 // registerBrowser registers the operations of the page and the person's browser session.
-func (b *Browser) registerBrowser(api huma.API) {
+func (s *Server) registerBrowser(api huma.API) {
 	browser := func(write bool) func(huma.Context, func(huma.Context)) {
 		return func(ctx huma.Context, next func(huma.Context)) {
 			request, _ := humago.Unwrap(ctx)
-			origin, _ := b.origin(request)
+			origin, _ := s.origin(request)
 			if !write && !validRead(request) {
 				refuse(ctx, errCrossSiteRequest)
 				return
 			}
-			session, err := b.session(request, origin)
+			session, err := s.session(request, origin)
 			if err == nil && write && !validWrite(request, session, origin) {
 				err = errCrossSiteRequest
 			}
@@ -308,8 +308,8 @@ func (b *Browser) registerBrowser(api huma.API) {
 		Responses: map[string]*huma.Response{"302": redirect("Redirect to the identity provider."), "400": {Description: "Invalid operation or return path."}, "404": {Description: "Unknown operation."}, "429": {Description: "Too many sign-ins."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
-			b.signIn(writer, request, origin)
+			origin, _ := s.origin(request)
+			s.signIn(writer, request, origin)
 		}), nil
 	})
 	huma.Register(api, huma.Operation{
@@ -318,8 +318,8 @@ func (b *Browser) registerBrowser(api huma.API) {
 		Responses: map[string]*huma.Response{"303": redirect("Redirect to the page."), "403": {Description: "Sign-in refused."}, "404": {Description: "Unknown operation."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
-			b.callback(writer, request, origin)
+			origin, _ := s.origin(request)
+			s.callback(writer, request, origin)
 		}), nil
 	})
 	huma.Register(api, huma.Operation{
@@ -344,12 +344,12 @@ func (b *Browser) registerBrowser(api huma.API) {
 		Responses:   map[string]*huma.Response{"204": {Description: "Session ended."}, "403": {Description: "Not the page's own request."}},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
+			origin, _ := s.origin(request)
 			if request.Header.Get("Origin") != origin || !validRead(request) {
 				respondError(writer, errCrossSiteRequest)
 				return
 			}
-			http.SetCookie(writer, b.endSession(request.Context(), request, origin))
+			http.SetCookie(writer, s.endSession(request.Context(), request, origin))
 			writer.WriteHeader(http.StatusNoContent)
 		}), nil
 	})
@@ -366,22 +366,22 @@ func (b *Browser) registerBrowser(api huma.API) {
 		},
 	}, func(context.Context, *struct{}) (*huma.StreamResponse, error) {
 		return raw(func(writer http.ResponseWriter, request *http.Request) {
-			origin, _ := b.origin(request)
+			origin, _ := s.origin(request)
 			id := request.PathValue("id")
 			if !validOperationID(id) {
 				writeNotice(writer, errMalformedRequest, noticeFor(errMalformedRequest))
 				return
 			}
-			session, err := b.session(request, origin)
+			session, err := s.session(request, origin)
 			if err != nil {
 				http.Redirect(writer, request, operationSignInPath(id), http.StatusSeeOther)
 				return
 			}
 			body, status := page, http.StatusOK
-			_, err = b.service.owned(request.Context(), session.Person, id)
+			_, err = s.service.owned(request.Context(), session.Person, id)
 			switch {
 			case errors.Is(err, errSignInMismatch):
-				b.service.refuse(request.Context(), nil, id, session.Person, stepPage, err)
+				s.service.refuse(request.Context(), nil, id, session.Person, stepPage, err)
 				body, status = strings.Replace(page, "<body>", "<body "+otherLoginMarker+">", 1), http.StatusForbidden
 			case errors.Is(err, errOperationGone):
 				writeNotice(writer, err, noticeFor(err))
@@ -399,9 +399,9 @@ func (b *Browser) registerBrowser(api huma.API) {
 		Errors: []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *operationPath) (*confirmationOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		confirmation, err := b.service.Confirmation(ctx, call.session.Person, call.session.user(), input.ID)
+		confirmation, err := s.service.Confirmation(ctx, call.session.Person, call.session.user(), input.ID)
 		if err != nil {
-			return nil, b.browserError(call, err)
+			return nil, s.browserError(call, err)
 		}
 		output := &confirmationOutput{}
 		output.Body.Operation, output.Body.CSRF = confirmation, call.session.CSRF
@@ -414,12 +414,12 @@ func (b *Browser) registerBrowser(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *saveInput) (*statusOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		status, err := b.service.Save(ctx, call.session.Person, call.session.user(), input.ID, input.Body)
+		status, err := s.service.Save(ctx, call.session.Person, call.session.user(), input.ID, input.Body)
 		if err != nil {
-			return nil, b.browserError(call, err)
+			return nil, s.browserError(call, err)
 		}
 		if hasCondition(status.Conditions, conditionComplete, conditionTrue) {
-			call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
+			call.huma.AppendHeader("Set-Cookie", s.endSession(ctx, call.request, call.origin).String())
 		}
 		return &statusOutput{Body: status}, nil
 	})
@@ -430,11 +430,11 @@ func (b *Browser) registerBrowser(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, func(ctx context.Context, input *cancelInput) (*cancelOutput, error) {
 		call := ctx.Value(browserKey).(*browserCall)
-		conditions, err := b.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version)
+		conditions, err := s.service.Cancel(ctx, call.session.Person, input.ID, input.Body.Version)
 		if err != nil {
-			return nil, b.browserError(call, err)
+			return nil, s.browserError(call, err)
 		}
-		call.huma.AppendHeader("Set-Cookie", b.endSession(ctx, call.request, call.origin).String())
+		call.huma.AppendHeader("Set-Cookie", s.endSession(ctx, call.request, call.origin).String())
 		output := &cancelOutput{}
 		output.Body.Conditions = conditions
 		return output, nil
@@ -443,13 +443,13 @@ func (b *Browser) registerBrowser(api huma.API) {
 
 // BrowserHandler serves the page, its API and the probes. Paths under /credentials answer only
 // on the configured credential origin's host; the manager API is not served here.
-func (b *Browser) BrowserHandler() http.Handler {
+func (s *Server) BrowserHandler() http.Handler {
 	mux := http.NewServeMux()
-	b.health.Mount(mux)
-	b.registerBrowser(newAPI(mux))
+	s.health.Mount(mux)
+	s.registerBrowser(newAPI(mux))
 	return withSecurityHeaders(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if browserPath(request.URL.Path) {
-			if _, ok := b.origin(request); !ok {
+			if _, ok := s.origin(request); !ok {
 				respondError(writer, errMalformedRequest)
 				return
 			}
@@ -460,9 +460,9 @@ func (b *Browser) BrowserHandler() http.Handler {
 
 // ManagerHandler serves the manager API alone, on the listener the NetworkPolicy opens only to
 // the managers' namespaces.
-func (b *Browser) ManagerHandler() http.Handler {
+func (s *Server) ManagerHandler() http.Handler {
 	mux := http.NewServeMux()
-	b.registerManager(newAPI(mux))
+	s.registerManager(newAPI(mux))
 	return withSecurityHeaders(mux)
 }
 
