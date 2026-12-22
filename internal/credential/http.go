@@ -447,7 +447,7 @@ func (b *Browser) BrowserHandler() http.Handler {
 	mux := http.NewServeMux()
 	b.health.Mount(mux)
 	b.registerBrowser(newAPI(mux))
-	return secured(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	return withSecurityHeaders(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if browserPath(request.URL.Path) {
 			if _, ok := b.origin(request); !ok {
 				respondError(writer, errMalformedRequest)
@@ -463,10 +463,10 @@ func (b *Browser) BrowserHandler() http.Handler {
 func (b *Browser) ManagerHandler() http.Handler {
 	mux := http.NewServeMux()
 	b.registerManager(newAPI(mux))
-	return secured(mux)
+	return withSecurityHeaders(mux)
 }
 
-func secured(next http.Handler) http.Handler {
+func withSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store, max-age=0")
 		writer.Header().Set("Pragma", "no-cache")

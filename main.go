@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 	"k8s.io/client-go/rest"
 
@@ -155,8 +156,8 @@ func run(configurationFile, secretDirectory, address, managerAddress, metricsAdd
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go service.Run(ctx, interval)
-	server := &http.Server{Addr: address, Handler: browser.BrowserHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
-	managerServer := &http.Server{Addr: managerAddress, Handler: browser.ManagerHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
+	server := apiServer(address, browser.BrowserHandler())
+	managerServer := apiServer(managerAddress, browser.ManagerHandler())
 	// Readiness fails first so endpoints stop routing here, then every listener drains.
 	serving, stopServing := context.WithCancel(context.Background())
 	defer stopServing()
@@ -172,25 +173,15 @@ func run(configurationFile, secretDirectory, address, managerAddress, metricsAdd
 		}
 	}()
 	slog.Info("credential service listening", "address", address, "manager", managerAddress, "metrics", metricsAddress)
-	return serveAll(serving, stopServing, server, managerServer)
+	// A listener that fails cancels the group, so the process never runs with only one of them.
+	group, running := errgroup.WithContext(serving)
+	group.Go(func() error { return httpx.Run(running, server, shutdownTimeout) })
+	group.Go(func() error { return httpx.Run(running, managerServer, shutdownTimeout) })
+	return group.Wait()
 }
 
-// serveAll serves every server until serving ends and returns their errors. A server that stops
-// on its own stops the others, so the process never runs with one of them missing.
-func serveAll(serving context.Context, stopServing context.CancelFunc, servers ...*http.Server) error {
-	stopped := make(chan error, len(servers))
-	for _, server := range servers {
-		go func() {
-			err := httpx.Run(serving, server, shutdownTimeout)
-			stopServing()
-			stopped <- err
-		}()
-	}
-	var errs []error
-	for range servers {
-		errs = append(errs, <-stopped)
-	}
-	return errors.Join(errs...)
+func apiServer(address string, handler http.Handler) *http.Server {
+	return &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 * 1024}
 }
 
 func readRuntimeFile(name string) ([]byte, error) {
