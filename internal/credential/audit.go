@@ -48,10 +48,10 @@ type audit struct {
 	Verb       string
 	Mode       string
 	Outcome    outcome
-	// Consumers are the objects the page showed as using the Secret.
+	// Consumers are the objects the request names as using the Secret.
 	Consumers []Consumer
-	// Note is the manager's description shown on the page. Only its hash is logged.
-	Note string
+	// Description is the request's description. Only its hash is logged.
+	Description string
 	// Step names the browser step a refusal answered; events of a claimed write have none.
 	Step string
 }
@@ -86,7 +86,7 @@ func statusReason(err error) string {
 }
 
 func eventFor(operation *Operation, person Person, outcome outcome) audit {
-	return audit{Operation: operation.ID, Person: person, Actor: operation.Actor, Manager: operation.Manager, ManagerUID: operation.ManagerUID, Namespace: operation.Namespace, Name: operation.name(), Verb: operation.Verb, Mode: operation.Mode, Consumers: operation.Consumers, Note: operation.Description, Outcome: outcome}
+	return audit{Operation: operation.ID, Person: person, Actor: operation.Actor, Manager: operation.Manager, ManagerUID: operation.ManagerUID, Namespace: operation.Namespace, Name: operation.name(), Verb: operation.Verb, Mode: operation.Mode, Consumers: operation.Consumers, Description: operation.Description, Outcome: outcome}
 }
 
 func logEvent(operation *Operation, person Person, outcome outcome) {
@@ -99,7 +99,7 @@ func refuseManager(manager Manager, request *Create, err error) {
 	entry := audit{Manager: manager.Username, ManagerUID: manager.UID, Outcome: outcomeRefusedManager}
 	if request != nil {
 		entry.Person, entry.Actor, entry.Namespace, entry.Name, entry.Verb, entry.Mode = request.Person, request.Actor, request.Namespace, request.requestedName(), request.Verb, request.Mode
-		entry.Consumers, entry.Note = request.Consumers, request.Description
+		entry.Consumers, entry.Description = request.Consumers, request.Description
 	}
 	logAudit(entry, reasonOf(err))
 }
@@ -134,9 +134,9 @@ func logAudit(entry audit, reason string) {
 		}
 		attributes = append(attributes, "consumers", consumers)
 	}
-	if entry.Note != "" {
-		sum := sha256.Sum256([]byte(entry.Note))
-		attributes = append(attributes, "note_sha256", hex.EncodeToString(sum[:]))
+	if entry.Description != "" {
+		sum := sha256.Sum256([]byte(entry.Description))
+		attributes = append(attributes, "description_sha256", hex.EncodeToString(sum[:]))
 	}
 	if entry.Step != "" {
 		attributes = append(attributes, "step", entry.Step)

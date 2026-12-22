@@ -86,7 +86,7 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 	}
 	for index, operation := range operations {
 		requestID := []string{"logged-apply", "logged-commit"}[index]
-		note := sha256.Sum256([]byte("Key for the " + requestID + " model"))
+		descriptionHash := sha256.Sum256([]byte("Key for the " + requestID + " model"))
 		completed := read(operation, string(outcomeComplete))
 		require.Len(t, completed, 1, "one event per outcome")
 		entry := completed[0]
@@ -96,7 +96,7 @@ func TestEverySaveOutcomeIsOneLoggedEventWithoutAValue(t *testing.T) {
 			"actor_issuer": f.idp.server.URL, "actor_subject": "agent-builder",
 			"manager": managerIdentity, "manager_uid": f.modelManager.UID,
 			"namespace": "tenant", "secret": f.name(t, operation), "verb": verbCreate, "mode": []string{modeApply, modeCommit}[index],
-			"consumers": []any{"Model/" + requestID}, "note_sha256": hex.EncodeToString(note[:]),
+			"consumers": []any{"Model/" + requestID}, "description_sha256": hex.EncodeToString(descriptionHash[:]),
 		}, without(entry, "time", "level", "msg"))
 	}
 	require.Positive(t, strings.Count(logged, `"outcome":"refused"`), "a refused save is logged too")
