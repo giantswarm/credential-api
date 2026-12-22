@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -183,35 +184,41 @@ func TestChartServesWhereManagersAreBoundAndKeepsNoAuditRecords(t *testing.T) {
 	}
 }
 
-// The platform's admission holds a Secret write by impersonation to credential Secrets unless
-// the request carries authentication.kubernetes.io/credential-id, which the API server sets on
-// everyone who signs in. credential-api must not be able to assert it: no role it ships
-// impersonates userextras, and none holds the legacy impersonate verb, which the API server
-// falls back to when a constrained check fails.
-func TestChartRolesCannotAssertASignIn(t *testing.T) {
+// The platform's admission holds a Secret write to credential Secrets when its user is no
+// ServiceAccount and carries no authentication.kubernetes.io/credential-id, the extra the API
+// server sets on everyone who signs in. credential-api must not be able to assert either: its
+// roles impersonate only users and groups, only in user-info mode. An extra is authorized as the
+// subresource userextras/<key>, a ServiceAccount through impersonate:serviceaccount, and both
+// through the legacy impersonate verb, which the API server falls back to when a constrained
+// check fails.
+func TestChartRolesImpersonateOnlyUsersAndGroups(t *testing.T) {
 	objects, output, err := renderChart(t)
 	require.NoError(t, err, output)
-	roles := 0
+	impersonating := 0
 	for key, object := range objects {
 		if kind := object.GetKind(); kind != "ClusterRole" && kind != "Role" {
 			continue
 		}
-		roles++
 		rules, _, err := unstructured.NestedSlice(object.Object, "rules")
 		require.NoError(t, err)
 		for _, rule := range rules {
 			fields := rule.(map[string]any)
-			verbs, _, _ := unstructured.NestedStringSlice(fields, "verbs")
-			resources, _, _ := unstructured.NestedStringSlice(fields, "resources")
+			verbs, _, err := unstructured.NestedStringSlice(fields, "verbs")
+			require.NoError(t, err)
+			resources, _, err := unstructured.NestedStringSlice(fields, "resources")
+			require.NoError(t, err)
 			for _, verb := range verbs {
-				require.NotContains(t, []string{"impersonate", "*"}, verb, "%s: the legacy impersonate verb", key)
-			}
-			for _, resource := range resources {
-				require.NotContains(t, []string{"userextras", "*"}, resource, "%s: impersonating userextras asserts a sign-in", key)
+				require.NotEqual(t, "*", verb, "%s: a wildcard includes the legacy impersonate verb", key)
+				if !strings.HasPrefix(verb, "impersonate") || strings.HasPrefix(verb, "impersonate-on:user-info:") {
+					continue
+				}
+				impersonating++
+				require.Equal(t, "impersonate:user-info", verb, key)
+				require.Subset(t, []string{"users", "groups"}, resources, key)
 			}
 		}
 	}
-	require.NotZero(t, roles)
+	require.NotZero(t, impersonating)
 }
 
 func TestChartShipsTheManagerRoleAndNoPlatformKnowledge(t *testing.T) {
