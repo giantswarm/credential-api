@@ -59,6 +59,7 @@ Person-bound credential submission and write-only Secret provisioning
 | gatewayAPI.signInRateLimit.burst | int | `10` |  |
 | gatewayAPI.signInRateLimit.key | string | `"source.address"` |  |
 | networkPolicy.enabled | bool | `true` |  |
+| networkPolicy.managerNamespaces | list | `[]` |  |
 | podDisruptionBudget.minAvailable | int | `1` |  |
 | resources.requests.cpu | string | `"50m"` |  |
 | resources.requests.memory | string | `"128Mi"` |  |

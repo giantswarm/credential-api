@@ -43,9 +43,9 @@ func TestManagerHTTPAuthorizationRequiresOneBearerCredential(t *testing.T) {
 				require.Equal(t, token, action.(clienttesting.CreateAction).GetObject().(*authenticationv1.TokenReview).Spec.Token)
 				return true, &authenticationv1.TokenReview{Status: authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: []string{"credential-api"}, User: testManagerUser}}, nil
 			})
-			browser := &Browser{service: &Service{admin: client, configuration: Config{Audience: "credential-api"}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials")}}}
+			server := &Server{service: &Service{admin: client, configuration: Config{Audience: "credential-api"}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials")}}}
 			mux := http.NewServeMux()
-			browser.API(mux)
+			server.API(mux)
 			request := httptest.NewRequest(http.MethodGet, "/v1/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 			for _, header := range test.headers {
 				request.Header.Add("Authorization", header)
@@ -69,7 +69,7 @@ func managerHTTP(t *testing.T, client *fake.Clientset) *http.ServeMux {
 	t.Helper()
 	service := &Service{admin: client, configuration: Config{Audience: "credential-api", Namespace: "credentials", IdentifierKey: []byte(strings.Repeat("k", 32))}, store: &Store{maps: client.CoreV1().ConfigMaps("credentials"), capacity: 8}}
 	mux := http.NewServeMux()
-	(&Browser{service: service}).API(mux)
+	(&Server{service: service}).API(mux)
 	return mux
 }
 

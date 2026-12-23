@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -183,6 +184,43 @@ func TestChartServesWhereManagersAreBoundAndKeepsNoAuditRecords(t *testing.T) {
 	}
 }
 
+// The platform's admission holds a Secret write to credential Secrets when its user is no
+// ServiceAccount and carries no authentication.kubernetes.io/credential-id, the extra the API
+// server sets on everyone who signs in. credential-api must not be able to assert either: its
+// roles impersonate only users and groups, only in user-info mode. An extra is authorized as the
+// subresource userextras/<key>, a ServiceAccount through impersonate:serviceaccount, and both
+// through the legacy impersonate verb, which the API server falls back to when a constrained
+// check fails.
+func TestChartRolesImpersonateOnlyUsersAndGroups(t *testing.T) {
+	objects, output, err := renderChart(t)
+	require.NoError(t, err, output)
+	impersonating := 0
+	for key, object := range objects {
+		if kind := object.GetKind(); kind != "ClusterRole" && kind != "Role" {
+			continue
+		}
+		rules, _, err := unstructured.NestedSlice(object.Object, "rules")
+		require.NoError(t, err)
+		for _, rule := range rules {
+			fields := rule.(map[string]any)
+			verbs, _, err := unstructured.NestedStringSlice(fields, "verbs")
+			require.NoError(t, err)
+			resources, _, err := unstructured.NestedStringSlice(fields, "resources")
+			require.NoError(t, err)
+			for _, verb := range verbs {
+				require.NotEqual(t, "*", verb, "%s: a wildcard includes the legacy impersonate verb", key)
+				if !strings.HasPrefix(verb, "impersonate") || strings.HasPrefix(verb, "impersonate-on:user-info:") {
+					continue
+				}
+				impersonating++
+				require.Equal(t, "impersonate:user-info", verb, key)
+				require.Subset(t, []string{"users", "groups"}, resources, key)
+			}
+		}
+	}
+	require.NotZero(t, impersonating)
+}
+
 func TestChartShipsTheManagerRoleAndNoPlatformKnowledge(t *testing.T) {
 	objects, output, err := renderChart(t)
 	require.NoError(t, err, output)
@@ -205,4 +243,34 @@ func TestChartShipsTheManagerRoleAndNoPlatformKnowledge(t *testing.T) {
 	for _, platform := range []string{"agent-platform.giantswarm.io", "muster.giantswarm.io", "kagent", "organization"} {
 		require.NotContains(t, output, platform)
 	}
+}
+
+func TestChartOpensTheManagerPortOnlyToManagerNamespaces(t *testing.T) {
+	pagePorts := map[string]any{"ports": []any{map[string]any{"port": int64(8080), "protocol": "TCP"}, map[string]any{"port": int64(9090), "protocol": "TCP"}}}
+	for name, test := range map[string]struct {
+		arguments []string
+		ingress   []any
+	}{
+		"no manager namespace opens the manager port to no one": {ingress: []any{pagePorts}},
+		"manager namespaces": {
+			arguments: []string{"--set-json", `networkPolicy.managerNamespaces=["agent-platform-model-manager","agent-platform-connector-manager"]`},
+			ingress: []any{pagePorts, map[string]any{
+				"from":  []any{map[string]any{"namespaceSelector": map[string]any{"matchExpressions": []any{map[string]any{"key": "kubernetes.io/metadata.name", "operator": "In", "values": []any{"agent-platform-model-manager", "agent-platform-connector-manager"}}}}}},
+				"ports": []any{map[string]any{"port": int64(8081), "protocol": "TCP"}},
+			}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objects, output, err := renderChart(t, test.arguments...)
+			require.NoError(t, err, output)
+			ingress, _, err := unstructured.NestedSlice(objects["NetworkPolicy/credential-api"].Object, "spec", "ingress")
+			require.NoError(t, err)
+			require.Equal(t, test.ingress, ingress)
+			ports, _, err := unstructured.NestedSlice(objects["Service/credential-api"].Object, "spec", "ports")
+			require.NoError(t, err)
+			require.Contains(t, ports, map[string]any{"name": "manager", "port": int64(8081), "targetPort": "manager"})
+		})
+	}
+	_, output, err := renderChart(t, "--set-json", `networkPolicy.managerNamespaces=["a","a"]`)
+	require.Error(t, err, output)
 }

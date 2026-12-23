@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,14 +19,10 @@ import (
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/providers"
-	"github.com/giantswarm/mcp-oauth/providers/dex"
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
-	"github.com/giantswarm/mcp-oauth/security"
-	"github.com/giantswarm/mcp-toolkit/health"
 	sharedk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/valkey-io/valkey-go"
 	"golang.org/x/oauth2"
-	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 )
@@ -39,46 +34,10 @@ const sessionCookie = "credential-session"
 const flowCookie = "credential-flow"
 const requestHeader = "X-Credential-Request"
 
-type BrowserConfig struct {
-	Issuer       string
-	ClientID     string
-	ClientSecret string
-	// ClaimMappings maps the person's ID token to the Kubernetes user their writes impersonate, as
-	// the API server's OIDC authenticator maps it.
-	ClaimMappings sharedk8s.ClaimMappings
-	// ValkeyAddress is the host:port of Valkey. When set, the user name and password are read
-	// from the files valkey-username and valkey-password in ValkeyCredentialsDirectory on every
-	// new connection, and ValkeyURL is not used.
-	ValkeyAddress              string
-	ValkeyCredentialsDirectory string
-	ValkeyTLS                  bool
-	ValkeyURL                  string
-	// ValkeyURLFile, when set, is read again for the user name and password of every new Valkey
-	// connection, so a rotated password takes effect on reconnect without a restart. A changed
-	// host or scheme in the file is ignored until the next start.
-	ValkeyURLFile string
-	EncryptionKey []byte
-	RootCAs       *x509.CertPool
-	ValkeyRootCAs *x509.CertPool
-	SignInRate    rate.Limit
-	SignInBurst   int
-}
-
 const (
 	valkeyUsernameFile = "valkey-username"
 	valkeyPasswordFile = "valkey-password"
 )
-
-type Browser struct {
-	service       *Service
-	providers     map[string]providers.JWKSProvider
-	jwks          *oidc.JWKSClient
-	cache         valkey.Client
-	sealer        *security.Encryptor
-	configuration BrowserConfig
-	signIns       *rate.Limiter
-	health        *health.Health
-}
 
 type browserFlow struct {
 	Origin    string    `json:"origin"`
@@ -107,43 +66,9 @@ func (s browserSession) user() user.Info {
 	return &user.DefaultInfo{Name: s.User.Username, Groups: s.User.Groups}
 }
 
-func NewBrowser(service *Service, configuration BrowserConfig) (*Browser, error) {
-	if configuration.ClientID == "" || configuration.ClientSecret == "" || sharedk8s.ValidateClaimMappings(configuration.ClaimMappings) != nil {
-		return nil, errMalformedRequest
-	}
-	sealer, err := security.NewEncryptor(configuration.EncryptionKey)
-	if err != nil || !sealer.IsEnabled() {
-		return nil, errMalformedRequest
-	}
-	options, err := valkeyOptions(configuration)
-	if err != nil {
-		return nil, err
-	}
-	if configuration.SignInRate <= 0 || configuration.SignInBurst < 1 {
-		return nil, errMalformedRequest
-	}
-	cache, err := valkey.NewClient(options)
-	if err != nil {
-		return nil, fmt.Errorf("initialize browser session cache: %w", err)
-	}
-	browser := &Browser{service: service, configuration: configuration, cache: cache, sealer: sealer, signIns: rate.NewLimiter(configuration.SignInRate, configuration.SignInBurst), health: health.New(), providers: map[string]providers.JWKSProvider{}, jwks: oidc.NewJWKSClientWithOptions(oidc.JWKSClientOptions{AllowPrivateIP: true, RootCAs: configuration.RootCAs})}
-	for _, origin := range []string{service.configuration.Origin} {
-		provider, err := dex.NewProvider(&dex.Config{IssuerURL: configuration.Issuer, ClientID: configuration.ClientID, ClientSecret: configuration.ClientSecret, RedirectURL: origin + browserPrefix + "/callback", Scopes: []string{"openid", "profile", "email", "groups"}, RootCAs: configuration.RootCAs})
-		if err != nil {
-			cache.Close()
-			return nil, fmt.Errorf("initialize browser identity provider: %w", err)
-		}
-		browser.providers[origin] = provider
-	}
-	browser.health.SetReady(true)
-	return browser, nil
-}
-
-func (b *Browser) Close() { b.cache.Close() }
-
 // valkeyOptions connects to ValkeyAddress with the credentials files when it is set, and to
 // ValkeyURL otherwise.
-func valkeyOptions(configuration BrowserConfig) (valkey.ClientOption, error) {
+func valkeyOptions(configuration ServerConfig) (valkey.ClientOption, error) {
 	var options valkey.ClientOption
 	switch {
 	case configuration.ValkeyAddress != "":
@@ -236,21 +161,21 @@ func randomToken() string {
 
 // cookieScope names credential-api's cookies. Its host serves nothing else, so they are
 // host-only (__Host-) for the whole host.
-func (b *Browser) cookieScope(_ string, name string) (string, string) {
+func (s *Server) cookieScope(_ string, name string) (string, string) {
 	return "__Host-" + name, "/"
 }
 
-func (b *Browser) newCookie(origin, name, value string, seconds int) *http.Cookie {
-	name, path := b.cookieScope(origin, name)
+func (s *Server) newCookie(origin, name, value string, seconds int) *http.Cookie {
+	name, path := s.cookieScope(origin, name)
 	return &http.Cookie{Name: name, Value: value, Path: path, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: seconds}
 }
 
-func (b *Browser) cookie(writer http.ResponseWriter, origin, name, value string, seconds int) {
-	http.SetCookie(writer, b.newCookie(origin, name, value, seconds))
+func (s *Server) cookie(writer http.ResponseWriter, origin, name, value string, seconds int) {
+	http.SetCookie(writer, s.newCookie(origin, name, value, seconds))
 }
 
-func (b *Browser) readCookie(request *http.Request, origin, name string) (string, bool) {
-	name, _ = b.cookieScope(origin, name)
+func (s *Server) readCookie(request *http.Request, origin, name string) (string, bool) {
+	name, _ = s.cookieScope(origin, name)
 	value, err := request.Cookie(name)
 	if err != nil || value.Value == "" || len(value.Value) > 128 {
 		return "", false
@@ -272,23 +197,18 @@ func validIDTokenClaims(claims *oidc.IDTokenClaims, clientID, nonce string) bool
 	return claims.AuthorizedParty == "" || claims.AuthorizedParty == clientID
 }
 
-func (b *Browser) endSession(ctx context.Context, request *http.Request, origin string) *http.Cookie {
-	if value, ok := b.readCookie(request, origin, sessionCookie); ok {
-		_ = b.cache.Do(ctx, b.cache.B().Del().Key(cacheKey("session", origin, value)).Build()).Error()
+func (s *Server) endSession(ctx context.Context, request *http.Request, origin string) *http.Cookie {
+	if value, ok := s.readCookie(request, origin, sessionCookie); ok {
+		_ = s.cache.Do(ctx, s.cache.B().Del().Key(cacheKey("session", origin, value)).Build()).Error()
 	}
-	return b.newCookie(origin, sessionCookie, "", -1)
+	return s.newCookie(origin, sessionCookie, "", -1)
 }
-
-// Drain makes readiness fail so the endpoints stop routing new requests before shutdown.
-// Readiness is only this pod's own state: a Valkey outage answers 503 on the browser routes
-// that need it instead of removing every replica, and the manager API keeps working.
-func (b *Browser) Drain() { b.health.SetReady(false) }
 
 func cacheKey(kind, origin, value string) string {
 	return "credential-api:" + kind + ":" + digest([]string{origin, value})
 }
 
-func (b *Browser) keep(ctx context.Context, key string, value any, ttl time.Duration) error {
+func (s *Server) keep(ctx context.Context, key string, value any, ttl time.Duration) error {
 	body, err := json.Marshal(value)
 	if err != nil {
 		return errDependencyUnavailable
@@ -297,23 +217,23 @@ func (b *Browser) keep(ctx context.Context, key string, value any, ttl time.Dura
 	if err != nil {
 		return errDependencyUnavailable
 	}
-	encrypted, err := b.sealer.Encrypt(string(bound))
+	encrypted, err := s.sealer.Encrypt(string(bound))
 	if err != nil {
 		return errDependencyUnavailable
 	}
-	if b.cache.Do(ctx, b.cache.B().Set().Key(key).Value(encrypted).ExSeconds(int64(ttl/time.Second)).Build()).Error() != nil {
+	if s.cache.Do(ctx, s.cache.B().Set().Key(key).Value(encrypted).ExSeconds(int64(ttl/time.Second)).Build()).Error() != nil {
 		return errDependencyUnavailable
 	}
 	return nil
 }
 
-func (b *Browser) load(ctx context.Context, key string, value any, consume bool) error {
+func (s *Server) load(ctx context.Context, key string, value any, consume bool) error {
 	var encrypted string
 	var err error
 	if consume {
-		encrypted, err = b.cache.Do(ctx, b.cache.B().Getdel().Key(key).Build()).ToString()
+		encrypted, err = s.cache.Do(ctx, s.cache.B().Getdel().Key(key).Build()).ToString()
 	} else {
-		encrypted, err = b.cache.Do(ctx, b.cache.B().Get().Key(key).Build()).ToString()
+		encrypted, err = s.cache.Do(ctx, s.cache.B().Get().Key(key).Build()).ToString()
 	}
 	if valkey.IsValkeyNil(err) {
 		return errNoSession
@@ -321,7 +241,7 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 	if err != nil {
 		return errDependencyUnavailable
 	}
-	body, err := b.sealer.Decrypt(encrypted)
+	body, err := s.sealer.Decrypt(encrypted)
 	var record sealedRecord
 	if err != nil || json.Unmarshal([]byte(body), &record) != nil || record.Key != key || json.Unmarshal(record.Value, value) != nil {
 		return errNoSession
@@ -329,22 +249,22 @@ func (b *Browser) load(ctx context.Context, key string, value any, consume bool)
 	return nil
 }
 
-func (b *Browser) session(request *http.Request, origin string) (*browserSession, error) {
-	value, ok := b.readCookie(request, origin, sessionCookie)
+func (s *Server) session(request *http.Request, origin string) (*browserSession, error) {
+	value, ok := s.readCookie(request, origin, sessionCookie)
 	if !ok {
 		return nil, errNoSession
 	}
 	var session browserSession
-	if err := b.load(request.Context(), cacheKey("session", origin, value), &session, false); err != nil {
+	if err := s.load(request.Context(), cacheKey("session", origin, value), &session, false); err != nil {
 		return nil, err
 	}
-	if session.Origin != origin || session.Person.Issuer != b.configuration.Issuer || !time.Now().Before(session.Expires) || session.User.Username == "" {
+	if session.Origin != origin || session.Person.Issuer != s.configuration.Issuer || !time.Now().Before(session.Expires) || session.User.Username == "" {
 		return nil, errNoSession
 	}
 	return &session, nil
 }
 
-func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, origin string) {
+func (s *Server) signIn(writer http.ResponseWriter, request *http.Request, origin string) {
 	query := request.URL.Query()
 	operation := query.Get(operationKey)
 	if len(query[operationKey]) != 1 || !validOperationID(operation) {
@@ -353,19 +273,19 @@ func (b *Browser) signIn(writer http.ResponseWriter, request *http.Request, orig
 	}
 	// The shared bucket guards the API server, so an operation the watch does not know never
 	// spends it: random identifiers cannot lock people out.
-	if !b.service.known(request.Context(), operation) {
+	if !s.service.known(request.Context(), operation) {
 		writeNotice(writer, errOperationGone, noticeFor(errOperationGone))
 		return
 	}
-	if !b.signIns.Allow() {
+	if !s.signIns.Allow() {
 		rateLimited(writer)
 		return
 	}
-	if err := b.service.exists(request.Context(), operation); err != nil {
+	if err := s.service.exists(request.Context(), operation); err != nil {
 		writeNotice(writer, err, noticeFor(err))
 		return
 	}
-	b.startFlow(writer, request, browserFlow{Origin: origin, Operation: operation})
+	s.startFlow(writer, request, browserFlow{Origin: origin, Operation: operation})
 }
 
 func rateLimited(writer http.ResponseWriter) {
@@ -373,28 +293,28 @@ func rateLimited(writer http.ResponseWriter) {
 	writeNotice(writer, errRateLimited, noticeFor(errRateLimited))
 }
 
-func (b *Browser) startFlow(writer http.ResponseWriter, request *http.Request, flow browserFlow) {
+func (s *Server) startFlow(writer http.ResponseWriter, request *http.Request, flow browserFlow) {
 	origin := flow.Origin
 	flow.State, flow.Verifier, flow.Nonce, flow.Expires = randomToken(), oauth2.GenerateVerifier(), randomToken(), time.Now().Add(5*time.Minute)
 	key := randomToken()
-	if b.keep(request.Context(), cacheKey("flow", origin, key), flow, 5*time.Minute) != nil {
+	if s.keep(request.Context(), cacheKey("flow", origin, key), flow, 5*time.Minute) != nil {
 		writeNotice(writer, errDependencyUnavailable, noticeFor(errDependencyUnavailable))
 		return
 	}
-	b.cookie(writer, origin, flowCookie, key, 300)
-	location := b.providers[origin].AuthorizationURL(flow.State, oauth2.S256ChallengeFromVerifier(flow.Verifier), "S256", nil, &providers.AuthorizationURLOptions{Nonce: flow.Nonce})
+	s.cookie(writer, origin, flowCookie, key, 300)
+	location := s.providers[origin].AuthorizationURL(flow.State, oauth2.S256ChallengeFromVerifier(flow.Verifier), "S256", nil, &providers.AuthorizationURLOptions{Nonce: flow.Nonce})
 	http.Redirect(writer, request, location, http.StatusFound)
 }
 
-func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, origin string) {
-	flowBinding, ok := b.readCookie(request, origin, flowCookie)
+func (s *Server) callback(writer http.ResponseWriter, request *http.Request, origin string) {
+	flowBinding, ok := s.readCookie(request, origin, flowCookie)
 	if !ok {
 		signIns.WithLabelValues("refused").Inc()
 		writeNotice(writer, errNoSession, noticeFor(errNoSession))
 		return
 	}
 	var flow browserFlow
-	if err := b.load(request.Context(), cacheKey("flow", origin, flowBinding), &flow, true); err != nil {
+	if err := s.load(request.Context(), cacheKey("flow", origin, flowBinding), &flow, true); err != nil {
 		signIns.WithLabelValues("refused").Inc()
 		writeNotice(writer, err, noticeFor(err))
 		return
@@ -409,11 +329,11 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		retry(errNoSession)
 		return
 	}
-	b.cookie(writer, origin, flowCookie, "", -1)
-	provider := b.providers[origin]
+	s.cookie(writer, origin, flowCookie, "", -1)
+	provider := s.providers[origin]
 	token, err := provider.ExchangeCode(request.Context(), request.URL.Query().Get("code"), flow.Verifier)
 	if err != nil {
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, stepSignIn, refused(errNoSession, "sign-in code exchange failed"))
+		s.service.refuse(request.Context(), nil, flow.Operation, Person{}, stepSignIn, refused(errNoSession, "sign-in code exchange failed"))
 		retry(errNoSession)
 		return
 	}
@@ -423,10 +343,10 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		retry(errNoSession)
 		return
 	}
-	claims, err := oidc.ValidateIDToken(request.Context(), idToken, b.jwks, uri, provider.IssuerURL(), []string{b.configuration.ClientID})
-	if err != nil || !validIDTokenClaims(claims, b.configuration.ClientID, flow.Nonce) {
+	claims, err := oidc.ValidateIDToken(request.Context(), idToken, s.jwks, uri, provider.IssuerURL(), []string{s.configuration.ClientID})
+	if err != nil || !validIDTokenClaims(claims, s.configuration.ClientID, flow.Nonce) {
 		signIns.WithLabelValues("refused").Inc()
-		b.service.refuse(request.Context(), nil, flow.Operation, Person{}, stepSignIn, refused(errNoSession, "ID token failed validation"))
+		s.service.refuse(request.Context(), nil, flow.Operation, Person{}, stepSignIn, refused(errNoSession, "ID token failed validation"))
 		retry(errNoSession)
 		return
 	}
@@ -442,17 +362,17 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 	raw, err := oidc.ParseUnverifiedClaims(idToken)
 	var info user.Info
 	if err == nil {
-		info, err = sharedk8s.UserFromClaims(b.configuration.ClaimMappings, raw)
+		info, err = sharedk8s.UserFromClaims(s.configuration.ClaimMappings, raw)
 	}
 	if err != nil {
 		signIns.WithLabelValues("refused").Inc()
-		b.service.refuse(request.Context(), nil, flow.Operation, person, stepSignIn, refused(errTokenRejected, "sign-in maps to no Kubernetes user: "+err.Error()))
+		s.service.refuse(request.Context(), nil, flow.Operation, person, stepSignIn, refused(errTokenRejected, "sign-in maps to no Kubernetes user: "+err.Error()))
 		retry(errTokenRejected)
 		return
 	}
 	session := browserSession{Origin: origin, Person: person, User: authenticationv1.UserInfo{Username: info.GetName(), Groups: info.GetGroups()}, CSRF: randomToken(), Expires: expires}
-	if _, err := b.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
-		b.service.refuse(request.Context(), nil, flow.Operation, session.Person, stepSignIn, err)
+	if _, err := s.service.owned(request.Context(), session.Person, flow.Operation); err != nil {
+		s.service.refuse(request.Context(), nil, flow.Operation, session.Person, stepSignIn, err)
 		if errors.Is(err, errSignInMismatch) {
 			writeNotice(writer, err, otherLoginNotice(flow.Operation))
 			return
@@ -461,17 +381,17 @@ func (b *Browser) callback(writer http.ResponseWriter, request *http.Request, or
 		return
 	}
 	key := randomToken()
-	if b.keep(request.Context(), cacheKey("session", origin, key), session, time.Until(expires)) != nil {
+	if s.keep(request.Context(), cacheKey("session", origin, key), session, time.Until(expires)) != nil {
 		retry(errDependencyUnavailable)
 		return
 	}
-	b.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))
+	s.cookie(writer, origin, sessionCookie, key, int(time.Until(expires)/time.Second))
 	signIns.WithLabelValues("accepted").Inc()
 	http.Redirect(writer, request, origin+browserPrefix+"/"+flow.Operation, http.StatusSeeOther)
 }
 
-func (b *Browser) origin(request *http.Request) (string, bool) {
-	for origin := range b.providers {
+func (s *Server) origin(request *http.Request) (string, bool) {
+	for origin := range s.providers {
 		parsed, _ := url.Parse(origin)
 		if request.Host == parsed.Host {
 			return origin, true
